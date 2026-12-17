@@ -1,0 +1,1 @@
+Floppy sample file for copy and restore tests.

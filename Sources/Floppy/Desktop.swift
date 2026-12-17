@@ -1,0 +1,230 @@
+import Core
+import Security
+import ServiceManagement
+import SwiftUI
+
+enum DeviceUnlock {
+  static var supported: Bool {
+    var code: SecCode?
+    var staticCode: SecStaticCode?
+    var info: CFDictionary?
+    guard SecCodeCopySelf([], &code) == errSecSuccess, let code,
+      SecCodeCopyStaticCode(code, [], &staticCode) == errSecSuccess, let staticCode,
+      SecCodeCopySigningInformation(
+        staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+      let values = info as? [String: Any],
+      let entitlements = values[kSecCodeInfoEntitlementsDict as String] as? [String: Any]
+    else { return false }
+    return entitlements["com.apple.application-identifier"] != nil
+      || entitlements["keychain-access-groups"] != nil
+  }
+  static func query(_ drive: Location) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "local.floppy.mac.vault",
+      kSecAttrAccount as String: drive.id.uuidString, kSecUseDataProtectionKeychain as String: true,
+      kSecAttrSynchronizable as String: false,
+    ]
+  }
+  static func forget(_ d: Location) throws {
+    let status = SecItemDelete(query(d) as CFDictionary)
+    try check(
+      status == errSecSuccess || status == errSecItemNotFound,
+      "Could not forget the device key. Check Keychain access.")
+    UserDefaults.standard.removeObject(forKey: d.id.uuidString)
+  }
+  static func save(_ d: Location, kit: Kit) throws {
+    guard supported,
+      let acl = SecAccessControlCreateWithFlags(
+        nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, .userPresence, nil)
+    else { throw Problem("Device protection unavailable. Use the recovery kit.") }
+    _ = try Vault(d.url, kit: kit)
+    var options = query(d)
+    options[kSecAttrAccessControl as String] = acl
+    options[kSecValueData as String] = try JSONEncoder().encode(kit)
+    try check(
+      SecItemAdd(options as CFDictionary, nil) == errSecSuccess,
+      "Keychain rejected this item. Keep using your kit.")
+    UserDefaults.standard.set(true, forKey: d.id.uuidString)
+  }
+  static func retrieve(_ d: Location) throws -> Kit {
+    var options = query(d)
+    options[kSecReturnData as String] = true
+    var object: CFTypeRef?
+    guard SecItemCopyMatching(options as CFDictionary, &object) == errSecSuccess,
+      let data = object as? Data
+    else { throw Problem("Device unlock unavailable or cancelled. Use the recovery kit.") }
+    return try JSONDecoder().decode(Kit.self, from: data)
+  }
+}
+struct KeyControls: View {
+  let drive: Location
+  @EnvironmentObject var m: Model
+  @Local var saved = false
+  var body: some View {
+    if DeviceUnlock.supported {
+      Group {
+        if saved && drive.id != m.unlocked {
+          Button("Unlock on This Mac") {
+            do {
+              let vault = try Vault(drive.url, kit: DeviceUnlock.retrieve(drive))
+              m.session = vault
+              m.unlocked = drive.id
+              m.entries = vault.entries
+            } catch { m.alert = error.localizedDescription }
+          }
+        }
+        if saved {
+          Button("Forget Device Key") {
+            do {
+              try DeviceUnlock.forget(drive)
+              saved = false
+            } catch { m.alert = error.localizedDescription }
+          }
+        } else if m.unlocked == drive.id {
+          Button("Remember Kit on This Mac…") {
+            guard let file = choose("Store Kit in Keychain", directories: false, files: true).first
+            else { return }
+            do {
+              try DeviceUnlock.save(drive, kit: Kit(file: file))
+              saved = true
+            } catch { m.alert = error.localizedDescription }
+          }
+        }
+      }.onAppear { saved = UserDefaults.standard.bool(forKey: drive.id.uuidString) }.disabled(
+        m.busy != nil)
+    }
+  }
+}
+
+struct DesktopOptions: View {
+  @AppStorage("tray") var tray = false
+  @AppStorage("dock") var dock = true
+  @AppStorage("showMenu") var showMenu = true
+  @Local var login = SMAppService.mainApp.status == .enabled
+  @Local var message = ""
+  var body: some View {
+    Toggle("Show Dock icon", isOn: $dock).onChange(of: dock) {
+      if !dock { showMenu = true }
+      NSApp.setActivationPolicy(dock ? .regular : .accessory)
+    }
+    Toggle("Show drop tray at the top of the screen", isOn: $tray)
+    Toggle(
+      "Launch at login",
+      isOn: Binding(
+        get: { login },
+        set: { value in
+          do {
+            if value {
+              try SMAppService.mainApp.register()
+            } else {
+              try SMAppService.mainApp.unregister()
+            }
+            login = SMAppService.mainApp.status == .enabled
+            message = value && !login ? "Approve Floppy in Login Items." : ""
+          } catch { message = error.localizedDescription }
+        }))
+    if !message.isEmpty {
+      Text(message)
+      Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
+    }
+  }
+}
+
+@MainActor final class DropTray {
+  static let shared = DropTray()
+  private var timer: Timer?, panel: NSPanel?, entered: Date?, ignored = false
+  func start() {
+    guard timer == nil else { return }
+    timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+      Task { @MainActor in self.update() }
+    }
+  }
+  func dismiss() {
+    panel?.orderOut(nil)
+    panel = nil
+    entered = nil
+  }
+  func update() {
+    guard UserDefaults.standard.bool(forKey: "tray"), NSEvent.pressedMouseButtons & 1 != 0 else {
+      ignored = false
+      dismiss()
+      return
+    }
+    if !CGEventSource.buttonState(.combinedSessionState, button: .left)
+      || CGEventSource.keyState(.combinedSessionState, key: 53)
+    {
+      ignored = true
+      dismiss()
+      return
+    }
+    guard !ignored else { return }
+    let point = NSEvent.mouseLocation
+    guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return }
+    let rect = screen.visibleFrame
+    let zone = NSRect(
+      x: rect.midX - 240, y: rect.maxY - 48, width: 480, height: screen.frame.maxY - rect.maxY + 48)
+    guard zone.contains(point) || (panel?.frame.insetBy(dx: -25, dy: -25).contains(point) ?? false)
+    else {
+      dismiss()
+      return
+    }
+    guard panel == nil, Model.shared.busy == nil, Model.shared.panel == nil else { return }
+    if entered == nil {
+      entered = Date()
+      return
+    }
+    guard Date().timeIntervalSince(entered!) >= 0.35,
+      NSPasteboard(name: .drag).types?.contains(.fileURL) == true
+    else { return }
+    let frame = NSRect(x: rect.midX - 240, y: rect.maxY - 108, width: 480, height: 102)
+    let view = NSPanel(
+      contentRect: frame, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered,
+      defer: false)
+    view.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    view.level = .floating
+    view.backgroundColor = .clear
+    view.isOpaque = false
+    view.hasShadow = true
+    view.contentView = NSHostingView(rootView: DropDestinations().environmentObject(Model.shared))
+    view.orderFrontRegardless()
+    panel = view
+  }
+}
+struct DropDestinations: View {
+  @EnvironmentObject var m: Model
+  @Environment(\.openWindow) var openWindow
+  @Local var hover = ""
+  var body: some View {
+    HStack(spacing: 10) {
+      destination(nil)
+      ForEach(
+        m.drives.filter { $0.connected }.sorted { $0.favorite == true && $1.favorite != true }
+          .prefix(3)
+      ) { drive in destination(drive) }
+    }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+  }
+  func destination(_ drive: Location?) -> some View {
+    let key = drive?.id.uuidString ?? "choose"
+    return VStack {
+      Image(
+        systemName: drive == nil
+          ? "folder.badge.plus" : drive?.vault == true ? "lock.shield" : "externaldrive"
+      ).font(.title2)
+      Text(drive?.title ?? "Choose…").lineLimit(1)
+      Text("Review copy").font(.caption).foregroundStyle(.secondary)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity).background(
+      Color.accentColor.opacity(hover == key ? 0.22 : 0.05), in: RoundedRectangle(cornerRadius: 12)
+    )
+    .dropDestination(for: URL.self) { urls, _ in
+      DropTray.shared.dismiss()
+      openWindow(id: "main")
+      NSApp.activate(ignoringOtherApps: true)
+      m.prepare(urls, preferred: drive?.id)
+      return true
+    } isTargeted: {
+      hover = $0 ? key : ""
+    }
+  }
+}

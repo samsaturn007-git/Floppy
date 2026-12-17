@@ -1,0 +1,7 @@
+# Floppy artwork
+
+The [transparent mascot](../Sources/Floppy/Resources/FloppyBird.png) was generated with the built-in image generation tool. The Mac app loads the same PNG in SwiftPM and packaged builds. [Artwork.swift](../Scripts/Artwork.swift) renders the macOS icon sizes during the build. The offline reader embeds a copy of the 64-pixel icon from the icon set.
+
+## Generation prompt
+
+Use case: logo-brand. Create one original macOS utility mascot logo, an adorable tiny flying golden yellow bird with flapping wings holding a very recognizable chunky cobalt-blue 3.5 inch floppy disk against its belly. Playful, compact, nearly circular silhouette, dynamic midair pose, turned three quarters toward the viewer's left, a proud cheerful expression, tiny swept crest, plump orange beak and little orange feet, shiny dark navy eyes with catchlights, vanilla cheeks. One wing hugs the disk from its side and the other is lifted out in flight. The disk is front facing with a silver metal shutter at top and a white label below, large enough to read at small sizes. Beautiful tactile soft 3D neumorphic design with smooth matte molded forms, rounded bevels, soft ambient occlusion and creamy rim lighting, subtle studio highlights, saturated sunny colors, refined and very simple. Centered isolated full mascot, fills square canvas with small even safety margin. True transparent background, no tile, no scenery, no shadow on ground, no lettering, no watermark, no outlines.

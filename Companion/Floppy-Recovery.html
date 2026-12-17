@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob:; media-src blob:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>Floppy · Local vault recovery</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(145deg,#e4edff,transparent 60%),#f4f6fc;color:#172445;min-height:100vh;font:16px/1.5 system-ui,sans-serif;--surface:white;--edge:#dae1eb;--quiet:#52647b;--accent:#294fd8}
+main{max-width:920px;margin:auto;padding:5vh 5vw}header,.row,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{font-size:20px;font-weight:740;letter-spacing:-.5px}header small{font-size:13px;font-weight:500;color:var(--quiet);letter-spacing:0}
+header img{margin:0}header{font-size:25px}h1{font-size:clamp(27px,4.6vw,43px);line-height:1.1;letter-spacing:-1px;margin:32px 0 14px}
+p,small{color:var(--quiet)}section,dialog{color:inherit;background:var(--surface);border:1px solid var(--edge);padding:clamp(16px,3vw,30px);border-radius:22px;margin-top:25px;box-shadow:0 10px 32px #19346b0d}
+label{display:grid;gap:10px;font-weight:600;margin-bottom:18px}
+input,button,::file-selector-button{font:inherit;border-radius:10px;border:1px solid var(--edge);background:var(--surface);padding:10px 14px;color:inherit;max-width:100%;min-width:0}
+input{width:100%;font-size:14px;font-weight:400}::file-selector-button,button{cursor:pointer;color:var(--accent);font-weight:600}::file-selector-button{margin-right:12px}
+button:hover,::file-selector-button:hover{border-color:var(--accent)}button:disabled{opacity:.5;cursor:default}button.primary{background:linear-gradient(145deg,#3968f1,#314bd0);border:0;color:white;padding:12px 24px;box-shadow:0 4px 10px #294fd82b}
+:focus-visible{outline:3px solid var(--accent);outline-offset:3px}
+details{border-bottom:1px solid var(--edge);padding-bottom:18px}details[open] summary{margin-bottom:15px}
+@media(max-width:560px){button.primary{width:100%}nav input{flex-basis:100%}header small{flex-basis:100%}}
+nav input{flex:1}.row{padding:16px 0;border-bottom:1px solid var(--edge)}.row div{flex:1;min-width:140px;overflow-wrap:anywhere}.row small{display:block}
+#status{font-weight:500;color:var(--accent)}dialog{margin:auto;max-width:min(88vw,800px)}dialog::backdrop{background:#0c1a3480}img,video,pre{max-width:100%;max-height:64vh;display:block;margin-top:15px;overflow:auto;white-space:pre-wrap}
+@media(prefers-color-scheme:dark){body{background:#171924;color:#f1f4ff;--surface:#252836;--quiet:#b2c0d4;--edge:#384351;--accent:#92bcff}}
+</style>
+<main>
+<header><img id="mark" alt="" width="56" height="56"> Floppy <small>Local recovery · v1 vaults</small></header>
+<h1 id="title">Open a private vault</h1>
+<p>This offline reader works with files you select. It makes no network requests. Use a trusted copy of this page and keep your recovery kit separate from the vault.</p>
+<section id="setup">
+<details style="margin-bottom:20px">
+<summary style="cursor:pointer;font-weight:600;color:var(--accent)">Received an encrypted file?</summary>
+<p>Choose a Floppy share and enter its separate key. Use only files from a trusted sender. This creates a readable download.</p>
+<label>Encrypted file (up to 128 MiB of content)<input id="package" type="file" accept=".floppyshare"></label>
+<label>Share key<input id="shareKey" type="password" autocomplete="off" spellcheck="false" maxlength="44"></label>
+<button id="receive">Decrypt and download</button>
+<p role="status" id="shareStatus"></p>
+</details>
+<label>Vault folder<input id="folder" type="file" webkitdirectory multiple></label>
+<label>Recovery kit<input id="kit" type="file"></label>
+<button id="unlock" class="primary">Unlock locally</button>
+</section>
+<section id="library" hidden>
+<nav><input type="search" aria-label="Search" placeholder="Search names and folders" id="query"><button id="deleted">Deleted</button><button id="lock">Lock</button></nav>
+<div id="list"></div><button id="more" hidden>Show more</button>
+</section>
+<p id="status" role="status" aria-live="polite">Downloads are readable copies. Anyone with access to them can read them after you lock the vault.</p>
+<small>Preview and download up to 128 MiB per file. Use floppy-recover for larger files, full folder export and verification reports. Keep backups of your originals.</small>
+</main>
+<dialog id="preview"><button id="close">Close</button><div id="media"></div></dialog>
+<script id="reader">
+"use strict";
+const chunk=1048576;
+const decode=s=>Uint8Array.from(atob(s),x=>x.charCodeAt(0));
+const demand=(ok,why)=>{if(!ok)throw new Error(why)};
+async function openSeal(bytes,key,label){
+  demand(bytes.length>=28 && key.length===32,"Invalid encrypted record.");
+  const k=await crypto.subtle.importKey("raw",key,"AES-GCM",false,["decrypt"]);
+  const config={name:"AES-GCM",iv:bytes.slice(0,12),additionalData:new TextEncoder().encode(label)};
+  return new Uint8Array(await crypto.subtle.decrypt(config,k,bytes.slice(12)));
+}
+async function readShare(file,code){
+  const header="Floppy.Share.v1\n",v2="Floppy.Share.v2\n";
+  demand(file && code.length===44,"Choose a file and its 44-character key.");
+  const marker=new TextDecoder().decode(await file.slice(0,header.length).arrayBuffer());
+  if(marker===v2){
+    const size=Number(new DataView(await file.slice(v2.length,v2.length+8).arrayBuffer()).getBigUint64(0));
+    demand(size>0 && size<=128*chunk,"Use the Mac app for files above 128 MiB.");
+    const offset=v2.length+8+284;
+    demand(file.size===offset+size+Math.ceil(size/chunk)*28,"Invalid package size.");
+    const key=decode(code);
+    const part=async(start,length,index)=>openSeal(
+      new Uint8Array(await file.slice(start,start+length+28).arrayBuffer()),key,v2+size+":"+index);
+    const field=await part(v2.length+8,256,-1),end=field.indexOf(0);
+    demand(end>0 && field.slice(end).every(b=>b===0),"Invalid filename field.");
+    const name=new TextDecoder("utf-8",{fatal:true}).decode(field.slice(0,end));
+    demand(name && !name.startsWith(".") && !/[\\/:\p{Cc}\p{Cf}]/u.test(name),"Invalid filename.");
+    const bytes=new Uint8Array(size);
+    for(let i=0;i*chunk<size;i++){
+      bytes.set(await part(offset+i*(chunk+28),Math.min(chunk,size-i*chunk),i),i*chunk);
+    }
+    return {name,bytes};
+  }
+  demand(file && file.size<=32*chunk+512 && code.length===44,"Choose a share file and enter its complete key.");
+  const data=new Uint8Array(await file.arrayBuffer());
+  demand(new TextDecoder().decode(data.slice(0,header.length))===header,"Unknown package type.");
+  const clear=await openSeal(data.slice(header.length),decode(code),header);
+  const split=clear.indexOf(0);
+  demand(split>0 && split<=255 && clear.length-split-1<=32*chunk,"Invalid contents.");
+  const name=new TextDecoder("utf-8",{fatal:true}).decode(clear.slice(0,split));
+  demand(name && !name.startsWith(".") && !/[\\/:\p{Cc}\p{Cf}]/u.test(name),"Invalid filename.");
+  return {name,bytes:clear.slice(split+1)};
+}
+async function loadVault(objects,kit){
+  const revisions=Array.from(objects.keys()).filter(n=>/^catalog-[0-9]+\.gcm$/.test(n)).map(n=>Number(n.slice(8,-4)));
+  demand(revisions.length>0 && objects.has("Floppy.v1"),"Select the directory containing Floppy.v1.");
+  const latest=revisions.reduce((a,b)=>Math.max(a,b),0);
+  const id=kit.vault;
+  const read=async name=>{
+    const f=objects.get(name);demand(f && f.size<67108864,"Catalog missing or too large for this reader.");
+    return new Uint8Array(await f.arrayBuffer());
+  };
+  const key=await openSeal(await read("Floppy.v1"),decode(kit.secret),"key:"+id);
+  const raw=await openSeal(await read("catalog-"+latest+".gcm"),key,"index:"+id+":"+latest);
+  const catalog=JSON.parse(new TextDecoder().decode(raw));
+  demand(catalog.generation===latest && Array.isArray(catalog.items),"Invalid catalog.");
+  return {id,objects,entries:catalog.items};
+}
+async function readEntry(v,item,progress){
+  const f=v.objects.get(item.id),size=item.size;
+  demand(Number.isSafeInteger(size) && size>=0 && size<=134217728,"Use the desktop recovery utility for this file.");
+  demand(f && f.size===size+Math.ceil(size/chunk)*28,"Missing or incomplete object.");
+  const bytes=new Uint8Array(size), key=decode(item.key);
+  for(let offset=0,index=0;offset<size;offset+=chunk,index++){
+    const start=index*(chunk+28);
+    const block=new Uint8Array(await f.slice(start,start+chunk+28).arrayBuffer());
+    const data=await openSeal(block,key,["file",v.id,item.id,offset,size].join(":"));
+    bytes.set(data,offset);
+    progress(offset+data.length,size);
+  }
+  const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
+  demand(hash===item.hash,"File verification failed.");
+  return bytes;
+}
+</script>
+<script>
+const el=id=>document.getElementById(id);
+// Embedded app icon keeps the recovery reader self-contained and offline.
+const markURL=URL.createObjectURL(new Blob([decode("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")],{type:"image/png"}));
+el("mark").onload=()=>URL.revokeObjectURL(markURL);
+el("mark").src=markURL;
+const message=s=>el("status").textContent=s;
+let vault=null, epoch=0, deleted=false,limit=60,url=null,reading=false;
+const mimes={png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp",mp4:"video/mp4",mov:"video/quicktime",txt:"text/plain",md:"text/plain",csv:"text/plain"};
+function clearPreview(){
+ el("preview").close();el("media").replaceChildren();if(url)URL.revokeObjectURL(url);url=null;
+}
+function lock(){
+ epoch++;vault=null;reading=false;deleted=false;limit=60;clearPreview();
+ for(const key of ["folder","kit","query","shareKey","package"])el(key).value="";
+ el("setup").hidden=false;el("library").hidden=true;el("list").replaceChildren();
+ el("title").textContent="Open a private vault";el("unlock").disabled=false;message("Locked. Exported copies remain available.");
+}
+function render(){
+ const q=el("query").value.toLowerCase();
+ const items=vault.entries.filter(i=>Boolean(i.deleted)===deleted && i.path.toLowerCase().includes(q));
+ const list=el("list");list.replaceChildren();
+ el("title").textContent=deleted?"Recently deleted":"Vault files";
+ el("deleted").textContent=deleted?"Active files":"Deleted";
+ for(const item of items.slice(0,limit)){
+   const row=document.createElement("div"),label=document.createElement("div"),details=document.createElement("small");
+   row.className="row";label.textContent=item.path;
+   details.textContent=item.size.toLocaleString()+" bytes · "+new Date((item.created+978307200)*1000).toLocaleString();
+   label.append(details);row.append(label);
+   const type=mimes[item.path.split(".").pop().toLowerCase()];
+   for(const preview of type?[true,false]:[false]){
+     const b=document.createElement("button");b.textContent=preview?"Preview":"Download";
+     b.onclick=()=>access(item,preview,type);row.append(b);
+   }
+   list.append(row);
+ }
+ el("more").hidden=items.length<=limit;
+ message(items.length+" matching versions. Exported files are readable outside the vault.");
+}
+async function access(item,preview,type){
+ if(reading)return;
+ const ticket=epoch;reading=true;
+ try{
+   if(!preview && !confirm("Save a readable copy to your browser's download location?"))return;
+   const bytes=await readEntry(vault,item,(n,size)=>{demand(ticket===epoch,"Locked");message("Verifying "+Math.round(n/size*100)+"%")});
+   if(ticket!==epoch)return;
+   clearPreview();
+   if(preview){
+     const tag=type==="text/plain"?"pre":type.startsWith("image/")?"img":"video";
+     const view=document.createElement(tag);
+     if(tag==="pre")view.textContent=new TextDecoder().decode(bytes.slice(0,65536));
+     else {url=URL.createObjectURL(new Blob([bytes],{type}));view.src=url;view.controls=true;}
+     el("media").append(view);el("preview").showModal();
+   }else{
+     const a=document.createElement("a");
+     const link=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));
+     a.href=link;a.download=item.path.split("/").pop().replace(/[\\:\u0000-\u001f\u202a-\u202e]/g,"_");a.click();setTimeout(()=>URL.revokeObjectURL(link),30000);
+   }
+   message("Verified the file against its encrypted catalog.");
+ }catch(e){if(ticket===epoch)message(e.name==="OperationError"?"Authentication failed. Check for damaged data.":e.message)}
+ finally{if(ticket===epoch)reading=false}
+}
+el("receive").onclick=async()=>{
+ const ticket=epoch,status=el("shareStatus");
+ el("receive").disabled=true;
+ try{
+   const {name,bytes}=await readShare(el("package").files[0],el("shareKey").value.trim());
+   if(ticket!==epoch || vault || !confirm("Save a readable copy of "+name+" to Downloads?"))return;
+   const a=document.createElement("a");
+   const link=URL.createObjectURL(new Blob([bytes],{type:"application/octet-stream"}));
+   a.href=link;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(link),30000);
+   status.textContent="Verified. Check your downloads.";
+   el("package").value="";
+ }catch{status.textContent="Check the package, share key and browser Web Crypto support."}
+ finally{el("receive").disabled=false;el("shareKey").value=""}
+};
+el("unlock").onclick=async()=>{
+ const ticket=epoch;el("unlock").disabled=true;
+ try{
+   demand(globalThis.crypto?.subtle,"Open in a browser with local Web Crypto support.");
+   const file=el("kit").files[0];demand(file && file.size<4096,"Select the matching recovery kit.");
+   const map=new Map();
+   for(const f of el("folder").files)if(f.webkitRelativePath.split("/").length===2)map.set(f.name,f);
+   const v=await loadVault(map,JSON.parse(await file.text()));
+   if(ticket!==epoch)return;
+   el("shareKey").value="";el("package").value="";vault=v;el("kit").value="";el("folder").value="";el("setup").hidden=true;el("library").hidden=false;render();
+ }catch(e){message(e.name==="OperationError"?"Wrong recovery kit or damaged catalog.":e.message)}
+ finally{el("unlock").disabled=false}
+};
+el("query").oninput=()=>{limit=60;render()};
+el("more").onclick=()=>{limit+=60;render()};
+el("lock").onclick=lock;
+el("deleted").onclick=()=>{deleted=!deleted;render()};
+el("close").onclick=clearPreview;el("preview").oncancel=clearPreview;
+window.addEventListener("pagehide",lock);
+let idle;
+function reset(){clearTimeout(idle);idle=setTimeout(()=>{if(vault || el("shareKey").value)lock()},300000)}
+for(const event of ["pointerdown","keydown","focus"])window.addEventListener(event,reset);
+reset();
+</script>
+</html>

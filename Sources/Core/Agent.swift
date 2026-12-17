@@ -1,0 +1,150 @@
+import CryptoKit
+import Foundation
+
+public struct AgentGrant: Codable, Identifiable {
+  public var id = UUID()
+  public let name: String, root: Location, destination: Location?, digest: String, names: Bool
+  public init(name: String, root: URL, destination: Location?, token: String, names: Bool = false)
+    throws
+  {
+    try check(
+      !root.inVault && !root.isSync && token.count >= 40 && !name.isEmpty,
+      "Choose an ordinary folder and client name.")
+    try check(
+      destination?.vault != true && destination?.sync != true,
+      "Agent copy destinations must be ordinary folders.")
+    self.root = try Location(root)
+    self.destination = destination
+    self.name = name
+    self.names = names
+    digest = hex(SHA256.hash(data: Data(token.utf8)))
+  }
+  public static func token() -> String {
+    SymmetricKey(size: .bits256).withUnsafeBytes { Data($0).base64EncodedString() }
+  }
+  public static func find(_ secret: String, db: Journal) throws -> AgentGrant {
+    let value = hex(SHA256.hash(data: Data(secret.utf8)))
+    guard let g = try db.load(AgentGrant.self).first(where: { $0.digest == value }),
+      g.root.connected
+    else { throw Problem("Access revoked or unavailable.") }
+    return g
+  }
+  public func revoke(_ db: Journal) throws {
+    // Call inside a transaction so an active client cannot enqueue after revocation.
+    try db.remove(id)
+    for var p in try db.load(AgentProposal.self) where p.client == id && p.status == "Pending" {
+      p.status = "Revoked"
+      try db.save(p)
+    }
+  }
+  public func allows(_ item: Item) throws {
+    try check(
+      root.connected && !root.url.inVault && !item.url.inVault && !item.url.isSync
+        && item.url.within(root.url) && item.stamp.matches(item.url) && !item.linked,
+      "Outside grant or stale item.")
+    let u = try root.url.safeChild(item.relative)
+    try check(
+      item.stamp.matches(u)
+        && u.resolvingSymlinksInPath().path == item.url.resolvingSymlinksInPath().path,
+      "File identity changed.")
+  }
+}
+public struct AgentProposal: Codable, Identifiable {
+  public var id = UUID()
+  public let client: UUID, source: URL, relative: String, target: URL, stamp: Stamp, action: String
+  public var receipt: UUID?
+  public var created = Date(), status = "Pending"
+  public init(grant: AgentGrant, item: Item, action: String) throws {
+    try grant.allows(item)
+    client = grant.id
+    source = item.url
+    stamp = item.stamp
+    relative = item.relative
+    self.action = action
+    if action == "propose_organization" {
+      try check(!["Developer", "Caches & logs"].contains(item.category), "Managed file.")
+      target = grant.root.url.child(item.category).child(item.name)
+    } else if action == "propose_offload", let d = grant.destination, d.connected {
+      target = d.url.child(item.name)
+    } else {
+      throw Problem("Unsupported action or destination.")
+    }
+    try check(!target.exists && !target.parent.inVault, "Target unavailable.")
+  }
+  public init(undo previous: AgentProposal, receipt: Receipt) throws {
+    try check(
+      previous.receipt == receipt.id && previous.action == "propose_organization"
+        && receipt.kind == "Organize" && receipt.restored == nil
+        && receipt.after.matches(receipt.target) && !receipt.source.exists, "Undo unavailable.")
+    client = previous.client
+    action = "request_undo"
+    source = receipt.target
+    relative = previous.relative
+    target = receipt.source
+    stamp = receipt.after
+    self.receipt = receipt.id
+  }
+  private func consume(_ db: Journal, _ result: String) throws -> AgentGrant {
+    var found: AgentGrant?
+    try db.transaction {
+      guard let g = try db.load(AgentGrant.self).first(where: { $0.id == client }),
+        var fresh = try db.load(AgentProposal.self).first(where: {
+          $0.id == id && $0.status == "Pending" && $0.client == client && $0.target == target
+            && $0.source == source && $0.stamp == stamp && $0.action == action
+            && $0.relative == relative && $0.receipt == receipt && $0.created == created
+        })
+      else { throw Problem("Already reviewed or revoked.") }
+      fresh.status = result
+      try db.save(fresh)
+      found = g
+    }
+    return found!
+  }
+  public func reject(_ db: Journal) throws { _ = try consume(db, "Declined") }
+  public func approve(_ db: Journal, progress: ProgressHandler) throws {
+    let g = try consume(db, "Approval consumed")
+    var done = self
+    do {
+      try check(
+        Date().timeIntervalSince(created) < 900 && g.root.connected && !target.exists
+          && !target.parent.inVault && stamp.matches(source),
+        "Expired, edited or conflicting proposal.")
+      if action == "request_undo" {
+        guard
+          var old = try db.load(Receipt.self).first(where: {
+            $0.id == receipt && $0.target == source && $0.source == target && $0.after == stamp
+              && $0.restored == nil
+          }), source.within(g.root.url), target.parent.within(g.root.url)
+        else { throw Problem("Undo outside grant.") }
+        let item = try Item(source)
+        try check(item.stamp == stamp, "Undo source changed.")
+        let moved = try MoveIntent.move(
+          item, to: target, db: db, kind: "Undo", exact: true, progress: progress)
+        old.restored = moved.target
+        try db.save(old)
+        done.receipt = moved.id
+      } else {
+        let f = try Item(source, relative: relative)
+        let checkPlan = try Self(grant: g, item: f, action: action)
+        try check(checkPlan.target == target && checkPlan.stamp == stamp, "Proposal changed.")
+        if action == "propose_organization" {
+          let dest = try g.root.url.safeChild(f.category + "/" + f.name, makeParents: true)
+          let moved = try MoveIntent.move(f, to: dest, db: db, exact: true, progress: progress)
+          done.receipt = moved.id
+        } else if let d = g.destination {
+          var job = try Pending(Item(source), drive: d, batch: id)
+          job.exactTarget = true
+          try check(job.target == target && job.stamp == stamp, "File or destination changed.")
+          try db.save(job)
+          done.receipt = try job.perform(db, progress: progress).id
+        }
+      }
+      done.status = "Completed"
+      try db.save(done)
+    } catch {
+      done.status = "Failed · request a new review"
+      try? db.save(done)
+      throw error
+    }
+  }
+}

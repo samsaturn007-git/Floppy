@@ -1,0 +1,216 @@
+import Darwin
+import Foundation
+import UniformTypeIdentifiers
+
+public struct Item: Identifiable, Hashable {
+  public var url: URL, relative: String, stamp: Stamp, allocated: Int64, used: Date?, linked: Bool
+  public var id: URL { url }
+  public var name: String { url.name }
+  public var size: Int64 { stamp.size }
+  public var date: Date { used ?? stamp.date }
+  public private(set) var category = ""
+  fileprivate var searchText = ""
+  private var classified: String {
+    let path = url.path
+    if [
+      "node_modules", "DerivedData", "CoreSimulator", "Android/sdk", ".gradle", "DeviceSupport",
+      "xcarchive", "Docker.raw", "avd/", "DeviceSupport", "CoreSimulator", "android/avd",
+      "AndroidStudio", "DerivedData", "Gradle", "SwiftPM", "PackageCache", "Caches/pip",
+      "Virtual Machines", "OrbStack",
+    ].contains(where: path.contains) {
+      return "Developer"
+    }
+    if path.contains("/Caches/") || path.contains("/Logs/") || url.pathExtension == "log" {
+      return "Caches & logs"
+    }
+    if ["dmg", "pkg", "iso"].contains(url.pathExtension.lowercased()) { return "Installers" }
+    guard let t = UTType(filenameExtension: url.pathExtension) else { return "Other" }
+    if t.conforms(to: .image) { return "Images" }
+    if t.conforms(to: .movie) { return "Videos" }
+    if t.conforms(to: .audio) { return "Audio" }
+    if t.conforms(to: .archive) { return "Archives" }
+    if t.conforms(to: .text) || t.conforms(to: .pdf)
+      || ["docx", "pptx", "xlsx"].contains(url.pathExtension)
+    {
+      return "Documents"
+    }
+    return "Other"
+  }
+  public var recommendation: String {
+    if linked { return "Hard link · keep" }
+    if ["Developer", "Caches & logs"].contains(category) { return "Manage in app" }
+    if size >= 100_000_000 { return "Large file" }
+    if date < Date().addingTimeInterval(-90 * 86400) {
+      return used == nil ? "Older version" : "Unused 90+ days"
+    }
+    if category == "Installers" { return "Check installer" }
+    return "Keep original"
+  }
+  public init(_ file: URL, relative: String? = nil) throws {
+    stamp = try Stamp(file)
+    url = file
+    self.relative = relative ?? file.name
+    var s = stat()
+    try check(lstat(file.path, &s) == 0, "File unavailable.")
+    linked = s.st_nlink > 1
+    allocated = Int64(s.st_blocks) * 512
+    used = try? file.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate
+    category = classified
+    searchText = (url.path + " " + category + " " + date.formatted(date: .numeric, time: .omitted))
+      .lowercased()
+  }
+  public func matches(_ query: String) -> Bool {
+    FileQuery(query).matches(self)
+  }
+}
+public struct FileQuery {
+  private var words = [String]()
+  private var minSize: Double?
+  private var maxSize: Double?
+  public init(_ input: String) {
+    for part in input.lowercased().split(separator: " ") {
+      if part.first == ">", let n = Double(part.dropFirst()) {
+        minSize = n * 1e6
+      } else if part.first == "<", let n = Double(part.dropFirst()) {
+        maxSize = n * 1e6
+      } else {
+        words.append(String(part))
+      }
+    }
+  }
+  public func matches(_ f: Item) -> Bool {
+    if let minSize, Double(f.size) <= minSize { return false }
+    if let maxSize, Double(f.size) >= maxSize { return false }
+    return words.allSatisfy { f.searchText.range(of: $0, options: .literal) != nil }
+  }
+}
+public struct Scan {
+  public var files = [Item](), skipped = 0
+  public init() {}
+  public static func run(
+    _ roots: [URL], inside: Bool = false, progress: ([Item]) throws -> Void = { _ in }
+  ) throws -> Scan {
+    var result = Scan()
+    var batch = [Item]()
+    var seen = Set<URL>()
+    let keys: [URLResourceKey] = [
+      .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .isPackageKey,
+      .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
+    ]
+    for root in roots {
+      if root.pathExtension.lowercased() == "floppykit" || root.inVault
+        || (try? root.resourceValues(forKeys: [.isPackageKey]).isPackage) == true
+      {
+        result.skipped += 1
+        continue
+      }
+      if (try? Stamp(root)) != nil {
+        let v = try root.resourceValues(forKeys: Set(keys))
+        if v.isAliasFile == true
+          || (v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded)
+        {
+          result.skipped += 1
+          continue
+        }
+        if seen.insert(root).inserted {
+          let f = try Item(root)
+          batch.append(f)
+          result.files.append(f)
+        }
+        continue
+      }
+      _ = try Stamp(root, directory: true)
+      guard !root.child(Vault.header).exists,
+        let enumerator = fm.enumerator(
+          at: root, includingPropertiesForKeys: keys,
+          options: [.skipsHiddenFiles, .skipsPackageDescendants],
+          errorHandler: { _, _ in
+            result.skipped += 1
+            return true
+          })
+      else {
+        result.skipped += 1
+        continue
+      }
+      for case let url as URL in enumerator {
+        if Task.isCancelled { throw CancellationError() }
+        do {
+          let v = try url.resourceValues(forKeys: Set(keys))
+          if url.pathExtension.lowercased() == "floppykit" || v.isAliasFile == true
+            || v.isSymbolicLink == true
+            || v.isPackage == true
+            || (v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded)
+          {
+            if v.isDirectory == true && v.isSymbolicLink != true { enumerator.skipDescendants() }
+            result.skipped += 1
+            continue
+          }
+          if v.isDirectory == true {
+            if url.child(Vault.header).exists
+              || ["MobileSync", "Mail", "Messages", "Containers", "Group Containers"].contains(
+                url.name)
+            {
+              if v.isDirectory == true && v.isSymbolicLink != true { enumerator.skipDescendants() }
+              result.skipped += 1
+            }
+            continue
+          }
+          guard v.isRegularFile == true, seen.insert(url).inserted else { continue }
+          let relative = url.pathComponents.suffix(enumerator.level).joined(separator: "/")
+          let item = try Item(url, relative: inside ? relative : root.name + "/" + relative)
+          result.files.append(item)
+          batch.append(item)
+        } catch { result.skipped += 1 }
+        if batch.count >= 128 {
+          try progress(batch)
+          batch = []
+        }
+      }
+    }
+    try progress(batch)
+    return result
+  }
+  public static func duplicates(_ files: [Item], progress: ProgressHandler = { _, _ in }) throws
+    -> [URL: Int]
+  {
+    var groups = [URL: Int]()
+    var index = 0
+    var seen = Set<String>()
+    var total: Int64 = 0
+    let unique = files.filter { !$0.linked && $0.size > 0 && seen.insert($0.stamp.key).inserted }
+    for candidates in Dictionary(grouping: unique, by: { $0.size }).values
+    where candidates.count > 1 {
+      var hashes = [String: [Item]]()
+      for f in candidates {
+        let h = try digest(f.url) { n, _ in try progress(total + n, "Comparing") }
+        total += f.size
+        if f.stamp.matches(f.url) { hashes[h, default: []].append(f) }
+      }
+      for set in hashes.values where set.count > 1 {
+        let keeper = set[0]
+        index += 1
+        for file in set.dropFirst()
+        where fm.contentsEqual(atPath: keeper.url.path, andPath: file.url.path)
+          && keeper.stamp.matches(keeper.url) && file.stamp.matches(file.url)
+        {
+          groups[keeper.url] = index
+          groups[file.url] = index
+        }
+      }
+    }
+    return groups
+  }
+}
+public func relocate(
+  _ item: Item, to url: URL, kind: String = "Organize", progress: ProgressHandler = { _, _ in }
+) throws -> Receipt {
+  try check(!url.parent.inVault, "Choose a folder outside the vault.")
+  let source = item.url
+  let h = try digest(source, progress: progress)
+  try check(
+    item.stamp.matches(source) && !item.linked, "File changed or linked. Rescan before moving.")
+  let dest = url.vacant()
+  try publish(source, dest)
+  return Receipt(
+    source: source, target: dest, before: item.stamp, after: try Stamp(dest), hash: h, kind: kind)
+}
