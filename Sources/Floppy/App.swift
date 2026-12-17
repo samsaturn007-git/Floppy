@@ -83,12 +83,16 @@ struct FloppyApp: App {
   @NSApplicationDelegateAdaptor(Delegate.self) var delegate
   @StateObject var m = Model.shared
   @AppStorage("showMenu") var showMenu = true
+  @Local private var showSidebar = true
   var body: some Scene {
     Window("Floppy", id: "main") {
-      Shell().environmentObject(m).frame(minWidth: 760, minHeight: 540)
+      Shell(showSidebar: $showSidebar).environmentObject(m).frame(minWidth: 760, minHeight: 540)
     }.defaultSize(width: 1080, height: 746)
       .commands {
-        SidebarCommands()
+        CommandGroup(after: .sidebar) {
+          Button(showSidebar ? "Hide Sidebar" : "Show Sidebar") { showSidebar.toggle() }
+            .keyboardShortcut("s", modifiers: [.control, .command])
+        }
         CommandGroup(after: .newItem) {
           Button("Connect a Drive…") {
             m.plan = []
@@ -192,11 +196,9 @@ struct StatusView: View {
     }
   }
 }
-struct Shell: View {
+private struct FloppySidebar: View {
   @EnvironmentObject var m: Model
-  @Local var hovering = false
-  @Local var visibility = NavigationSplitViewVisibility.all
-  @FocusState var searching: Bool
+
   private func sidebarItem(_ target: Route, title: String, icon: String, badge: Int = 0)
     -> some View
   {
@@ -242,124 +244,100 @@ struct Shell: View {
   }
 
   var body: some View {
-    NavigationSplitView(columnVisibility: $visibility) {
-      VStack(spacing: 0) {
-        ScrollView {
-          VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 9) {
-              Mascot(size: 45)
-              Text("Floppy").font(.system(size: 24, weight: .bold, design: .rounded))
-            }.padding(.leading, 5).padding(.vertical, 6)
-            group("Workspace", [.overview, .clean, .organize, .apps])
-            group("Tools", [.shared, .automations, .agents])
-            group("History", [.activity, .deleted])
-            sectionTitle("Locations")
-            ForEach(m.drives) { d in
-              sidebarItem(
-                .drive(d.id), title: d.title,
-                icon: d.vault ? "lock.shield" : d.sync ? "cloud" : "externaldrive"
-              )
-              .contextMenu { Button("Disconnect") { m.disconnect(d) } }
-            }
-            Button {
-              m.plan = []
-              m.panel = .connect
-            } label: {
-              Label("Connect Drive", systemImage: "plus.circle")
-            }.buttonStyle(.plain).foregroundStyle(FloppyStyle.link).padding(.leading, 11).padding(
-              .vertical, 5)
-          }.padding(.horizontal, 12).padding(.bottom, 15)
-        }.clipped()
-        Divider().padding(.horizontal, 15)
-        HStack {
-          SettingsLink { Label("Settings", systemImage: "gearshape") }
-          Spacer()
-          Button {
-            m.panel = .help
-          } label: {
-            Image(systemName: "questionmark.circle")
-          }.help("Floppy Help")
-        }.buttonStyle(.plain).foregroundStyle(.secondary).padding(19)
-      }.navigationSplitViewColumnWidth(min: 190, ideal: 214, max: 260)
-    } detail: {
-      VStack(spacing: 0) {
-        if let stream = m.stream {
-          HStack {
-            Label(
-              m.mounted ? "Read-only Finder preview" : "Connecting Finder…",
-              systemImage: "externaldrive")
-            Text(stream.file.name).lineLimit(1).truncationMode(.middle)
-            Spacer()
-            if m.mounted { Button("Show") { NSWorkspace.shared.open(stream.folder) } }
-            Button("Stop") { m.stopStream() }
-          }.padding(12).background(.bar)
-        }
-
-        switch m.route {
-        case .page(.clean), .page(.organize): FileBrowser(organize: m.route == .page(.organize))
-        case .page(.apps): AppsPage()
-        case .page(.agents): AgentAccess()
-        case .page(.automations): AutomationsPage()
-        case .page(.shared): Sharing()
-        case .page(.activity): History()
-        case .page(.deleted): Deleted()
-        case .drive: if let d = m.current { DriveView(d: d).id(d.id) }
-        default: Overview()
-        }
-        if m.busy != nil || m.notice != nil {
-          Divider()
-          StatusView().padding(.horizontal, 24).padding(.vertical, 10).background(.bar)
-        }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(FloppyStyle.canvas.ignoresSafeArea())
-      .overlay {
-        if hovering {
-          ZStack {
-            RoundedRectangle(cornerRadius: 22).fill(.regularMaterial)
-              .overlay(
-                RoundedRectangle(cornerRadius: 22).strokeBorder(
-                  FloppyStyle.link, style: StrokeStyle(lineWidth: 2, dash: [8, 5])))
-            VStack(spacing: 12) {
-              Mascot(size: 110)
-              Text("Drop files to review a copy").font(.title2.bold())
-              Text("You’ll choose a destination before copying.").foregroundStyle(.secondary)
-            }
-          }.padding(16).allowsHitTesting(false)
-        }
-      }
-      .navigationTitle(m.title)
-      .toolbar {
-        if m.route != .page(.overview) {
-          ToolbarItem {
-            HStack {
-              Image(systemName: "magnifyingglass")
-              TextField("Search " + m.title, text: $m.query).textFieldStyle(.plain).focused(
-                $searching
-              ).frame(
-                width: 158)
-              if !m.query.isEmpty {
-                Button {
-                  m.query = ""
-                } label: {
-                  Image(systemName: "xmark.circle.fill")
-                }.buttonStyle(.plain).accessibilityLabel("Clear search")
-              }
-            }.padding(.horizontal, 7)
+    VStack(spacing: 0) {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 5) {
+          HStack(spacing: 9) {
+            Mascot(size: 45)
+            Text("Floppy").font(.system(size: 24, weight: .bold, design: .rounded))
+          }.padding(.leading, 5).padding(.vertical, 6)
+          group("Workspace", [.overview, .clean, .organize, .apps])
+          group("Tools", [.shared, .automations, .agents])
+          group("History", [.activity, .deleted])
+          sectionTitle("Locations")
+          ForEach(m.drives) { d in
+            sidebarItem(
+              .drive(d.id), title: d.title,
+              icon: d.vault ? "lock.shield" : d.sync ? "cloud" : "externaldrive"
+            )
+            .contextMenu { Button("Disconnect") { m.disconnect(d) } }
           }
-        }
-        ToolbarItem {
-          Button("Refresh", systemImage: "arrow.clockwise") { m.refresh() }.help(
-            "Refresh storage and locations")
-        }
-        ToolbarItem {
           Button {
-            m.prepare(choose("Review Copy", files: true, multiple: true))
+            m.plan = []
+            m.panel = .connect
           } label: {
-            Label("Copy Files", systemImage: "plus").labelStyle(.titleAndIcon)
-          }.buttonStyle(.borderedProminent).tint(FloppyStyle.blue)
-            .disabled(m.busy != nil).help("Choose files to copy (⌘U)")
+            Label("Connect Drive", systemImage: "plus.circle")
+          }.buttonStyle(.plain).foregroundStyle(FloppyStyle.link).padding(.leading, 11).padding(
+            .vertical, 5)
+        }.padding(.horizontal, 12).padding(.bottom, 15)
+      }.clipped()
+      Divider().padding(.horizontal, 15)
+      HStack {
+        SettingsLink { Label("Settings", systemImage: "gearshape") }
+        Spacer()
+        Button {
+          m.panel = .help
+        } label: {
+          Image(systemName: "questionmark.circle")
+        }.help("Floppy Help")
+      }.buttonStyle(.plain).foregroundStyle(.secondary).padding(19)
+    }
+    .frame(minWidth: 196, idealWidth: 214, maxWidth: 236, maxHeight: .infinity)
+    .background(FloppyStyle.surface)
+  }
+}
+
+struct Shell: View {
+  @EnvironmentObject var m: Model
+  @Binding var showSidebar: Bool
+  @Local private var hovering = false
+  @FocusState private var searching: Bool
+
+  // Keep the sidebar in its own split pane when detail pages change scroll containers.
+  var body: some View {
+    HSplitView {
+      if showSidebar { FloppySidebar() }
+      detail
+    }
+    .navigationTitle(m.title)
+    .toolbarBackground(FloppyStyle.canvas, for: .windowToolbar)
+    .toolbarBackgroundVisibility(.visible, for: .windowToolbar)
+    .toolbar {
+      ToolbarItem(placement: .navigation) {
+        Button(showSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
+          showSidebar.toggle()
         }
+      }
+
+      if m.route != .page(.overview) {
+        ToolbarItem {
+          HStack {
+            Image(systemName: "magnifyingglass")
+            TextField("Search " + m.title, text: $m.query).textFieldStyle(.plain).focused(
+              $searching
+            ).frame(
+              width: 158)
+            if !m.query.isEmpty {
+              Button {
+                m.query = ""
+              } label: {
+                Image(systemName: "xmark.circle.fill")
+              }.buttonStyle(.plain).accessibilityLabel("Clear search")
+            }
+          }.padding(.horizontal, 7)
+        }
+      }
+      ToolbarItem {
+        Button("Refresh", systemImage: "arrow.clockwise") { m.refresh() }.help(
+          "Refresh storage and locations")
+      }
+      ToolbarItem {
+        Button {
+          m.prepare(choose("Review Copy", files: true, multiple: true))
+        } label: {
+          Label("Copy Files", systemImage: "plus").labelStyle(.titleAndIcon)
+        }.buttonStyle(.borderedProminent).tint(FloppyStyle.blue)
+          .disabled(m.busy != nil).help("Choose files to copy (⌘U)")
       }
     }
     .tint(FloppyStyle.blue)
@@ -412,6 +390,56 @@ struct Shell: View {
       Button("OK") { m.alert = nil }
     } message: {
       Text(m.alert ?? "")
+    }
+  }
+
+  private var detail: some View {
+    VStack(spacing: 0) {
+      if let stream = m.stream {
+        HStack {
+          Label(
+            m.mounted ? "Read-only Finder preview" : "Connecting Finder…",
+            systemImage: "externaldrive")
+          Text(stream.file.name).lineLimit(1).truncationMode(.middle)
+          Spacer()
+          if m.mounted { Button("Show") { NSWorkspace.shared.open(stream.folder) } }
+          Button("Stop") { m.stopStream() }
+        }.padding(12).background(.bar)
+      }
+
+      switch m.route {
+      case .page(.clean), .page(.organize): FileBrowser(organize: m.route == .page(.organize))
+      case .page(.apps): AppsPage()
+      case .page(.agents): AgentAccess()
+      case .page(.automations): AutomationsPage()
+      case .page(.shared): Sharing()
+      case .page(.activity): History()
+      case .page(.deleted): Deleted()
+      case .drive: if let d = m.current { DriveView(d: d).id(d.id) }
+      default: Overview()
+      }
+      if m.busy != nil || m.notice != nil {
+        Divider()
+        StatusView().padding(.horizontal, 24).padding(.vertical, 10).background(.bar)
+      }
+    }
+    .frame(minWidth: 490, maxWidth: .infinity, maxHeight: .infinity)
+    .clipped()
+    .background(FloppyStyle.canvas)
+    .overlay {
+      if hovering {
+        ZStack {
+          RoundedRectangle(cornerRadius: 22).fill(.regularMaterial)
+            .overlay(
+              RoundedRectangle(cornerRadius: 22).strokeBorder(
+                FloppyStyle.link, style: StrokeStyle(lineWidth: 2, dash: [8, 5])))
+          VStack(spacing: 12) {
+            Mascot(size: 110)
+            Text("Drop files to review a copy").font(.title2.bold())
+            Text("You’ll choose a destination before copying.").foregroundStyle(.secondary)
+          }
+        }.padding(16).allowsHitTesting(false)
+      }
     }
   }
 }
