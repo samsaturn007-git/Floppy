@@ -64,7 +64,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
 }
 // This explicit diagnostic runs in the packaged binary before loading the GUI,
 // application state, scheduled jobs or account settings. No arbitrary URL inputs.
-@main enum FloppyLaunch {
+#if !LAYOUT_CHECKS
+  @main
+#endif
+enum FloppyLaunch {
   @MainActor static func main() {
     if CommandLine.arguments.count == 2
       && ["--public-multi-gib", "--public-read-worker"].contains(CommandLine.arguments[1])
@@ -197,6 +200,7 @@ struct StatusView: View {
   }
 }
 private struct FloppySidebar: View {
+  let compact: Bool
   @EnvironmentObject var m: Model
 
   private func sidebarItem(_ target: Route, title: String, icon: String, badge: Int = 0)
@@ -217,19 +221,20 @@ private struct FloppySidebar: View {
             .background(.primary.opacity(0.12), in: Capsule())
         }
       }.foregroundStyle(active ? Color.white : FloppyStyle.ink)
-        .padding(.horizontal, 10).frame(height: 35)
+        .padding(.horizontal, 10).frame(height: compact ? 29 : 35)
         .background {
           if active {
             RoundedRectangle(cornerRadius: 11).fill(FloppyStyle.blue.gradient)
               .shadow(color: FloppyStyle.blue.opacity(0.25), radius: 4, y: 2)
           }
         }.contentShape(Rectangle())
-    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+    }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : []).id(target)
   }
 
   private func sectionTitle(_ title: String) -> some View {
     Text(title).font(.system(size: 12, weight: .semibold)).foregroundStyle(FloppyStyle.muted)
-      .padding(.leading, 11).padding(.top, 12).padding(.bottom, 3).accessibilityAddTraits(.isHeader)
+      .padding(.leading, 11).padding(.top, compact ? 5 : 12).padding(.bottom, compact ? 1 : 3)
+      .accessibilityAddTraits(.isHeader)
   }
 
   private func group(_ title: String, _ pages: [Page]) -> some View {
@@ -245,32 +250,40 @@ private struct FloppySidebar: View {
 
   var body: some View {
     VStack(spacing: 0) {
-      ScrollView {
-        VStack(alignment: .leading, spacing: 5) {
-          HStack(spacing: 9) {
-            Mascot(size: 45)
-            Text("Floppy").font(.system(size: 24, weight: .bold, design: .rounded))
-          }.padding(.leading, 5).padding(.vertical, 6)
-          group("Workspace", [.overview, .clean, .organize, .apps])
-          group("Tools", [.shared, .automations, .agents])
-          group("History", [.activity, .deleted])
-          sectionTitle("Locations")
-          ForEach(m.drives) { d in
-            sidebarItem(
-              .drive(d.id), title: d.title,
-              icon: d.vault ? "lock.shield" : d.sync ? "cloud" : "externaldrive"
-            )
-            .contextMenu { Button("Disconnect") { m.disconnect(d) } }
+      ScrollViewReader { proxy in
+        ScrollView {
+          VStack(alignment: .leading, spacing: compact ? 2 : 5) {
+            HStack(spacing: 9) {
+              Mascot(size: compact ? 35 : 45)
+              Text("Floppy").font(.system(size: 24, weight: .bold, design: .rounded))
+            }.padding(.leading, 5).padding(.vertical, compact ? 3 : 6)
+            group("Workspace", [.overview, .clean, .organize, .apps])
+            group("Tools", [.shared, .automations, .agents])
+            group("History", [.activity, .deleted])
+            sectionTitle("Locations")
+            ForEach(m.drives) { d in
+              sidebarItem(
+                .drive(d.id), title: d.title,
+                icon: d.vault ? "lock.shield" : d.sync ? "cloud" : "externaldrive"
+              )
+              .contextMenu { Button("Disconnect") { m.disconnect(d) } }
+            }
+            Button {
+              m.plan = []
+              m.panel = .connect
+            } label: {
+              Label("Connect Drive", systemImage: "plus.circle")
+            }.buttonStyle(.plain).foregroundStyle(FloppyStyle.link).padding(.leading, 11).padding(
+              .vertical, 5)
+          }.padding(.horizontal, 12).padding(.bottom, compact ? 6 : 15)
+        }.clipped()
+          .onChange(of: m.route, initial: true) {
+            if let target = m.route { proxy.scrollTo(target) }
           }
-          Button {
-            m.plan = []
-            m.panel = .connect
-          } label: {
-            Label("Connect Drive", systemImage: "plus.circle")
-          }.buttonStyle(.plain).foregroundStyle(FloppyStyle.link).padding(.leading, 11).padding(
-            .vertical, 5)
-        }.padding(.horizontal, 12).padding(.bottom, 15)
-      }.clipped()
+          .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+            if let target = m.route { proxy.scrollTo(target) }
+          }
+      }
       Divider().padding(.horizontal, 15)
       HStack {
         SettingsLink { Label("Settings", systemImage: "gearshape") }
@@ -280,9 +293,9 @@ private struct FloppySidebar: View {
         } label: {
           Image(systemName: "questionmark.circle")
         }.help("Floppy Help")
-      }.buttonStyle(.plain).foregroundStyle(.secondary).padding(19)
+      }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.horizontal, 19).padding(
+        .vertical, compact ? 11 : 19)
     }
-    .frame(minWidth: 196, idealWidth: 214, maxWidth: 236, maxHeight: .infinity)
     .background(FloppyStyle.surface)
   }
 }
@@ -296,7 +309,13 @@ struct Shell: View {
   // Keep the sidebar in its own split pane when detail pages change scroll containers.
   var body: some View {
     HSplitView {
-      if showSidebar { FloppySidebar() }
+      if showSidebar {
+        GeometryReader { size in
+          // Leave space for the first few locations before the list needs to scroll.
+          let regularHeight = 640 + 40 * min(3, m.drives.count)
+          FloppySidebar(compact: size.size.height < CGFloat(regularHeight))
+        }.frame(minWidth: 196, idealWidth: 214, maxWidth: 236, maxHeight: .infinity)
+      }
       detail
     }
     .navigationTitle(m.title)

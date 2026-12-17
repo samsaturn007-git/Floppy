@@ -69,6 +69,7 @@ Use an Apple silicon Mac with matching Command Line Tools or Xcode selected. The
 ```sh
 Scripts/build.sh
 Scripts/test.sh --app --finder
+Scripts/test-layout.sh
 Scripts/test-release-wrapper.py
 Scripts/verify-clean.sh
 Scripts/volume-test.sh
@@ -77,6 +78,8 @@ Scripts/package.sh
 Scripts/verify-artifacts.sh
 open dist/Floppy.app
 ```
+
+The layout test switches between sidebar pages in light and dark mode, resizes a single window, and checks the rendered selection and detail pane. It uses temporary files and folders. To save the screenshots for visual inspection, run `FLOPPY_LAYOUT_OUTPUT="$PWD/.build/layout-output" Scripts/test-layout.sh`.
 
 SwiftPM uses Swift 5 language mode and Apple system frameworks with SQLite. No third-party packages are fetched. The optional `Scripts/test.sh --web --app` cross-check needs a recent Node with Web Crypto, tested with Node 26. The app and standalone HTML reader work without Node. The app-model harness runs with the SwiftPM layout that emits Core.o. The optional --finder test mounts and ejects a temporary loopback WebDAV volume. The volume test creates and ejects a temporary APFS disk image. The large and timing checks create 10,000 and 100,000 generated files respectively. The packaging script uses Python 3's standard library for Unicode filenames and writes three ZIP files with a separate checksum manifest in `dist`.
 

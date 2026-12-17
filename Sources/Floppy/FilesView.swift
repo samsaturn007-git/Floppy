@@ -12,6 +12,7 @@ struct FileBrowser: View {
   @Local var inspect: Item?
   @Local var pair = false
   @Local var insights = false
+  @Local private var compact = false
 
   @AppStorage("watchRoot") var watched = ""
   @Local var tick = Timer.publish(every: 45, on: .main, in: .common).autoconnect()
@@ -66,33 +67,42 @@ struct FileBrowser: View {
           }
         }.disabled(m.busy != nil)
       } else if let root = m.selectionRoot {
-        HStack {
-          Button("Choose Folder…", systemImage: "folder") {
-            filter = "All"
-            m.chooseScan()
-          }.buttonStyle(.borderedProminent)
-          Text(root.name).lineLimit(1).help(root.path)
-          Button("Rescan", systemImage: "arrow.clockwise") { m.startScan(root) }.labelStyle(
-            .iconOnly)
-          Spacer()
-          if organize {
-            Toggle(
-              "Watch while open",
-              isOn: Binding(get: { watched == root.path }, set: { watched = $0 ? root.path : "" }))
-          } else {
-            Button("Largest Folders") { insights = true }
-            Button("Find Duplicates", systemImage: "doc.on.doc") {
-              if confirm(
-                "Compare contents?",
-                "Reads file bodies and can download cloud files. No items are removed.", "Compare")
-              {
-                filter = "Duplicates"
-                m.notice = nil
-                m.findDuplicates()
+        let layout =
+          compact && !organize
+          ? AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+          : AnyLayout(HStackLayout(spacing: 12))
+        layout {
+          HStack {
+            Button("Choose Folder…", systemImage: "folder") {
+              filter = "All"
+              m.chooseScan()
+            }.buttonStyle(.borderedProminent).fixedSize()
+            Text(root.name).lineLimit(1).truncationMode(.middle).help(root.path)
+            Spacer(minLength: 0)
+            Button("Rescan", systemImage: "arrow.clockwise") { m.startScan(root) }
+              .labelStyle(.iconOnly).help("Rescan folder")
+          }
+          HStack {
+            if organize {
+              Toggle(
+                "Watch while open",
+                isOn: Binding(
+                  get: { watched == root.path }, set: { watched = $0 ? root.path : "" }))
+            } else {
+              Button("Largest Folders") { insights = true }
+              Button("Find Duplicates", systemImage: "doc.on.doc") {
+                if confirm(
+                  "Compare contents?",
+                  "Reads file bodies and can download cloud files. No items are removed.", "Compare"
+                ) {
+                  filter = "Duplicates"
+                  m.notice = nil
+                  m.findDuplicates()
+                }
               }
             }
-          }
-        }.disabled(m.busy != nil).padding(.horizontal, 20).padding(.vertical, 15)
+          }.fixedSize()
+        }.disabled(m.busy != nil).padding(.horizontal, 20).padding(.vertical, 12)
         if !organize { CategoryBar(files: m.scan.files, filter: $filter) }
         if filter == "Duplicates" {
           Text("Select two files from the same match group to choose a keeper.").font(.callout)
@@ -112,19 +122,32 @@ struct FileBrowser: View {
         }.padding(.horizontal, 20).padding(.vertical, 10)
         Table(filtered, selection: $m.selected, sortOrder: $sort) {
           TableColumn("Name", value: \.name) { f in
-            Label(f.name, systemImage: "doc").help(f.url.path)
+            Label {
+              VStack(alignment: .leading) {
+                Text(f.name).lineLimit(1).truncationMode(.middle)
+                if compact {
+                  let date = f.used?.formatted(date: .numeric, time: .omitted) ?? "unknown"
+                  Text("\(f.category) · Accessed \(date)")
+                    .lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                }
+              }
+            } icon: {
+              Image(systemName: "doc")
+            }.help(f.url.path)
           }.width(min: 130)
-          TableColumn("Kind", value: \.category).width(min: 70, ideal: 95)
-          TableColumn("Accessed", value: \.date) { f in
-            Text(f.used?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown")
-          }.width(min: 70, ideal: 108)
+          if !compact {
+            TableColumn("Kind", value: \.category).width(min: 70, ideal: 95)
+            TableColumn("Accessed", value: \.date) { f in
+              Text(f.used?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown")
+            }.width(min: 70, ideal: 108)
+          }
           TableColumn("Allocated", value: \.allocated) { f in
             Text(bytes(f.allocated)).monospacedDigit()
-          }.width(min: 65, ideal: 85)
+          }.width(min: 75, ideal: 85, max: 104)
           TableColumn("Review", value: \.recommendation) { f in
             Text(m.duplicates[f.url].map { "Match group \($0)" } ?? f.recommendation)
               .foregroundStyle(.secondary)
-          }.width(min: 90, ideal: 125)
+          }.width(min: 96, ideal: 125, max: 160)
         }.contextMenu(forSelectionType: URL.self) { ids in
           if let u = ids.first {
             Button("Quick Look") { Preview.shared.show(u) }
@@ -174,6 +197,11 @@ struct FileBrowser: View {
           }.buttonStyle(.borderedProminent).disabled(m.picked.isEmpty || m.busy != nil)
         }.padding(16).background(FloppyStyle.surface)
       }
+    }
+    .onGeometryChange(for: Bool.self) {
+      $0.size.width < 660
+    } action: {
+      compact = $0
     }
     .onAppear { applyFilter() }
     .onChange(of: m.selectionRoot) {
