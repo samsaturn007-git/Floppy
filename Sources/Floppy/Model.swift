@@ -314,7 +314,7 @@ final class Control: @unchecked Sendable {
         state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
       journal = db
       summary = try db.load(ScanSummary.self).first
-      trashRecords = try db.load(TrashRecord.self).filter { $0.restored == nil }
+      trashRecords = try db.load(TrashRecord.self).filter(\.canPutBack)
       appArchives = try db.load(AppArchive.self)
       preferences = try db.load(PreferencePlan.self)
       jobs = try db.load(FolderJob.self)
@@ -349,7 +349,7 @@ final class Control: @unchecked Sendable {
     }
     receipts = try journal.load(Receipt.self)
     pending = try journal.load(Pending.self)
-    trashRecords = try journal.load(TrashRecord.self).filter { $0.restored == nil }
+    trashRecords = try journal.load(TrashRecord.self).filter(\.canPutBack)
     appArchives = try journal.load(AppArchive.self)
     preferences = try journal.load(PreferencePlan.self)
     jobs = try journal.load(FolderJob.self)

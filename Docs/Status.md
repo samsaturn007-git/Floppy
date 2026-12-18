@@ -1,6 +1,6 @@
-# Floppy 0.8.2 · release readiness
+# Floppy 1.0.0 · release readiness
 
-**Experimental · 19 December 2026.** This local source build passes the automated checks listed below. Public release remains blocked by open core tests. Use synthetic files for evaluation and retain separate backups. The encrypted vault remains a copy-only preview.
+**Version 1.0.0 · build 25.** [Google Drive offload and offline copies](CloudDrive.md#in-place-offload-and-offline-copies) passed on one Mac. The app is ad hoc signed. Apple notarization, testing on a second physical Mac and the remaining checks below are still open. Use synthetic files for evaluation and retain separate backups. The encrypted vault remains a copy-only preview.
 
 See the [feature review](FeatureReview.md) and [cloud integration and live test evidence](Cloud.md). The [preview guide](Preview.md) covers the temporary Finder mount, encrypted share files, direct HTTPS WebDAV transfers and the second-Mac drill. All current results are from one physical Mac. Earlier benchmarks and manual UI observations below are from 0.2.0.
 

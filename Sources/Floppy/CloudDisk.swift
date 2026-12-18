@@ -130,6 +130,14 @@ struct DriveActivity: Decodable, Equatable {
   let space: [String: Space]
 }
 
+struct DriveOfflineCopy: Codable, Identifiable {
+  let id: UUID, account: UUID, path: String, saved: Date, size: Int64
+
+  func file(in folder: URL) -> URL {
+    folder.child(id.uuidString).child("File").child((path as NSString).lastPathComponent)
+  }
+}
+
 struct DriveCache {
   struct Entry: Identifiable, Equatable {
     let id: String, file: URL, date: Date, size: Int64
@@ -137,6 +145,7 @@ struct DriveCache {
   }
   var pending = 0
   var bytesUsed: Int64 = 0
+  var pendingBytes: Int64 = 0
   var recent = [Entry]()
   var unsent = [Entry]()
   private struct Metadata: Decodable {
@@ -206,7 +215,9 @@ struct DriveCache {
         }
         continue
       }
-      bytesUsed += s.st_blocks * 512
+      let allocated = s.st_blocks * 512
+      bytesUsed += allocated
+      if item.Dirty { pendingBytes += allocated }
       guard s.st_size == item.Size,
         item.Size == 0
           || (item.Rs?.count == 1 && item.Rs?.first?.Pos == 0
@@ -242,8 +253,8 @@ final class CachedPreview: Identifiable {
   deinit { try? fm.removeItem(at: file.parent) }
 }
 
-// Cancellation is restricted to metadata reads. Never interrupt the write-back process.
-final class DriveListing {
+// Cancellation is restricted to independent reads. Never interrupt the write-back process.
+final class DriveRead {
   private let lock = NSLock()
   private var active: Process?
   private var cancelled = false
@@ -259,6 +270,9 @@ final class DriveListing {
       active = nil
       if cancelled { throw CancellationError() }
     }
+  }
+  func checkCancellation() throws {
+    try lock.withLock { if cancelled { throw CancellationError() } }
   }
   func cancel() {
     lock.withLock {
@@ -288,6 +302,158 @@ struct CloudDisk {
   var accountsURL: URL { root.child("Accounts.json") }
   var report: URL { root.child("Live.json") }
   var refreshRequest: URL { root.child("Refresh") }
+  var offlineFolder: URL { root.child("Offline") }
+
+  func recoverOfflineCopies() throws -> [DriveOfflineCopy] {
+    if offlineFolder.exists {
+      // Another app instance may be downloading. Leave its staging data alone.
+      try? withOfflineLock {}
+    }
+    return try offlineCopies()
+  }
+
+  func offlineCopies() throws -> [DriveOfflineCopy] {
+    guard offlineFolder.exists else { return [] }
+    _ = try Stamp(offlineFolder, directory: true)
+    return try DriveCache.names(in: offlineFolder).compactMap { name in
+      guard let id = UUID(uuidString: name), id.uuidString == name else { return nil }
+      let folder = offlineFolder.child(name)
+      _ = try Stamp(folder, directory: true)
+      let manifest = folder.child("Copy.json")
+      try check(try Stamp(manifest).size <= 1 << 20, "An offline copy record is invalid.")
+      let copy = try JSONDecoder().decode(DriveOfflineCopy.self, from: Data(contentsOf: manifest))
+      try check(copy.id == id && DriveFile.allowed(copy.path) && copy.size >= 0,
+                "An offline copy record is invalid.")
+      return copy
+    }.sorted { $0.saved > $1.saved }
+  }
+
+  private func withOfflineLock(_ work: () throws -> Void) throws {
+    try fm.createDirectory(at: offlineFolder, withIntermediateDirectories: true,
+                           attributes: [.posixPermissions: 0o700])
+    try Self.secureDirectory(offlineFolder)
+    let fd = open(offlineFolder.child(".lock").path, O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0o600)
+    try check(fd >= 0, "Couldn’t open offline storage.")
+    defer { close(fd) }
+    try check(flock(fd, LOCK_EX | LOCK_NB) == 0, "An offline copy is already being updated.")
+    // Incomplete downloads are unpublished and never count as offline files.
+    for name in try DriveCache.names(in: offlineFolder) where name.hasPrefix(".download-") {
+      guard UUID(uuidString: String(name.dropFirst(".download-".count))) != nil else { continue }
+      try fm.removeItem(at: offlineFolder.child(name))
+    }
+    try work()
+  }
+
+  func removeOfflineCopy(_ copy: DriveOfflineCopy) throws {
+    try withOfflineLock {
+      guard try offlineCopies().contains(where: { $0.id == copy.id }) else { return }
+      let staged = offlineFolder.child(".download-" + copy.id.uuidString)
+      try publish(offlineFolder.child(copy.id.uuidString), staged)
+      try fm.removeItem(at: staged)
+    }
+  }
+
+  func offlineFile(_ copy: DriveOfflineCopy) throws -> URL {
+    let url = copy.file(in: offlineFolder)
+    try check(try Stamp(url).size == copy.size, "This offline copy changed or is missing.")
+    return url
+  }
+
+  private struct OfflineSource: Decodable, Equatable {
+    let Size: Int64
+    let IsDir: Bool
+    let ID, ModTime: String?
+    let Hashes: [String: String]?
+  }
+
+  func keepOffline(_ url: URL, limit: Int64, operation: DriveRead) throws {
+    try check(mounted, "Mount Cloud Drive to download an offline copy.")
+    let path = url.standardizedFileURL.pathComponents
+    let base = mount.standardizedFileURL.pathComponents
+    let components = path.dropFirst(base.count)
+    guard path.starts(with: base), components.count >= 2, let name = components.first,
+      let account = try accounts().first(where: { $0.name == name && $0.provider != .folder })
+    else { throw Problem("Choose a file inside a connected cloud account.") }
+    let relative = components.dropFirst().joined(separator: "/")
+    try check(DriveFile.allowed(relative), "Choose an ordinary cloud file.")
+    let remote = account.remote + ":" + relative
+    try withOfflineLock {
+      let existing = try offlineCopies()
+      try check(!existing.contains { $0.account == account.id && $0.path == relative },
+                "An offline copy already exists. Remove it to download a newer version.")
+      let source = try offlineSource(remote, account: account, operation: operation)
+      let remaining = existing.reduce(limit) { max(0, $0 - $1.size) }
+      let reserve: Int64 = 1 << 30
+      try check(!source.IsDir && source.Size >= 0 && source.Size <= remaining,
+                "This file exceeds the remaining offline copy budget.")
+      let available = offlineFolder.free
+      try check(available >= reserve && available - reserve >= source.Size,
+                "Make space on this Mac before keeping this file offline.")
+      let id = UUID()
+      let stage = offlineFolder.child(".download-" + id.uuidString)
+      let files = stage.child("File")
+      try fm.createDirectory(at: files, withIntermediateDirectories: true,
+                             attributes: [.posixPermissions: 0o700])
+      defer { try? fm.removeItem(at: stage) }
+      let file = files.child(url.name)
+      let output = try createHandle(file)
+      defer { try? output.close() }
+      let read = try task(["cat", remote, "--buffer-size", "0", "--retries", "1"],
+                          using: [account])
+      let pipe = Pipe()
+      read.standardOutput = pipe
+      try operation.start(read)
+      defer {
+        try? pipe.fileHandleForReading.close()
+        if read.isRunning { read.terminate() }
+        read.waitUntilExit()
+        try? operation.finish()
+      }
+      var count: Int64 = 0
+      var nextSpaceCheck: Int64 = 0
+      var digest = SHA256()
+      while try autoreleasepool(invoking: {
+        guard let data = try pipe.fileHandleForReading.read(upToCount: block), !data.isEmpty
+        else { return false }
+        count += Int64(data.count)
+        try check(count <= source.Size, "The cloud file grew during download.")
+        if count >= nextSpaceCheck {
+          try check(offlineFolder.free >= reserve, "The Mac ran low on disk space.")
+          nextSpaceCheck = count + (64 << 20)
+        }
+        try output.write(contentsOf: data)
+        digest.update(data: data)
+        try operation.checkCancellation()
+        return true
+      }) {}
+      read.waitUntilExit()
+      try operation.finish()
+      let expected = source.Hashes?.first { $0.key.lowercased() == "sha256" }?.value
+      try check(read.terminationStatus == 0 && count == source.Size
+                && (expected == nil || hex(digest.finalize()) == expected?.lowercased()),
+                "The cloud download couldn’t be verified.")
+      try check(try offlineSource(remote, account: account, operation: operation) == source,
+                "The cloud file changed while downloading. Try again.")
+      try check(offlineFolder.free >= reserve, "The Mac ran low on disk space.")
+      try output.synchronize()
+      try output.close()
+      try fm.setAttributes([.posixPermissions: 0o400], ofItemAtPath: file.path)
+      let copy = DriveOfflineCopy(id: id, account: account.id, path: relative,
+                                  saved: Date(), size: count)
+      try JSONEncoder().encode(copy).write(to: stage.child("Copy.json"), options: .atomic)
+      try operation.checkCancellation()
+      try publish(stage, offlineFolder.child(id.uuidString))
+    }
+  }
+
+  private func offlineSource(_ remote: String, account: DriveAccount, operation: DriveRead) throws
+    -> OfflineSource
+  {
+    var args = ["lsjson", remote, "--stat", "--no-mimetype"]
+    if account.provider == .google { args += ["--hash-type", "sha256"] }
+    let data = try run(args, using: [account], capture: true, listing: operation)
+    return try JSONDecoder().decode(OfflineSource.self, from: data)
+  }
 
   func activity(now: Date = Date()) -> DriveActivity? {
     guard let stamp = try? Stamp(report), stamp.size <= 1 << 20,
@@ -392,7 +558,7 @@ struct CloudDisk {
   @discardableResult private func run(
     _ args: [String], using accounts: [DriveAccount] = [],
     input: String? = nil, capture: Bool = false, timeout: TimeInterval = 90,
-    listing: DriveListing? = nil
+    listing: DriveRead? = nil
   ) throws -> Data {
     let p = try task(args, using: accounts)
     let output = Pipe()
@@ -623,7 +789,7 @@ struct CloudDisk {
     clearOwner()
   }
 
-  func start(limit: Int) throws -> Process {
+  func start(limit: Int, streamReads: Bool = false) throws -> Process {
     try detachStoppedMount()
     try check(!mounted, "Cloud Drive is already mounted. Eject it in Finder before reconnecting.")
     try prepare()
@@ -653,14 +819,19 @@ struct CloudDisk {
     var started = false
     defer { if !started { Self.removeSocket(socketID) } }
     try Self.secureDirectory(socket.parent)
+    var mountOptions =
+      "noexec,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache"
+    // NFS opens a fresh handle for each read. In streaming mode, larger reads
+    // reduce provider round trips without creating a persistent cache file.
+    if streamReads { mountOptions += ",rsize=1048576" }
     let p = try task(
       [
         "nfsmount", "floppy:", mount.path, "--addr", socket.path,
-        "-o",
-        "noexec,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache",
-        "--vfs-cache-mode", "full", "--vfs-cache-max-size", "\(limit)Gi", "--vfs-cache-max-age",
+        "-o", mountOptions,
+        "--vfs-cache-mode", streamReads ? "writes" : "full",
+        "--vfs-cache-max-size", "\(limit)Gi", "--vfs-cache-max-age",
         "168h",
-        "--vfs-cache-min-free-space", "1Gi", "--vfs-cache-poll-interval", "1m",
+        "--vfs-cache-min-free-space", "1Gi", "--vfs-cache-poll-interval", "10s",
         "--vfs-write-back", "2s", "--buffer-size", "0", "--vfs-fast-fingerprint",
         "--vfs-read-chunk-size", "1Mi", "--vfs-read-chunk-size-limit", "1Mi", "--vfs-read-ahead",
         "0",
@@ -760,11 +931,25 @@ struct CloudDisk {
     return item.name + "/" + relative
   }
 
+  func shortcutTarget(_ path: String, size: Int64, progress: ProgressHandler) throws -> URL {
+    try check(mounted, "Mount Cloud Drive to create the Finder shortcut.")
+    let target = mount.child(path)
+    // An independent upload can finish while the mount still has a cached directory listing.
+    try? refresh()
+    let deadline = Date().addingTimeInterval(15)
+    repeat {
+      try progress(0, "Locating the cloud file in Finder")
+      if (try? Stamp(target).size) == size { return target }
+      Thread.sleep(forTimeInterval: 0.25)
+    } while Date() < deadline && mounted
+    throw Problem("Finder couldn’t open the verified cloud file. The original was kept.")
+  }
+
   struct Name: Decodable {
     let Path: String
     let Size: Int64
   }
-  func listing(_ item: DriveAccount, operation: DriveListing? = nil) throws -> [Name] {
+  func listing(_ item: DriveAccount, operation: DriveRead? = nil) throws -> [Name] {
     let data = try run(
       [
         "lsjson", item.remote + ":", "-R", "--files-only", "--no-modtime", "--no-mimetype",

@@ -110,7 +110,7 @@ while let line = readLine() {
       response["result"] =
         [
           "protocolVersion": "2025-06-18", "capabilities": ["tools": [String: String]()],
-          "serverInfo": ["name": "Floppy", "version": "0.8.2"],
+          "serverInfo": ["name": "Floppy", "version": "1.0.0"],
         ] as [String: Any]
     case "ping": response["result"] = [String: String]()
     case "tools/list":

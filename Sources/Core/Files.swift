@@ -79,11 +79,11 @@ public struct Stamp: Codable, Hashable, Sendable {
     cns: Int
   public var key: String { "\(device):\(inode)" }
   public var date: Date { Date(timeIntervalSince1970: Double(modified) + Double(nanos) / 1e9) }
-  public init(_ url: URL, directory: Bool = false) throws {
+  public init(_ url: URL, directory: Bool = false, symbolicLink: Bool = false) throws {
     var s = stat()
     try check(lstat(url.path, &s) == 0, "Item missing or inaccessible: \(url.name)")
     try check(
-      s.st_mode & S_IFMT == (directory ? S_IFDIR : S_IFREG),
+      s.st_mode & S_IFMT == (symbolicLink ? S_IFLNK : directory ? S_IFDIR : S_IFREG),
       "Unsupported item or symbolic link: \(url.name)")
     device = s.st_dev
     inode = s.st_ino

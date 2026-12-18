@@ -614,7 +614,7 @@ private struct FileCleanupMenu: View {
       if providers.isEmpty {
         Button("Connect Cloud Drive…") { m.route = .page(.cloudDrive) }
       } else {
-        Section("Move to Cloud Drive") {
+        Section("Offload and Keep Finder Shortcut") {
           ForEach(providers) { account in
             Button(account.name + "…", systemImage: "icloud.and.arrow.up") {
               hub.offload(m.picked, to: account, model: m)

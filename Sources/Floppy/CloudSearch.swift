@@ -86,7 +86,7 @@ struct CloudSearch {
     guard url.exists else { return [] }
     return try JSONDecoder().decode([DriveFile].self, from: Data(contentsOf: url))
   }
-  func refresh(_ accounts: [DriveAccount], operation: DriveListing? = nil) throws -> [DriveFile] {
+  func refresh(_ accounts: [DriveAccount], operation: DriveRead? = nil) throws -> [DriveFile] {
     var files = [DriveFile]()
     for account in accounts {
       try Task.checkCancellation()
@@ -100,7 +100,7 @@ struct CloudSearch {
   }
   /// An inaccessible provider must not prevent updates for the other accounts.
   /// Keep the last successful names for failed accounts and retry them sooner.
-  func refreshAvailable(_ accounts: [DriveAccount], operation: DriveListing? = nil) throws
+  func refreshAvailable(_ accounts: [DriveAccount], operation: DriveRead? = nil) throws
     -> (files: [DriveFile], unavailable: [String]) {
     var files = [DriveFile]()
     var unavailable = [String]()

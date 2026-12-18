@@ -21,6 +21,9 @@ import SwiftUI
   @Published private(set) var busy: String?
   @Published var error: String?
   @Published private(set) var cache: DriveCache?
+  @Published private(set) var offlineCopies = [DriveOfflineCopy]()
+  @Published private(set) var downloadingOffline = false
+  @Published private(set) var offlineBudget = UserDefaults.standard.object(forKey: "cloudOfflineGiB") as? Int ?? 4
   @Published private(set) var fileCount = 0
   @Published private(set) var indexing = false
   @Published private(set) var lastIndex: Date?
@@ -30,10 +33,14 @@ import SwiftUI
   @Published var limit = UserDefaults.standard.object(forKey: "cloudLimitGiB") as? Int ?? 8 {
     didSet { UserDefaults.standard.set(limit, forKey: "cloudLimitGiB") }
   }
+  @Published var streamReads = UserDefaults.standard.bool(forKey: "cloudStreamReads") {
+    didSet { UserDefaults.standard.set(streamReads, forKey: "cloudStreamReads") }
+  }
   private var worker: Process?
   private var timer: Timer?
   private var indexWork: Task<Void, Never>?
-  private var listing: DriveListing?
+  private var listing: DriveRead?
+  private var offlineDownload: DriveRead?
   private var nextRefresh = Date.distantPast
   private var polling = false
   private var nextCacheRead = Date.distantPast
@@ -50,6 +57,7 @@ import SwiftUI
   #endif
 
   var pending: Int { max(activity?.pending ?? 0, cache?.pending ?? 0) }
+  var offlineBytes: Int64 { offlineCopies.reduce(0) { $0 + $1.size } }
   var offline: Bool { !online && accounts.contains { $0.provider != .folder } }
   var needsAttention: Bool {
     offline || (activity?.retrying ?? 0) > 0 || (!connected && pending > 0)
@@ -102,6 +110,8 @@ import SwiftUI
   func launch() {
     do {
       accounts = try disk.accounts()
+      do { offlineCopies = try disk.recoverOfflineCopies() }
+      catch { self.error = error.localizedDescription }
       connected = disk.mounted
       guard !accounts.isEmpty else { return }
       monitor()
@@ -198,7 +208,10 @@ import SwiftUI
     busy = label
     error = nil
     Task {
-      do { try await action() } catch {
+      do { try await action() }
+      catch is CancellationError {
+        self.pendingID = nil
+      } catch {
         self.error = error.localizedDescription
         self.pendingID = nil
       }
@@ -225,7 +238,8 @@ import SwiftUI
   private func start(show: Bool) async throws {
     let drive = disk
     let size = limit
-    worker = try await Task.detached { try drive.start(limit: size) }.value
+    let streaming = streamReads
+    worker = try await Task.detached { try drive.start(limit: size, streamReads: streaming) }.value
     retryLaunch = false
     connected = true
     nextRefresh = .distantPast
@@ -407,7 +421,7 @@ import SwiftUI
     indexing = true
     let search = CloudSearch(disk: disk)
     let sources = accounts
-    let operation = DriveListing()
+    let operation = DriveRead()
     listing = operation
     indexWork = Task {
       defer {
@@ -496,21 +510,79 @@ import SwiftUI
     }
   }
 
+  func setOfflineBudget(_ size: Int) {
+    guard busy == nil else { return }
+    guard Int64(size) << 30 >= offlineBytes else {
+      error = "Remove offline copies before lowering the budget below \(bytes(offlineBytes))."
+      return
+    }
+    offlineBudget = size
+    UserDefaults.standard.set(size, forKey: "cloudOfflineGiB")
+  }
+
+  func keepOffline() {
+    guard connected, online, busy == nil,
+      let url = choose("Keep Offline", directories: false, files: true,
+                       initialDirectory: disk.mount).first, busy == nil, connected
+    else { return }
+    let drive = disk
+    let budget = Int64(offlineBudget) << 30
+    let operation = DriveRead()
+    downloadingOffline = true
+    offlineDownload = operation
+    perform("Downloading offline copy…") { [self] in
+      defer {
+        downloadingOffline = false
+        offlineDownload = nil
+      }
+      try await Task.detached {
+        try drive.keepOffline(url, limit: budget, operation: operation)
+      }.value
+      offlineCopies = try drive.offlineCopies()
+    }
+  }
+
+  func cancelOfflineDownload() { offlineDownload?.cancel() }
+
+  func openOffline(_ copy: DriveOfflineCopy) {
+    do {
+      try check(NSWorkspace.shared.open(disk.offlineFile(copy)), "Couldn’t open the offline copy.")
+    } catch { self.error = error.localizedDescription }
+  }
+
+  func removeOffline(_ copy: DriveOfflineCopy) {
+    guard confirm(
+      "Remove this offline copy?", "This removes the downloaded snapshot from this Mac.",
+      "Remove Offline Copy", destructive: true)
+    else { return }
+    let drive = disk
+    perform("Removing offline copy…") { [self] in
+      try await Task.detached { try drive.removeOfflineCopy(copy) }.value
+      offlineCopies = try drive.offlineCopies()
+    }
+  }
+
   func offload(_ items: [Item], to account: DriveAccount, model: Model) {
     guard model.idle, model.journal != nil, busy == nil, !indexing, !items.isEmpty,
       let root = model.selectionRoot, account.provider != .folder, accounts.contains(account),
       confirm(
         "Move \(items.count) files to \(account.name)?",
-        "Upload to Floppy Archive and download each file again to verify it. Each verified original moves to Trash. Restore in Recently Deleted before emptying Trash. Cloud copies remain. Provider fees may apply.",
-        "Upload & Move to Trash", destructive: true)
+        "Floppy verifies each upload, leaves a Finder shortcut with the original name, and moves the original to Trash. Open the shortcut while Cloud Drive is mounted. Empty Trash to reclaim the space, or use Recently Deleted to put the original back.",
+        "Offload & Keep Shortcut", destructive: true), model.idle, busy == nil
     else { return }
     let drive = disk
     let batch = UUID()
     let sync = model.drives.filter(\.sync).map(\.url)
+    let size = limit
+    let streaming = streamReads
     busy = "Moving files to \(account.name)…"
     model.run("Verifying cloud copies") { control, db in
+      var started: Process?
       defer {
+        let process = started
         Task { @MainActor in
+          if let process { self.worker = process }
+          self.connected = drive.mounted
           self.busy = nil
           self.nextRefresh = .distantPast
           self.refreshDrive()
@@ -519,12 +591,17 @@ import SwiftUI
       let parts = try RemovalPart.files(items, root: root, knownSync: sync)
       let names = Set(items.map { $0.name.lowercased() })
       try check(names.count == items.count, "Select files with different names for this upload.")
+      if !drive.mounted {
+        try control.tick(0, "Mounting Cloud Drive")
+        started = try drive.start(limit: size, streamReads: streaming)
+      }
       for (part, file) in zip(parts, items) {
         let cloud = try drive.upload(file, to: account, batch: batch, progress: control.tick)
-        try control.tick(0, "Checking original")
-        try TrashRecord.move(part, title: file.name, batch: batch, db: db, cloudPath: cloud)
+        let target = try drive.shortcutTarget(cloud, size: file.size, progress: control.tick)
+        try TrashRecord.move(part, title: file.name, batch: batch, db: db,
+                             cloudPath: cloud, shortcutTo: target)
       }
-      return "Verified \(parts.count) cloud copies · restore originals in Recently Deleted"
+      return "\(parts.count) Finder shortcuts created · originals in Trash"
     } done: {
       model.startScan(root, stay: true)
     }

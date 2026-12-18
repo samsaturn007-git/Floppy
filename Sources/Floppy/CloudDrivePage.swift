@@ -38,6 +38,9 @@ struct CloudDrivePage: View {
         HStack {
           ProgressView().controlSize(.small)
           Text(progress)
+          if hub.downloadingOffline {
+            Button("Cancel Download") { hub.cancelOfflineDownload() }
+          }
         }
       }
       if let error = hub.error {
@@ -53,6 +56,7 @@ struct CloudDrivePage: View {
         ResponsiveColumns {
           VStack(alignment: .leading, spacing: 14) {
             cached
+            offlineCopies
             if hub.connected {
               VStack(alignment: .leading, spacing: 8) {
                 Label("Video", systemImage: "film").font(.headline)
@@ -70,6 +74,8 @@ struct CloudDrivePage: View {
           }
           options
         }
+      } else if !hub.offlineCopies.isEmpty {
+        offlineCopies
       }
     }
     .onAppear { if !hub.accounts.isEmpty { hub.poll() } }
@@ -256,7 +262,7 @@ struct CloudDrivePage: View {
       HStack {
         Label("Local cache", systemImage: "internaldrive").font(.headline)
         Spacer()
-        Picker("Limit", selection: $hub.limit) {
+        Picker("Target", selection: $hub.limit) {
           ForEach([1, 2, 4, 8, 16, 32, 64, 128], id: \.self) { Text("\($0) GiB") }
         }.fixedSize().disabled(hub.connected || locked)
       }
@@ -264,6 +270,10 @@ struct CloudDrivePage: View {
         Text("\(bytes(c.bytesUsed)) cached on this Mac").foregroundStyle(FloppyStyle.muted)
         ProgressView(value: min(1, Double(c.bytesUsed) / Double(max(1, hub.limit) << 30)))
           .tint(FloppyStyle.jade).accessibilityLabel("Cache used")
+        if c.pendingBytes > 0 {
+          Text("\(bytes(c.pendingBytes)) held for pending uploads")
+            .font(.callout).foregroundStyle(FloppyStyle.amber)
+        }
         if !c.unsent.isEmpty {
           DisclosureGroup("Unsent copies (\(c.unsent.count))") {
             Text("Save a complete cached copy elsewhere. This leaves the upload queued.")
@@ -272,15 +282,53 @@ struct CloudDrivePage: View {
           }.tint(FloppyStyle.amber)
         }
       }
+      Toggle("Stream reads without keeping new cache copies", isOn: $hub.streamReads)
+        .toggleStyle(.switch).controlSize(.small).disabled(hub.connected || locked)
       Text(
-        "Floppy clears older data first. Active files and pending saves can exceed the limit. Wait for uploads to finish, then eject to change the limit."
+        "Streaming saves local space when reading online. Saves still use disk space until uploaded and can exceed the cache target. Eject to change cache settings."
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let c = hub.cache, !c.recent.isEmpty {
-        DisclosureGroup("Available offline (\(c.recent.count))") {
-          Text("Preview or save complete files without a connection. Online versions may be newer.")
+        DisclosureGroup("Recently cached (\(c.recent.count))") {
+          Text("These copies can be cleared automatically. Use Keep Offline for files you want to retain.")
             .font(.callout).foregroundStyle(.secondary)
           copies(c.recent)
+        }
+      }
+    }.padding(16).frame(maxWidth: .infinity, alignment: .leading).card()
+  }
+
+  private var offlineCopies: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Label("Offline copies", systemImage: "arrow.down.circle").font(.headline)
+        Spacer()
+        Picker("Budget", selection: Binding(get: { hub.offlineBudget }, set: hub.setOfflineBudget)) {
+          ForEach([1, 2, 4, 8, 16, 32, 64, 128], id: \.self) { Text("\($0) GiB") }
+        }.fixedSize().disabled(locked)
+      }
+      Text("\(bytes(hub.offlineBytes)) stored on this Mac")
+        .foregroundStyle(FloppyStyle.muted)
+      Text("Read-only snapshots stay available after ejecting. Download a new copy to get later edits.")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if !hub.accounts.isEmpty {
+        Button("Keep Offline…", systemImage: "arrow.down") { hub.keepOffline() }
+          .disabled(locked || !hub.connected || !hub.online
+                    || !hub.accounts.contains { $0.provider != .folder })
+      }
+      if !hub.offlineCopies.isEmpty {
+        DisclosureGroup("Saved files (\(hub.offlineCopies.count))") {
+          ForEach(hub.offlineCopies) { copy in
+            HStack {
+              Text(copy.path).lineLimit(1).truncationMode(.middle).help(copy.path)
+              Spacer()
+              Text(bytes(copy.size)).foregroundStyle(.secondary)
+              Button("Open") { hub.openOffline(copy) }
+              Button("Remove Offline Copy", systemImage: "trash", role: .destructive) {
+                hub.removeOffline(copy)
+              }.labelStyle(.iconOnly).disabled(locked)
+            }
+          }
         }
       }
     }.padding(16).frame(maxWidth: .infinity, alignment: .leading).card()

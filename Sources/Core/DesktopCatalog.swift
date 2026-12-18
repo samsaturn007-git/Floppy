@@ -34,7 +34,7 @@ public enum DesktopCatalog {
     try write(
       "plugins/floppy/.codex-plugin/plugin.json",
       [
-        "name": "floppy", "version": "0.8.2", "mcpServers": "./.mcp.json",
+        "name": "floppy", "version": "1.0.0", "mcpServers": "./.mcp.json",
         "description": "Find large files and propose changes. Approve every change in Floppy.",
       ])
     try write(

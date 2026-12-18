@@ -1,4 +1,4 @@
-# Direct cloud transfers in Floppy 0.8.2
+# Direct cloud transfers in Floppy 1.0.0
 
 Open **Connect Drive → Direct Cloud** or **Sharing → Encrypted Sharing → Direct cloud**. Each panel handles one file up to 4 GiB. Folder listing is optional. This direct transfer panel does not retain credentials. For a persistent Finder mount, Spotlight, cached writes or video editing, use [Cloud Drive](CloudDrive.md).
 

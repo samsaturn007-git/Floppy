@@ -535,6 +535,49 @@ func reveal(_ url: URL) {}
     print("PASS Google fixture quota, same-size and same-time edit, offline listing and Finder save")
   }
 
+  static func offloadAndOffline(_ disk: CloudDisk, account: DriveAccount) throws {
+    let original = disk.root.parent.child("Floppy offload \(UUID().uuidString).txt")
+    let bytes = Data(repeating: 0x5a, count: 2 * block + 37)
+    try bytes.write(to: original)
+    let item = try Item(original)
+    let batch = UUID()
+    let worker = try disk.start(limit: 1, streamReads: true)
+    let path = try disk.upload(item, to: account, batch: batch) { _, _ in }
+    let target = try disk.shortcutTarget(path, size: item.size) { _, _ in }
+    let db = try Journal(disk.root.parent.child("Offload History"))
+    let part = try RemovalPart.files([item], root: original.parent, knownSync: [])[0]
+    let id = try TrashRecord.move(
+      part, title: item.name, batch: batch, db: db, cloudPath: path, shortcutTo: target)
+    guard let entry = try db.load(TrashRecord.self).first(where: { $0.id == id }) else {
+      throw Problem("Missing verified offload receipt")
+    }
+    defer { if entry.canPutBack && entry.destination.exists { try? entry.restore(db) } }
+    try check(try Stamp(original, symbolicLink: true).size > 0
+              && Data(contentsOf: original) == bytes && Data(contentsOf: entry.destination) == bytes,
+              "The original path did not open the verified cloud file.")
+    try check(!disk.cache.child("vfs/floppy").child(path).exists, "Streaming cached the clean file.")
+    do {
+      try disk.keepOffline(target, limit: item.size - 1, operation: DriveRead())
+      throw Problem("An over-budget offline download was admitted.")
+    } catch let problem as Problem where problem.localizedDescription.contains("remaining offline") {}
+    try check(try disk.offlineCopies().isEmpty, "Rejected download left an offline copy.")
+    try disk.keepOffline(target, limit: item.size, operation: DriveRead())
+    guard let copy = try disk.offlineCopies().first else { throw Problem("Offline copy missing.") }
+    try disk.eject()
+    worker.waitUntilExit()
+    try check(try Data(contentsOf: disk.offlineFile(copy)) == bytes, "Offline copy changed after eject.")
+    let fresh = try disk.start(limit: 1, streamReads: true)
+    try check(try Data(contentsOf: original) == bytes, "The shortcut broke after remount.")
+    try entry.restore(db)
+    try check(try Stamp(original).key == item.stamp.key && Data(contentsOf: original) == bytes
+              && Data(contentsOf: target) == bytes, "Undo changed the original or cloud copy.")
+    try disk.removeOfflineCopy(copy)
+    try check(try disk.offlineCopies().isEmpty, "Offline copy removal failed.")
+    try disk.eject()
+    fresh.waitUntilExit()
+    print("PASS path-based shortcut after remount, streaming, bounded offline copy and Put Back")
+  }
+
   static func verify() async throws {
     var base = fm.temporaryDirectory
     if CommandLine.arguments.contains("--studio"),
@@ -623,7 +666,7 @@ func reveal(_ url: URL) {}
     let largeRoot = env["FLOPPY_DAV_ROOT"].map { URL(fileURLWithPath: $0) } ?? b
     try largeMovie(a.child(name), at: largeRoot.child("sparse-40GB.mov"))
     let search = CloudSearch(disk: disk, domain: "local.floppy.test." + UUID().uuidString)
-    let cancelled = DriveListing()
+    let cancelled = DriveRead()
     cancelled.cancel()
     do {
       _ = try search.refresh(accounts, operation: cancelled)
@@ -776,5 +819,6 @@ func reveal(_ url: URL) {}
       try disk.accounts().count == accounts.count - 1 && b.child("test.txt").exists,
       "disconnect changed source")
     print("PASS cached offline file, external eject, restart upload recovery and disconnect")
+    if let dav { try offloadAndOffline(disk, account: dav) }
   }
 }

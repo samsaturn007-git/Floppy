@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct RemovalPart: Identifiable {
@@ -43,10 +44,16 @@ public struct TrashRecord: Identifiable, Codable {
   public var restored: Date?
   public var cloudPath: String?
   private var offlineCopy: Receipt?
+  private var placeholder: Stamp?
+  public var canPutBack: Bool {
+    guard restored == nil else { return false }
+    // A crash before the atomic exchange leaves the original where it was.
+    return placeholder == nil || (try? Stamp(original).key) != stamp.key
+  }
 
   @discardableResult public static func move(
     _ part: RemovalPart, title: String, bundle: String? = nil, batch: UUID, db: Journal,
-    cloudPath: String? = nil, offlineCopy: Receipt? = nil
+    cloudPath: String? = nil, offlineCopy: Receipt? = nil, shortcutTo: URL? = nil
   ) throws -> UUID {
     if let copy = offlineCopy {
       try check(
@@ -54,6 +61,11 @@ public struct TrashRecord: Identifiable, Codable {
         "This offline copy changed. Review it again.")
     }
     try part.checkCurrent()
+    if let shortcutTo {
+      try check(!part.directory && offlineCopy == nil, "Use a shortcut for an ordinary cloud file.")
+      return try moveWithShortcut(part, title: title, batch: batch, db: db,
+                                  cloudPath: cloudPath, target: shortcutTo)
+    }
     var result: NSURL?
     try fm.trashItem(at: part.id, resultingItemURL: &result)
     guard let result else { throw Problem("Moved to Trash. Use Finder to put this item back.") }
@@ -78,13 +90,75 @@ public struct TrashRecord: Identifiable, Codable {
     }
   }
 
+  private static func moveWithShortcut(
+    _ part: RemovalPart, title: String, batch: UUID, db: Journal, cloudPath: String?, target: URL
+  ) throws -> UUID {
+    let trash = try fm.url(for: .trashDirectory, in: .userDomainMask,
+                           appropriateFor: part.id, create: true)
+    try check(trash.pathComponents.contains(".Trash") || trash.pathComponents.contains(".Trashes"),
+              "Couldn’t locate Trash for this file.")
+    let folder = trash.child(".floppy-offload-" + UUID().uuidString)
+    try fm.createDirectory(at: folder, withIntermediateDirectories: false,
+                           attributes: [.posixPermissions: 0o700])
+    defer { _ = rmdir(folder.path) }
+    let staged = folder.child(part.id.name)
+    try fm.createSymbolicLink(atPath: staged.path, withDestinationPath: target.path)
+    let shortcut = try shortcutStamp(staged)
+    defer { if (try? shortcutStamp(staged).key) == shortcut.key { try? fm.removeItem(at: staged) } }
+    let resolved = staged.resolvingSymlinksInPath()
+    try check(try Stamp(target) == Stamp(resolved), "The shortcut couldn’t open the cloud file.")
+    let destination = trash.child(part.id.name).vacant()
+    try publish(staged, destination)
+    var exchanged = false
+    defer {
+      if !exchanged, (try? shortcutStamp(destination).key) == shortcut.key {
+        try? fm.removeItem(at: destination)
+      }
+    }
+    let record = TrashRecord(
+      original: part.id, destination: destination, stamp: part.stamp, parentKey: part.parentKey,
+      directory: false, title: title, bundle: nil, batch: batch, cloudPath: cloudPath,
+      offlineCopy: nil, placeholder: shortcut)
+    // The recorded destination is fixed before swapping. After a crash the
+    // original is either at its original path or at this exact Trash path.
+    try db.save(record)
+    do {
+      try part.checkCurrent()
+      try check((try? shortcutStamp(destination).key) == shortcut.key, "The staged shortcut changed.")
+      try exchange(destination, part.id)
+      exchanged = true
+      let swapped = try Stamp(destination)
+      let installed = try shortcutStamp(part.id)
+      try check(sameFile(swapped, part.stamp) && sameFile(installed, shortcut),
+                "The source or shortcut changed during offload.")
+      return record.id
+    } catch {
+      if exchanged, (try? shortcutStamp(part.id).key) == shortcut.key, destination.exists,
+        (try? exchange(destination, part.id)) != nil
+      {
+        exchanged = false
+      }
+      if !exchanged {
+        try? db.remove(record.id)
+        throw error
+      }
+      throw Problem("The offload could not finish. Check \(destination.path) and the verified cloud copy.")
+    }
+  }
+
   public func restore(_ db: Journal) throws {
     try check(
       destination.pathComponents.contains(".Trash")
         || destination.pathComponents.contains(".Trashes"),
       "The recorded item is outside Trash.")
+    let replacingShortcut: Bool
+    if let placeholder, let current = try? Self.shortcutStamp(original) {
+      replacingShortcut = Self.sameFile(current, placeholder)
+    } else {
+      replacingShortcut = false
+    }
     try check(
-      restored == nil && !original.exists,
+      restored == nil && (!original.exists || replacingShortcut),
       "The original location is occupied. Move the new item first.")
     try check(
       try Stamp(original.parent, directory: true).key == parentKey && !original.parent.inVault,
@@ -93,7 +167,21 @@ public struct TrashRecord: Identifiable, Codable {
     try check(
       current.key == stamp.key && current.modified == stamp.modified && current.nanos == stamp.nanos
         && (directory || current.size == stamp.size), "The Trash item changed. Check it in Finder.")
-    try publish(destination, original)
+    if replacingShortcut, let placeholder {
+      try check(Self.sameFile(try Self.shortcutStamp(original), placeholder),
+                "The shortcut changed. Move it first.")
+      try Self.exchange(destination, original)
+      let displaced = try? Self.shortcutStamp(destination)
+      guard let displaced, Self.sameFile(displaced, placeholder) else {
+        if (try? Stamp(original).key) == current.key {
+          try? Self.exchange(destination, original)
+        }
+        throw Problem("The shortcut changed during restore. Check the original location and Trash.")
+      }
+      try? fm.removeItem(at: destination)
+    } else {
+      try publish(destination, original)
+    }
     var updated = self
     updated.restored = Date()
     if var copy = offlineCopy {
@@ -105,5 +193,19 @@ public struct TrashRecord: Identifiable, Codable {
     } else {
       try db.save(updated)
     }
+  }
+
+  private static func sameFile(_ a: Stamp, _ b: Stamp) -> Bool {
+    a.key == b.key && a.size == b.size && a.modified == b.modified && a.nanos == b.nanos
+  }
+
+  private static func shortcutStamp(_ url: URL) throws -> Stamp {
+    if let link = try? Stamp(url, symbolicLink: true) { return link }
+    return try Stamp(url)
+  }
+
+  private static func exchange(_ a: URL, _ b: URL) throws {
+    try check(renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0,
+              "Couldn’t safely replace the file at its original location.")
   }
 }

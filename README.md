@@ -1,10 +1,12 @@
 <img src="Sources/Floppy/Resources/FloppyBird.png" width="108" alt="Floppy bird outline">
 
-# Floppy for Mac · 0.8.2
+# Floppy for Mac · 1.0.0
 
 Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable drive in Finder. Floppy fetches file data on demand, caches it locally and sends your saves back to the account you picked. Local tools for finding large files, making verified copies and restoring them work offline without an account.
 
-**0.8.2 build 24 · test release.** The app has an ad hoc signature. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [release status and compatibility](Docs/Status.md) before using the app with important files.
+**[Download Floppy 1.0.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg)** · Build 25 for Apple silicon and Intel, macOS 26.2 or later. Open the DMG and drag Floppy into Applications.
+
+The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [release status and compatibility](Docs/Status.md) before using the app with important files.
 
 ## Extend your Mac’s storage in Finder
 
@@ -35,6 +37,12 @@ Open **Space Map** in the sidebar or the center of the **Disk usage** chart. Eac
 Use **Sort** and **Group** in the file browser, Applications, drive and vault views or Activity. Unfinished jobs stay visible above filtered receipts. **Settings → Desktop** offers **Dark Mode**, **Light Mode** and **System**. **Settings → Privacy & recovery → Vault previews** limits the in-memory cache of encrypted blocks. It clears on lock.
 
 See the [feature comparison and verification notes](Docs/FeatureReview.md) for supported workflows and limitations.
+
+## New in 1.0.0
+
+- **Free Up Space → Move** verifies your cloud upload and leaves a Finder shortcut in the original folder. Open it while Cloud Drive is mounted. Use **Recently Deleted → Put Back** to undo the move before emptying Trash.
+- **Cloud Drive → Offline copies → Keep Offline** saves read-only snapshots with a separate storage budget. These files remain available after ejecting.
+- **Cloud Drive → Local cache** lets you stream new reads without keeping a disk copy. Eject first to change this setting. Pending uploads still need local space. [See test results and limits](Docs/CloudDrive.md#in-place-offload-and-offline-copies).
 
 ## New in 0.8.2
 
