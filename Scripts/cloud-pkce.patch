@@ -1,0 +1,30 @@
+--- oauthutil.go
++++ oauthutil.go
+@@ -530,6 +530,27 @@
+ 		}
+ 		changed = true
+ 	}
++	// Only request file operations for the registered Box client. Keep
++	// its confidential-client exchange separate from public-client PKCE.
++	if ClientID != "" && strings.HasPrefix(newConfig.AuthURL, "https://app.box.com/") {
++		newConfig.Scopes = []string{"root_readwrite"}
++	}
++	// Dropbox and OneDrive are public clients. Apply the same client
++	// authentication style during code exchange and later token refreshes.
++	if ClientID != "" && newConfig.ClientSecret == "" {
++		switch {
++		case newConfig.AuthURL == "https://floppy-box-auth.ox-ervice.workers.dev/authorize" && newConfig.TokenURL == "https://floppy-box-auth.ox-ervice.workers.dev/token":
++			newConfig.Scopes = []string{"root_readwrite"}
++		case strings.HasPrefix(newConfig.AuthURL, "https://www.dropbox.com/"):
++			newConfig.Scopes = []string{"account_info.read", "files.metadata.read", "files.metadata.write", "files.content.read", "files.content.write"}
++		case strings.HasPrefix(newConfig.AuthURL, "https://login.microsoftonline.com/"):
++			// OneDrive passes its delegated scopes in access_scopes.
++		default:
++			return newConfig, changed
++		}
++		newConfig.UsePKCE = true
++		newConfig.AuthStyle = oauth2.AuthStyleInParams
++	}
+ 	return newConfig, changed
+ }
+ 

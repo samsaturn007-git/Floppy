@@ -1,6 +1,13 @@
 import Core
 import SwiftUI
 
+struct FloppyPrivacyLink: View {
+  var body: some View {
+    Link("Privacy Policy", destination: URL(string: "https://samsaturn007-git.github.io/privacy.html")!)
+      .accessibilityLabel("Floppy Privacy Policy")
+  }
+}
+
 struct CloudForm {
   var provider = CloudProvider.webDAV
   var address = ""
@@ -16,8 +23,27 @@ struct CloudForm {
     switch provider {
     case .webDAV: "https://server.example/dav/folder/"
     case .s3: "https://server.example/bucket/folder/"
-    case .google: "https://storage.googleapis.com/bucket/folder/"
+    case .google: "gs://bucket/folder/ or a Google Cloud Storage URL"
     }
+  }
+  private var resolvedAddress: String {
+    let value = address.trimmingCharacters(in: .whitespacesAndNewlines)
+    if provider == .google && value.hasPrefix("gs://") {
+      return "https://storage.googleapis.com/" + value.dropFirst(5)
+    }
+    return value.contains("://") ? value : "https://" + value
+  }
+
+  mutating func addressChanged() {
+    if provider != .google { forgetCredentials() }
+    list = nil
+    selected = ""
+    guard provider == .s3, let host = URL(string: resolvedAddress)?.host?.lowercased(),
+      let match = host.firstMatch(
+        of:
+          #/(?:^|\.)s3[.-](?:dualstack\.)?([a-z]{2}(?:-[a-z]+)+-[0-9]+)\.amazonaws\.com(?:\.cn)?$/#)
+    else { return }
+    region = String(match.1)
   }
   var access: String {
     if authorization != nil { return "Use Google sign-in for this request" }
@@ -29,6 +55,7 @@ struct CloudForm {
     }
   }
   mutating func forgetCredentials() {
+    username = ""
     password = ""
     token = ""
     authorization = nil
@@ -38,9 +65,56 @@ struct CloudForm {
       try check(provider == .google && authorization.expires > Date(), "Sign in to Google again.")
     }
     let endpoint = try CloudStore(
-      address: address, username: username, password: authorization?.token ?? password,
+      address: resolvedAddress, username: username, password: authorization?.token ?? password,
       provider: provider, region: region, token: token)
     return try folder || selected.isEmpty ? endpoint : endpoint.object(named: selected)
+  }
+}
+
+/// Use the provider's sign-in artwork when packaged. Keep native buttons and
+/// accessibility labels even in a standalone SwiftPM build.
+struct BrowserSignInButton: View {
+  enum Service: String {
+    case google = "Google"
+    case microsoft = "Microsoft"
+    case dropbox = "Dropbox"
+    case box = "Box"
+  }
+  let service: Service
+  var action: () -> Void
+  @Environment(\.colorScheme) private var scheme
+  private var title: String { "Sign in with " + service.rawValue }
+  private func asset(_ name: String, _ ext: String) -> NSImage? {
+    var url = Bundle.main.url(forResource: name, withExtension: ext)
+    #if SWIFT_PACKAGE
+      if url == nil { url = Bundle.module.url(forResource: name, withExtension: ext) }
+    #endif
+    return url.flatMap(NSImage.init(contentsOf:))
+  }
+  var body: some View {
+    Button(action: action) {
+      if service == .google,
+        let icon = asset(scheme == .dark ? "GoogleDark" : "GoogleLight", "png")
+      {
+        Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit).frame(
+          width: 188, height: 44)
+      } else {
+        HStack(spacing: 8) {
+          if service == .microsoft, let icon = asset("Microsoft", "svg") {
+            Image(nsImage: icon).resizable().frame(width: 20, height: 20)
+          }
+          Text(title).font(.system(size: 14, weight: .medium))
+          if service == .box || service == .dropbox {
+            Image(systemName: "arrow.up.right").font(.callout).foregroundStyle(.secondary)
+          }
+        }
+        .frame(width: service == .dropbox ? 188 : 206, height: 44)
+        .background(
+          scheme == .dark ? Color(white: 0.08) : .white, in: RoundedRectangle(cornerRadius: 4)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(.secondary, lineWidth: 1))
+      }
+    }.buttonStyle(.plain).accessibilityLabel(title)
   }
 }
 
@@ -58,19 +132,15 @@ struct CloudFields: View {
       .onChange(of: form.provider) { form = CloudForm(provider: form.provider) }
       Text(sending ? "Destination folder" : "File URL or folder to browse").font(.callout.bold())
       TextField(form.placeholder, text: $form.address)
-        .onChange(of: form.address) {
-          if form.provider != .google { form.forgetCredentials() }
-          form.list = nil
-          form.selected = ""
-        }
+        .onChange(of: form.address) { form.addressChanged() }
       switch form.provider {
       case .s3:
         HStack {
           TextField("Access key ID", text: $form.username)
           SecureField("Secret access key", text: $form.password)
         }
-        HStack {
-          TextField("Region", text: $form.region)
+        LabeledContent("Region") { TextField("Region", text: $form.region).labelsHidden() }
+        DisclosureGroup("Temporary credentials") {
           SecureField("Session token (optional)", text: $form.token)
         }
       case .google:
@@ -87,10 +157,11 @@ struct CloudFields: View {
               form.selected = ""
             }
           } else {
-            Button("Sign in with Google…", action: login)
+            BrowserSignInButton(service: .google, action: login)
             SecureField("Or enter an access token", text: $form.password)
           }
         }
+        FloppyPrivacyLink()
       case .webDAV:
         HStack {
           TextField("User (optional)", text: $form.username)

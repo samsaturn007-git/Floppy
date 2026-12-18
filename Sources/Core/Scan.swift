@@ -88,7 +88,8 @@ public struct Scan {
   public var files = [Item](), skipped = 0
   public init() {}
   public static func run(
-    _ roots: [URL], inside: Bool = false, progress: ([Item]) throws -> Void = { _ in }
+    _ roots: [URL], inside: Bool = false, localOnly: Bool = false,
+    excludedFolders: Set<String> = [], progress: ([Item]) throws -> Void = { _ in }
   ) throws -> Scan {
     var result = Scan()
     var batch = [Item]()
@@ -119,7 +120,7 @@ public struct Scan {
         }
         continue
       }
-      _ = try Stamp(root, directory: true)
+      let device = try Stamp(root, directory: true).device
       guard !root.child(Vault.header).exists,
         let enumerator = fm.enumerator(
           at: root, includingPropertiesForKeys: keys,
@@ -138,7 +139,7 @@ public struct Scan {
           let v = try url.resourceValues(forKeys: Set(keys))
           if url.pathExtension.lowercased() == "floppykit" || v.isAliasFile == true
             || v.isSymbolicLink == true
-            || v.isPackage == true
+            || v.isPackage == true || (localOnly && v.isUbiquitousItem == true)
             || (v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded)
           {
             if v.isDirectory == true && v.isSymbolicLink != true { enumerator.skipDescendants() }
@@ -146,7 +147,11 @@ public struct Scan {
             continue
           }
           if v.isDirectory == true {
-            if url.child(Vault.header).exists
+            if (localOnly
+              && (url.isSync
+                || excludedFolders.contains(url.standardizedFileURL.path)
+                || (try? Stamp(url, directory: true).device) != device))
+              || url.child(Vault.header).exists
               || ["MobileSync", "Mail", "Messages", "Containers", "Group Containers"].contains(
                 url.name)
             {

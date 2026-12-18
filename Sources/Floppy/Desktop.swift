@@ -65,7 +65,7 @@ struct KeyControls: View {
     if DeviceUnlock.supported {
       Group {
         if saved && drive.id != m.unlocked {
-          Button("Unlock on This Mac") {
+          Button("Unlock on This Mac", systemImage: "lock.open") {
             do {
               let vault = try Vault(drive.url, kit: DeviceUnlock.retrieve(drive))
               m.session = vault
@@ -75,14 +75,14 @@ struct KeyControls: View {
           }
         }
         if saved {
-          Button("Forget Device Key") {
+          Button("Forget Device Key", systemImage: "key.slash") {
             do {
               try DeviceUnlock.forget(drive)
               saved = false
             } catch { m.alert = error.localizedDescription }
           }
         } else if m.unlocked == drive.id {
-          Button("Remember Kit on This Mac…") {
+          Button("Remember Kit on This Mac…", systemImage: "key") {
             guard let file = choose("Store Kit in Keychain", directories: false, files: true).first
             else { return }
             do {
@@ -97,20 +97,36 @@ struct KeyControls: View {
   }
 }
 
+@MainActor
+enum FloppyDock {
+  static func setVisible(_ visible: Bool) {
+    // Leave the Dock tile to macOS so the running icon follows the system icon style.
+    let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
+    if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+  }
+}
+
 struct DesktopOptions: View {
   @AppStorage("tray") var tray = false
   @AppStorage("dock") var dock = true
   @AppStorage("showMenu") var showMenu = true
-  @Local var login = SMAppService.mainApp.status == .enabled
-  @Local var message = ""
   var body: some View {
-    Toggle("Show Dock icon", isOn: $dock).onChange(of: dock) {
+    Toggle("Show Dock icon", systemImage: "dock.rectangle", isOn: $dock).onChange(of: dock) {
       if !dock { showMenu = true }
-      NSApp.setActivationPolicy(dock ? .regular : .accessory)
+      FloppyDock.setVisible(dock)
     }
-    Toggle("Show drop tray at the top of the screen", isOn: $tray)
     Toggle(
-      "Launch at login",
+      "Show drop tray at the top of the screen", systemImage: "tray.and.arrow.down", isOn: $tray)
+    LoginOption()
+  }
+}
+
+struct LoginOption: View {
+  @Local private var login = SMAppService.mainApp.status == .enabled
+  @Local private var message = ""
+  var body: some View {
+    Toggle(
+      "Launch at login", systemImage: "power",
       isOn: Binding(
         get: { login },
         set: { value in
@@ -124,6 +140,10 @@ struct DesktopOptions: View {
             message = value && !login ? "Approve Floppy in Login Items." : ""
           } catch { message = error.localizedDescription }
         }))
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+      login = SMAppService.mainApp.status == .enabled
+      if login { message = "" }
+    }
     if !message.isEmpty {
       Text(message)
       Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
@@ -194,6 +214,9 @@ struct DesktopOptions: View {
 struct DropDestinations: View {
   @EnvironmentObject var m: Model
   @Environment(\.openWindow) var openWindow
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  @Environment(\.accessibilityReduceTransparency) private var opaque
+  @Environment(\.colorSchemeContrast) private var contrast
   @Local var hover = ""
   var body: some View {
     HStack(spacing: 10) {
@@ -202,21 +225,30 @@ struct DropDestinations: View {
         m.drives.filter { $0.connected }.sorted { $0.favorite == true && $1.favorite != true }
           .prefix(3)
       ) { drive in destination(drive) }
-    }.padding(10).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 20))
+    }.padding(10)
+      .glassEffect(
+        opaque || contrast == .increased ? .identity : .regular,
+        in: RoundedRectangle(cornerRadius: 24)
+      )
+      .background(
+        opaque || contrast == .increased ? FloppyStyle.surface : .clear,
+        in: RoundedRectangle(cornerRadius: 24))
   }
   func destination(_ drive: Location?) -> some View {
     let key = drive?.id.uuidString ?? "choose"
     return VStack {
-      Image(
-        systemName: drive == nil
-          ? "folder.badge.plus" : drive?.vault == true ? "lock.shield" : "externaldrive"
-      ).font(.title2)
-      Text(drive?.title ?? "Choose…").lineLimit(1)
-      Text("Review copy").font(.caption).foregroundStyle(.secondary)
+      Image(systemName: drive?.symbol ?? "folder.badge.plus").font(.title2).foregroundStyle(
+        FloppyStyle.link)
+      Text(drive?.title ?? "Choose…").lineLimit(1).truncationMode(.middle).foregroundStyle(
+        FloppyStyle.ink
+      ).padding(.horizontal, 5)
+      Text("Review copy").font(.caption).foregroundStyle(FloppyStyle.muted)
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity).background(
-      Color.accentColor.opacity(hover == key ? 0.22 : 0.05), in: RoundedRectangle(cornerRadius: 12)
+      FloppyStyle.jade.opacity(hover == key ? 0.22 : 0.05), in: RoundedRectangle(cornerRadius: 12)
     )
+    .scaleEffect(!reduce && hover == key ? 1.035 : 1)
+    .animation(reduce ? nil : FloppyStyle.response, value: hover)
     .dropDestination(for: URL.self) { urls, _ in
       DropTray.shared.dismiss()
       openWindow(id: "main")
@@ -224,7 +256,7 @@ struct DropDestinations: View {
       m.prepare(urls, preferred: drive?.id)
       return true
     } isTargeted: {
-      hover = $0 ? key : ""
+      if $0 { hover = key } else if hover == key { hover = "" }
     }
   }
 }

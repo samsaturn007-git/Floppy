@@ -11,13 +11,23 @@ public struct GoogleOAuth: Sendable {
   private struct Config: Decodable {
     struct Desktop: Decodable {
       let client_id: String
-      let client_secret: String?
+      let client_secret: String
     }
     let installed: Desktop
   }
   public let clientID: String
-  private let secret: String?
+  public let clientSecret: String
   private var fixture: URLProtocol.Type?
+  /// Missing publisher credentials must never select a different OAuth application.
+  public static func bundled(in bundle: Bundle = .main) throws -> GoogleOAuth {
+    guard let url = bundle.url(forResource: "GoogleDesktop", withExtension: "json") else {
+      throw Problem(
+        "This build is missing Floppy’s Google sign-in configuration. Install a configured build or connect a synced folder."
+      )
+    }
+    return try GoogleOAuth(file: url)
+  }
+
   public init(file: URL) throws {
     _ = try Stamp(file)
     let input = try readHandle(file)
@@ -26,10 +36,12 @@ public struct GoogleOAuth: Sendable {
       let client = try? JSONDecoder().decode(Config.self, from: data).installed,
       client.client_id.range(
         of: #"^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$"#, options: .regularExpression) != nil,
+      !client.client_secret.isEmpty, client.client_secret.utf8.count < 2048,
+      client.client_secret.rangeOfCharacter(from: .controlCharacters) == nil,
       client.client_id.count < 256
-    else { throw Problem("Select a Google Desktop app OAuth client JSON file.") }
+    else { throw Problem("Google sign-in is misconfigured in this build. Please update Floppy.") }
     clientID = client.client_id
-    secret = client.client_secret
+    clientSecret = client.client_secret
   }
 
   @_spi(Checks) public mutating func useFixture(_ type: URLProtocol.Type) { fixture = type }
@@ -64,7 +76,7 @@ public struct GoogleOAuth: Sendable {
       "client_id": id, "code": code, "grant_type": "authorization_code",
       "redirect_uri": redirect, "code_verifier": verifier,
     ]
-    if let secret { fields["client_secret"] = secret }
+    fields["client_secret"] = clientSecret
     var request = URLRequest(
       url: URL(string: "https://oauth2.googleapis.com/token")!, timeoutInterval: 30)
     request.httpMethod = "POST"

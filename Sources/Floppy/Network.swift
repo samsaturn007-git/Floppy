@@ -9,9 +9,11 @@ final class ConnectionMonitor: @unchecked Sendable {
   private let guardLock = NSLock()
   private var costly = false
   var expensive: Bool { guardLock.withLock { costly } }
-  func start() {
+  func start(onChange: @escaping @MainActor @Sendable (Bool) -> Void = { _ in }) {
     monitor.pathUpdateHandler = { [weak self] path in
       self?.guardLock.withLock { self?.costly = path.isExpensive || path.isConstrained }
+      let online = path.status == .satisfied
+      Task { @MainActor in onChange(online) }
     }
     monitor.start(queue: DispatchQueue(label: "local.floppy.network"))
   }
@@ -35,14 +37,15 @@ struct NetworkFolder: View {
       ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       HStack {
-        Button("Back") {
+        Button("Back", systemImage: "chevron.left") {
           if let request { NetFSMountURLCancel(request) }
-          m.panel = .connect
+          m.panel = m.panel == .restoreNetwork ? .restoreSource : .connect
         }.keyboardShortcut(.cancelAction)
         Spacer()
         if busy { ProgressView().controlSize(.small) }
-        Button("Connect…") { mount() }.keyboardShortcut(.defaultAction).disabled(
-          busy || address.isEmpty)
+        Button("Connect…", systemImage: "network") { mount() }.glassAction(primary: true)
+          .keyboardShortcut(.defaultAction).disabled(
+            busy || address.isEmpty)
       }
     }.padding(26).frame(width: 470)
   }
@@ -55,14 +58,15 @@ struct NetworkFolder: View {
       return
     }
     busy = true
+    let origin = m.panel
     let status = NetFSMountURLAsync(url as CFURL, nil, nil, nil, nil, nil, &request, .main) {
       code, _, paths in
       busy = false
       request = nil
-      guard m.panel == .network else { return }
+      guard m.panel == origin else { return }
       guard code == 0, let locations = paths as? [String], let path = locations.first else {
         error =
-          "macOS could not mount this server (\(code)). If already mounted, use Choose a folder or disk."
+          "macOS could not mount this server (\(code)). If already mounted, choose Folder or disk."
         return
       }
       let picker = NSOpenPanel()

@@ -12,30 +12,57 @@ struct AgentAccess: View {
   func reload() {
     do {
       grants = try m.journal?.load(AgentGrant.self) ?? []
-      requests = try m.journal?.load(AgentProposal.self) ?? []
+      let now = Date()
+      requests = (try m.journal?.load(AgentProposal.self) ?? []).sorted {
+        let first = $0.awaitingApproval(at: now)
+        return first == $1.awaitingApproval(at: now) ? $0.created > $1.created : first
+      }
+      error = ""
     } catch { self.error = error.localizedDescription }
   }
   var body: some View {
+    Group {
+      if grants.isEmpty && requests.isEmpty && error.isEmpty {
+        StartPanel(
+          title: "Agent access is off",
+          detail:
+            "Connect a local MCP client or a desktop plugin to one folder. Review each proposal before Floppy copies, organizes or trashes a file.",
+          identity: .page(.agents)
+        ) {
+          Button("New Client…", systemImage: "plus") { adding = true }.buttonStyle(
+            WorkspaceAction())
+        }
+      } else {
+        clients
+      }
+    }
+    .padding(22)
+    .searchScope("Search requests", available: !requests.isEmpty)
+    .onAppear { reload() }
+    .onReceive(timer) { _ in if m.busy == nil { reload() } }
+    .sheet(isPresented: $adding, onDismiss: { reload() }) { AgentSetup().sheetStyle() }
+  }
+
+  private var clients: some View {
     VStack(alignment: .leading, spacing: 14) {
-      PanelHeading(
-        title: "Local agent access",
-        detail:
-          "Access requires a client grant. A client can list metadata in one folder and submit requests. Each change requires your approval within 15 minutes.",
-        icon: "point.3.connected.trianglepath.dotted", color: FloppyStyle.violet
-      ).padding(18).card()
+      WorkspaceBanner(
+        identity: .page(.agents),
+        title: "\(grants.count) trusted \(grants.count == 1 ? "client" : "clients")",
+        detail: "Requests expire after 15 minutes.")
       HStack {
-        Button("New Client…") { adding = true }.buttonStyle(.borderedProminent)
+        Button("New Client…", systemImage: "plus") { adding = true }.buttonStyle(WorkspaceAction())
         Spacer()
-        Button("Refresh") { reload() }
+        Button("Refresh", systemImage: "arrow.clockwise") { reload() }
       }
       if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       List {
         ForEach(grants) { g in
           VStack(alignment: .leading, spacing: 8) {
             HStack {
-              Text(g.name).bold()
+              Tile(icon: "checkmark.shield.fill", color: Page.agents.scenery.palette.accent, size: 30)
+              Text(g.name).font(.headline).lineLimit(1).truncationMode(.middle)
               Spacer()
-              Button("Revoke") {
+              Button("Revoke Access", systemImage: "hand.raised") {
                 do {
                   guard let db = m.journal else { return }
                   try db.transaction {
@@ -45,27 +72,40 @@ struct AgentAccess: View {
                 } catch { self.error = error.localizedDescription }
               }
             }
-            Text(g.root.url.path).textSelection(.enabled)
-            Text(g.names ? "Includes names" : "Opaque IDs and sizes only").foregroundStyle(
-              .secondary)
+            WorkspacePath(title: "Folder", path: g.root.url.path)
+            Label(g.names ? "Includes filenames" : "File IDs and sizes only", systemImage: "eye")
+              .font(.callout).foregroundStyle(FloppyStyle.muted)
+            if g.desktopPlugin == true { DesktopPluginExport() }
           }.padding(8)
         }
         Section("Requests and local history") {
           if requests.isEmpty { Text("No requests yet").foregroundStyle(.secondary) }
-          ForEach(
-            requests.filter {
-              m.query.isEmpty || $0.source.name.localizedCaseInsensitiveContains(m.query)
-            }
-          ) { p in
+          let matches = requests.filter {
+            m.query.isEmpty || $0.source.name.localizedCaseInsensitiveContains(m.query)
+              || $0.target.name.localizedCaseInsensitiveContains(m.query)
+          }
+          if matches.isEmpty && !m.query.isEmpty { NoMatches(items: "requests", query: $m.query) }
+          ForEach(matches) { p in
+            let trash = p.action == "propose_trash"
+            let undo = p.action == "request_undo" || p.action == "undo_trash"
             VStack(alignment: .leading, spacing: 6) {
-              Text((grants.first { $0.id == p.client }?.name ?? "Revoked") + " · " + p.action)
-                .bold()
-              Text(p.source.path + " → " + p.target.path).textSelection(.enabled)
-              Text(bytes(p.stamp.size) + " · " + p.stamp.date.formatted() + " · " + p.status)
-                .foregroundStyle(.secondary)
-              if p.status == "Pending" {
+              Text(
+                (grants.first { $0.id == p.client }?.name ?? "Revoked") + " · "
+                  + (p.action == "propose_offload"
+                    ? "Copy file" : undo ? "Undo move" : trash ? "Move to Trash" : "Move file")
+              )
+              .bold()
+              WorkspacePath(title: "From", path: p.source.path, query: m.query)
+              WorkspacePath(title: "To", path: p.target.path, query: m.query)
+              let expired = p.status == "Pending" && !p.awaitingApproval()
+              Text(
+                bytes(p.stamp.size) + " · " + p.stamp.date.formatted() + " · "
+                  + (expired ? "Expired" : p.status)
+              )
+              .foregroundStyle(.secondary)
+              if p.status == "Pending" && !expired {
                 HStack {
-                  Button("Decline") {
+                  Button("Decline", systemImage: "xmark") {
                     do {
                       if let db = m.journal {
                         try p.reject(db)
@@ -73,10 +113,19 @@ struct AgentAccess: View {
                       }
                     } catch { self.error = error.localizedDescription }
                   }
-                  Button(p.action == "propose_offload" ? "Approve Copy" : "Approve Move") {
+                  Button(
+                    p.action == "propose_offload"
+                      ? "Approve Copy"
+                      : undo ? "Approve Undo" : trash ? "Review Trash…" : "Approve Move",
+                    systemImage: "checkmark"
+                  ) {
                     guard
                       confirm(
-                        "Approve one change?", "\(p.source.path) → \(p.target.path)", "Approve")
+                        trash ? "Move this file to Trash?" : "Approve one change?",
+                        trash
+                          ? "\(p.source.path)\nNo backup will be made. Restore before emptying Trash."
+                          : "\(p.source.path) → \(p.target.path)",
+                        trash ? "Move to Trash" : "Approve", destructive: trash)
                     else { return }
                     m.run("Applying proposal") { c, db in
                       try p.approve(db, progress: c.tick)
@@ -84,17 +133,48 @@ struct AgentAccess: View {
                     } done: {
                       reload()
                     }
-                  }.disabled(Date().timeIntervalSince(p.created) > 900)
+                  }
                 }
               }
             }.padding(8)
           }
         }
-      }.disabled(m.busy != nil)
-    }.padding(22).onAppear { reload() }.onReceive(timer) { _ in if m.busy == nil { reload() } }
-      .sheet(isPresented: $adding, onDismiss: { reload() }) { AgentSetup() }
+      }.listSurface().disabled(m.busy != nil)
+    }
   }
 }
+
+private struct DesktopPluginExport: View {
+  @Local private var problem: String?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 7) {
+      Button("Save Local Plugin…", systemImage: "folder.badge.plus") {
+        guard let parent = choose("Save Plugin Here").first,
+          let app = Bundle.main.executableURL else { return }
+        do {
+          let target = parent.child("Floppy Plugin").vacant()
+          try DesktopCatalog.export(to: target, agent: app.parent.child("floppy-agent"))
+          problem = nil
+          reveal(target.child("Setup.txt"))
+        } catch { problem = error.localizedDescription }
+      }.buttonStyle(WorkspaceAction())
+      Button("Save Portable ZIP…", systemImage: "square.and.arrow.down") {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Floppy-Desktop.zip"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+          guard let source = Bundle.main.url(forResource: "Floppy-Desktop", withExtension: "zip")
+          else { throw Problem("Open the packaged Floppy app to export the plugin.") }
+          try fm.copyItem(at: source, to: url)
+          problem = nil
+          reveal(url)
+        } catch { problem = error.localizedDescription }
+      }
+      if let problem { Text(problem).foregroundStyle(FloppyStyle.amber) }
+    }
+  }
+}
+
 struct AgentSetup: View {
   @EnvironmentObject var m: Model
   @Environment(\.dismiss) var dismiss
@@ -104,12 +184,33 @@ struct AgentSetup: View {
   @Local var target: UUID?
   @Local var configuration = ""
   @Local var error = ""
+  @Local var desktop = false
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       SheetBody {
-        Text("Connect a local MCP client").font(.title2.bold())
+        PanelHeading(
+          title: configuration.isEmpty
+            ? "Connect a local app"
+            : (desktop ? "Install the desktop plugin" : "Save your configuration"),
+          detail: configuration.isEmpty
+            ? "Choose one folder. Approve each change in Floppy."
+            : (desktop
+              ? "Keep Floppy in its final location before exporting the local plugin."
+              : "Merge this entry into your client’s MCP settings, then restart the client."),
+          icon: Page.agents.icon, color: FloppyStyle.slate)
         if configuration.isEmpty {
-          TextField("Client label", text: $client)
+          Picker("Connection", selection: $desktop) {
+            Text("Claude, Cursor or other MCP client").tag(false)
+            Text("ChatGPT Desktop or Codex").tag(true)
+          }.pickerStyle(.segmented).labelsHidden()
+          if desktop {
+            Text(
+              "Requires a desktop host that allows local MCP plugins. You approve access on this Mac for 15 minutes at a time."
+            )
+            .font(.callout).foregroundStyle(.secondary)
+          } else {
+            TextField("Client name", text: $client)
+          }
           HStack {
             Button(root == nil ? "Choose Folder…" : "Change Folder…") {
               if let chosen = choose("Allow metadata").first { root = chosen }
@@ -126,15 +227,51 @@ struct AgentSetup: View {
           Text(
             "The client may send metadata to its provider. File contents, absolute paths and secrets are excluded from the protocol. Grant one client at a time."
           ).foregroundStyle(.secondary)
-          Button("Create Grant") {
+        } else if desktop {
+          DesktopPluginExport()
+          Text(
+            "Save the local plugin and open Setup.txt for installation steps. Choose the ZIP for hosts that accept portable plugins. Approve a session only when you requested it."
+          )
+          Text(
+            "Availability depends on the host and workspace. Cloud chats cannot start this local helper."
+          )
+          .foregroundStyle(.secondary)
+        } else {
+          Text(
+            "Keep this one-time configuration private. Anyone with the token has the same access. Use tools/list to test the connection."
+          )
+          Text(configuration).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        }
+        if !error.isEmpty { Text(error).foregroundStyle(FloppyStyle.amber) }
+      }
+      HStack {
+        if configuration.isEmpty {
+          Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+          Spacer()
+          Button("Create Grant", systemImage: "key") {
             guard let root, let db = m.journal else { return }
             do {
               let token = AgentGrant.token()
               let grant = try AgentGrant(
-                name: client, root: root, destination: m.drives.first { $0.id == target },
-                token: token, names: names)
+                name: desktop ? "Desktop plugin" : client, root: root,
+                destination: m.drives.first { $0.id == target },
+                token: token, names: names, desktopPlugin: desktop)
               let tool = Bundle.main.executableURL!.parent.child("floppy-agent")
               try check(tool.exists, "Use the packaged build to configure a client.")
+              if desktop {
+                try check(
+                  Bundle.main.url(forResource: "Floppy-Desktop", withExtension: "zip") != nil,
+                  "Open the packaged Floppy app to configure the desktop plugin.")
+                try db.transaction {
+                  try check(
+                    try !db.load(AgentGrant.self).contains { $0.desktopPlugin == true },
+                    "Revoke the existing desktop plugin before choosing another folder.")
+                  try db.save(grant)
+                }
+                configuration = "Desktop plugin"
+                error = ""
+                return
+              }
               let config =
                 ["mcpServers": ["floppy": ["command": tool.path, "env": ["FLOPPY_GRANT": token]]]]
                 as [String: Any]
@@ -143,16 +280,14 @@ struct AgentSetup: View {
               try db.save(grant)
               configuration = String(decoding: json, as: UTF8.self)
             } catch { self.error = error.localizedDescription }
-          }.disabled(root == nil || client.isEmpty)
+          }.glassAction(primary: true).disabled(
+            root == nil
+              || (!desktop && client.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         } else {
-          Text(
-            "Store this one-time configuration privately in your chosen client. Anyone with the token inherits its access. Use tools/list to test the connection."
-          )
-          Text(configuration).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+          Spacer()
+          Button("Done") { dismiss() }.buttonStyle(.bordered)
         }
-        if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       }
-      Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
     }.padding(24).frame(width: 500)
   }
 }

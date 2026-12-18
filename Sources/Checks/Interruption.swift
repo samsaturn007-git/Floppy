@@ -178,12 +178,21 @@ func agentChecks(_ base: URL) throws {
     let list = try JSONSerialization.jsonObject(with: Data(text.utf8)) as! [[String: Any]]
     return list[0]["id"] as! String
   }
+  let moment = Date()
+  for _ in 0..<50 {
+    var expired = try AgentProposal(grant: grant, item: Item(source), action: "propose_organization")
+    expired.created = moment.addingTimeInterval(-900)
+    try check(!expired.awaitingApproval(at: moment), "Expired proposal still counted")
+    try db.save(expired)
+  }
   let first = try scan()
   try check(
     try request("tools/call", "scan", ["path": "/"])["error"] != nil, "Path argument accepted")
   _ = try request("tools/call", "propose_organization", ["id": first])
   try check(source.exists, "Agent applied without approval")
   let stale = try db.load(AgentProposal.self)[0]
+  try check(stale.awaitingApproval(), "Expired requests blocked new proposals")
+  print("PASS 50 expired requests did not block a new approval")
   try Data("New contents".utf8).write(to: source)
   try mustFail { try stale.approve(db, progress: { _, _ in }) }
   _ = try request("tools/call", "propose_organization", ["id": scan()])
@@ -201,6 +210,16 @@ func agentChecks(_ base: URL) throws {
   try check(!copy.target.exists, "Copy before approval")
   try copy.approve(db, progress: { _, _ in })
   try check(source.exists && (try digest(source)) == (try digest(copy.target)), "Agent copy")
+  _ = try request("tools/call", "propose_trash", ["id": scan()])
+  let trash = try db.load(AgentProposal.self)[0]
+  try check(trash.action == "propose_trash" && source.exists, "Agent Trash lacked review")
+  try trash.approve(db, progress: { _, _ in })
+  try check(!source.exists, "Approved Trash did not run")
+  _ = try request("tools/call", "request_undo", ["id": trash.id.uuidString])
+  let putBack = try db.load(AgentProposal.self)[0]
+  try check(putBack.action == "undo_trash" && !source.exists, "Agent restored without approval")
+  try putBack.approve(db, progress: { _, _ in })
+  try check(source.exists && (try digest(source)) == (try digest(copy.target)), "Agent Trash undo")
   let fixture = root.child("collision.txt")
   try Data("fixture".utf8).write(to: fixture)
   var locked = try Pending(Item(fixture), drive: drive, batch: UUID())
@@ -218,8 +237,23 @@ func agentChecks(_ base: URL) throws {
   try db.transaction { try grant.revoke(db) }
   try check(try db.load(AgentProposal.self)[0].status == "Revoked", "Pending grant remained")
   try check(try request("tools/call", "list_candidates")["error"] != nil, "Revoked grant accepted")
+  let plugin = DesktopAgentSession()
+  let pluginKey = AgentGrant.token()
+  let pairing = try AgentGrant(name: "Plugin", root: root, destination: nil, token: pluginKey,
+                               desktopPlugin: true)
+  try db.save(pairing)
+  try mustFail { _ = try AgentGrant.find(pluginKey, db: db) }
+  try mustFail { _ = try plugin.access(db) { _ in false } }
+  let now = Date()
+  let approved = try plugin.access(db, now: now) { $0.id == pairing.id }
+  try check(try plugin.access(db).id == approved.id && !approved.names, "Plugin permission")
+  try mustFail { _ = try DesktopAgentSession().access(db) }
+  try mustFail { _ = try plugin.access(db, now: now.addingTimeInterval(900)) }
+  try db.transaction { try pairing.revoke(db) }
+  try mustFail { _ = try plugin.access(db) }
+  print("PASS desktop session denial, approval, isolation, timeout and revocation")
   print(
-    "PASS MCP all five tools, approval collisions, metadata privacy, invalid path, stale and replayed approvals, undo, revocation"
+    "PASS MCP all six tools, approval collisions, metadata privacy, invalid path, stale and replayed approvals, undo, revocation"
   )
 }
 

@@ -29,7 +29,7 @@ The authoritative reader and writer are in [Vault.swift](../Sources/Core/Vault.s
 
 ## Local browser reader in 0.7.1
 
-Choose **Shared → Show Offline Browser Reader** or open [Floppy-Recovery.html](../Companion/Floppy-Recovery.html) locally on a trusted device. Use the trusted build's checksum manifest to check the reader. Never enter a recovery kit into a remotely hosted copy.
+Choose **Sharing → Show Offline Reader** or open [Floppy-Recovery.html](../Companion/Floppy-Recovery.html) locally on a trusted device. Use the trusted build's checksum manifest to check the reader. Never enter a recovery kit into a remotely hosted copy.
 
 Select the entire vault folder and the matching kit. Choose **Unlock locally**. Search by name, browse active or deleted entries, preview supported formats and save individual readable copies. The reader authenticates selected content using Web Crypto. It requires browser support for folder selection and Web Crypto. The per-file limit is 128 MiB. Use the native utility for larger files, full verification or a resumable export.
 

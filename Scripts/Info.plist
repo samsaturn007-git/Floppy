@@ -7,9 +7,24 @@
 <key>CFBundleExecutable</key><string>Floppy</string>
 <key>CFBundleIdentifier</key><string>local.floppy.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.7.1</string>
-<key>CFBundleVersion</key><string>8</string>
+<key>CFBundleShortVersionString</key><string>0.8.2</string>
+<key>CFBundleVersion</key><string>24</string>
 <key>LSMinimumSystemVersion</key><string>26.2</string>
+<key>NSPhotoLibraryUsageDescription</key><string>Floppy measures the local size of your photo library for the Media category in Overview. It checks file sizes without opening your photos.</string>
+<key>NSAppleMusicUsageDescription</key><string>Floppy checks local file sizes to include your music library in the Media category in Overview.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Floppy checks file sizes to show Desktop storage in Overview. You can turn off automatic measurement in Settings.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Floppy checks file sizes to show Documents storage in Overview. You can turn off automatic measurement in Settings.</string>
+<key>NSDownloadsFolderUsageDescription</key><string>Floppy checks file names, dates and sizes to suggest ways to free space and organize Downloads. You can turn off launch scans in Settings.</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>NSServices</key>
+<array>
+  <dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>Organize with Floppy</string></dict>
+    <key>NSMessage</key><string>organizeInFloppy</string>
+    <key>NSPortName</key><string>Floppy</string>
+    <key>NSSendTypes</key><array><string>public.file-url</string></array>
+    <key>NSRequiredContext</key><dict/>
+  </dict>
+</array>
 <key>NSPrincipalClass</key><string>NSApplication</string>
 </dict></plist>

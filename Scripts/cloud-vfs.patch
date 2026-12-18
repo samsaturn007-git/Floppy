@@ -1,0 +1,369 @@
+--- a/vfs/vfs.go
++++ b/vfs/vfs.go
+@@ -283,6 +283,13 @@
+ 
+ 	// This can take some time so do it after the Pin
+ 	vfs.SetCacheMode(vfs.Opt.CacheMode)
++	if dir := os.Getenv("FLOPPY_STATUS_DIR"); dir != "" {
++		if vfs.cache == nil {
++			// Never fall back to direct writes when the recovery cache fails.
++			os.Exit(1)
++		}
++		go vfs.floppyStatus(dir)
++	}
+ 
+ 	return vfs
+ }
+--- a/vfs/dir.go
++++ b/vfs/dir.go
+@@ -13,7 +13,6 @@
+ 
+ 	"github.com/rclone/rclone/fs"
+ 	"github.com/rclone/rclone/fs/dirtree"
+-	"github.com/rclone/rclone/fs/list"
+ 	"github.com/rclone/rclone/fs/log"
+ 	"github.com/rclone/rclone/fs/object"
+ 	"github.com/rclone/rclone/fs/operations"
+@@ -31,13 +30,16 @@
+ 	f            fs.Fs       // read only
+ 	cleanupTimer *time.Timer // read only: timer to call cacheCleanup
+ 
+-	mu      sync.RWMutex // protects the following
+-	parent  *Dir         // parent, nil for root
+-	path    string
+-	entry   fs.Directory
+-	read    time.Time         // time directory entry last read
+-	items   map[string]Node   // directory entries - can be empty but not nil
+-	virtual map[string]vState // virtual directory entries - may be nil
++	mu           sync.RWMutex // protects the following
++	parent       *Dir         // parent, nil for root
++	path         string
++	entry        fs.Directory
++	floppyResult chan floppyListing
++	floppyCancel func()
++	floppyListed bool              // have a complete listing to fall back on
++	read         time.Time         // time directory entry last read
++	items        map[string]Node   // directory entries - can be empty but not nil
++	virtual      map[string]vState // virtual directory entries - may be nil
+ 
+ 	modTimeMu sync.Mutex // protects the following - leaf lock: take no other locks while holding it
+ 	modTime   time.Time
+@@ -161,6 +163,9 @@
+ 
+ // Mode bits of the directory - satisfies Node interface
+ func (d *Dir) Mode() (mode os.FileMode) {
++	if d == d.vfs.root {
++		return os.FileMode(d.vfs.Opt.DirPerms) &^ 0222
++	}
+ 	return os.FileMode(d.vfs.Opt.DirPerms)
+ }
+ 
+@@ -239,6 +244,8 @@
+ 	hasVirtual = d.hasVirtual()
+ 	if !hasVirtual {
+ 		d.read = time.Time{}
++		d.floppyCancelList()
++		d.floppyListed = false
+ 		d.items = make(map[string]Node)
+ 		d.cleanupTimer.Stop()
+ 	} else {
+@@ -368,6 +375,7 @@
+ 	if d.path != dirPath {
+ 		fs.Debugf(d.path, "Renaming to %q", dirPath)
+ 		delete(d.parent.items, name(d.path))
++		d.floppyCancelList()
+ 		d.path = dirPath
+ 		d.parent.items[name(d.path)] = d
+ 		d.entry = fs.NewDirCopy(d.vfs.ctx, d.entry).SetRemote(dirPath)
+@@ -404,6 +412,7 @@
+ 	oldPath := d.path
+ 	d.parent = newParent
+ 	d.entry = fsDir
++	d.floppyCancelList()
+ 	d.path = fsDir.Remote()
+ 	newPath := d.path
+ 	d.read = time.Time{}
+@@ -437,6 +446,7 @@
+ // note that we add new objects rather than updating old ones
+ func (d *Dir) addObject(node Node) {
+ 	d.mu.Lock()
++	d.floppyCancelList()
+ 	leaf := node.Name()
+ 	d.items[leaf] = node
+ 	if d.virtual == nil {
+@@ -501,6 +511,7 @@
+ // from a remote directory listing.
+ func (d *Dir) delObject(leaf string) {
+ 	d.mu.Lock()
++	d.floppyCancelList()
+ 	delete(d.items, leaf)
+ 	if d.virtual == nil {
+ 		d.virtual = make(map[string]vState)
+@@ -534,11 +545,14 @@
+ 	} else {
+ 		return nil
+ 	}
+-	entries, err := list.DirSorted(d.vfs.ctx, d.f, false, d.path)
++	entries, err := d.floppyList()
+ 	if err == fs.ErrorDirNotFound {
+ 		// We treat directory not found as empty because we
+ 		// create directories on the fly
+ 	} else if err != nil {
++		if d.floppyOffline(err) {
++			return nil
++		}
+ 		return err
+ 	}
+ 
+@@ -577,7 +591,9 @@
+ 	}
+ 
+ 	d.read = time.Now()
+-	d.cleanupTimer.Reset(time.Duration(d.vfs.Opt.DirCacheTime * 2))
++	d.floppyListed = true
++	// Retain recently used listings longer than the online refresh interval.
++	d.cleanupTimer.Reset(5 * time.Minute)
+ 
+ 	return nil
+ }
+@@ -1050,6 +1066,9 @@
+ //
+ // It returns EINVAL if name isn't a single safe path element.
+ func (d *Dir) Create(name string, flags int) (*File, error) {
++	if d == d.vfs.root {
++		return nil, os.ErrPermission
++	}
+ 	// fs.Debugf(path, "Dir.Create")
+ 	if err := d.checkName(name); err != nil {
+ 		return nil, err
+@@ -1086,6 +1105,9 @@
+ //
+ // It returns EINVAL if name isn't a single safe path element.
+ func (d *Dir) Mkdir(name string) (*Dir, error) {
++	if d == d.vfs.root {
++		return nil, os.ErrPermission
++	}
+ 	if d.vfs.Opt.ReadOnly {
+ 		return nil, EROFS
+ 	}
+@@ -1127,6 +1149,12 @@
+ 
+ // Remove the directory
+ func (d *Dir) Remove() error {
++	d.mu.RLock()
++	protected := d == d.vfs.root || d.parent == d.vfs.root
++	d.mu.RUnlock()
++	if protected {
++		return os.ErrPermission
++	}
+ 	if d.vfs.Opt.ReadOnly {
+ 		return EROFS
+ 	}
+@@ -1212,6 +1240,9 @@
+ //
+ // It returns EINVAL if newName isn't a single safe path element.
+ func (d *Dir) Rename(oldName, newName string, destDir *Dir) error {
++	if d == d.vfs.root || destDir == d.vfs.root {
++		return os.ErrPermission
++	}
+ 	// fs.Debugf(d, "BEFORE\n%s", d.dump())
+ 	if d.vfs.Opt.ReadOnly {
+ 		return EROFS
+--- a/vfs/file.go
++++ b/vfs/file.go
+@@ -407,7 +407,7 @@
+ 	if o == nil {
+ 		return time.Now()
+ 	}
+-	return o.ModTime(f.ctx)
++	return floppyModTime(f.ctx, o)
+ }
+ 
+ // nonNegative returns 0 if i is -ve, i otherwise
+--- a/fs/fingerprint.go
++++ b/fs/fingerprint.go
+@@ -19,6 +19,14 @@
+ // example if fast is set then this won't include hashes on the local
+ // backend.
+ func Fingerprint(ctx context.Context, o ObjectInfo, fast bool) string {
++	// Combine advertises only features common to every account. One
++	// WebDAV server can otherwise reduce every fingerprint to size alone.
++	combined := o.Fs().Name() == "floppy"
++	if w, ok := o.(ObjectUnWrapper); ok && combined {
++		if source := w.UnWrap(); source != nil {
++			o = source
++		}
++	}
+ 	var (
+ 		out      strings.Builder
+ 		f        = o.Fs()
+@@ -36,7 +44,8 @@
+ 	//
+ 	// Eg don't do this for S3 where modtimes are expensive
+ 	if !fast || !features.SlowModTime {
+-		if f.Precision() != ModTimeNotSupported {
++		// Generic DAV can report Last-Modified even when setting it is unsupported.
++		if combined || f.Precision() != ModTimeNotSupported {
+ 			fmt.Fprintf(&out, ",%v", o.ModTime(ctx).UTC())
+ 		}
+ 	}
+--- a/vfs/vfscache/item.go
++++ b/vfs/vfscache/item.go
+@@ -7,12 +7,12 @@
+ 	"fmt"
+ 	"io"
+ 	"os"
++	"path/filepath"
+ 	"sync"
+ 	"time"
+ 
+ 	"github.com/rclone/rclone/fs"
+ 	"github.com/rclone/rclone/fs/fserrors"
+-	"github.com/rclone/rclone/fs/operations"
+ 	"github.com/rclone/rclone/lib/file"
+ 	"github.com/rclone/rclone/lib/ranges"
+ 	"github.com/rclone/rclone/vfs/vfscache/downloaders"
+@@ -75,12 +75,13 @@
+ 
+ // Info is persisted to backing store
+ type Info struct {
+-	ModTime     time.Time     // last time file was modified
+-	ATime       time.Time     // last time file was accessed
+-	Size        int64         // size of the file
+-	Rs          ranges.Ranges // which parts of the file are present
+-	Fingerprint string        // fingerprint of remote object
+-	Dirty       bool          // set if the backing file has been modified
++	ModTime        time.Time     // last time file was modified
++	ATime          time.Time     // last time file was accessed
++	Size           int64         // size of the file
++	Rs             ranges.Ranges // which parts of the file are present
++	Fingerprint    string        // fingerprint of remote object
++	FloppyRevision string        `json:",omitempty"` // before a Google Drive update
++	Dirty          bool          // set if the backing file has been modified
+ }
+ 
+ // Items are a slice of *Item ordered by ATime
+@@ -212,18 +213,24 @@
+ // call with the lock held
+ func (item *Item) _save() (err error) {
+ 	osPathMeta := item.c.toOSPathMeta(item.name) // No locking in Cache
+-	out, err := os.Create(osPathMeta)
++	// Keep the previous complete record until the replacement is closed.
++	// Stage outside the tree that is scanned for pending saves.
++	out, err := os.CreateTemp(filepath.Dir(item.c.metaRoot), ".floppy-meta-*")
+ 	if err != nil {
+ 		return fmt.Errorf("vfs cache item: failed to write metadata: %w", err)
+ 	}
+-	defer fs.CheckClose(out, &err)
++	defer os.Remove(out.Name())
+ 	encoder := json.NewEncoder(out)
+ 	encoder.SetIndent("", "\t")
+ 	err = encoder.Encode(item.info)
++	closeErr := out.Close()
+ 	if err != nil {
+ 		return fmt.Errorf("vfs cache item: failed to encode metadata: %w", err)
+ 	}
+-	return nil
++	if closeErr != nil {
++		return closeErr
++	}
++	return os.Rename(out.Name(), osPathMeta)
+ }
+ 
+ // truncate the item to the given size, creating it if necessary
+@@ -648,17 +655,28 @@
+ 		return fmt.Errorf("vfs cache: failed to find cache file: %w", err)
+ 	}
+ 
+-	// Object has disappeared if cacheObj == nil
++	// A missing payload must not be marked uploaded. If a restart lost
++	// contact with the original object, don't replace it with sparse holes.
++	if cacheObj == nil || cacheObj.Size() != item.info.Size {
++		return errors.New("pending cache file is missing or has changed size")
++	}
++	if item.info.Fingerprint != "" && item.info.Size > 0 && !item._present() {
++		return errors.New("pending edit has incomplete cached ranges")
++	}
++	var conflict bool
++	revision := item.info.FloppyRevision
++	remember := func(next string) error {
++		item.mu.Lock()
++		defer item.mu.Unlock()
++		item.info.FloppyRevision = next
++		return item._save()
++	}
+ 	if cacheObj != nil {
+-		o, name := item.o, item.name
++		o, name, base := item.o, item.name, item.info.Fingerprint
+ 		unlockMutexForCall(&item.mu, func() {
+-			o, err = operations.Copy(ctx, item.c.fremote, o, name, cacheObj)
++			o, conflict, err = floppyStore(ctx, item.c.fremote, o, name, base, cacheObj, revision, remember)
+ 		})
+ 		if err != nil {
+-			if errors.Is(err, fs.ErrorCantUploadEmptyFiles) {
+-				fs.Errorf(name, "Writeback failed: %v", err)
+-				return nil
+-			}
+ 			return fmt.Errorf("vfs cache: failed to transfer file from cache to remote: %w", err)
+ 		}
+ 		item.o = o
+@@ -677,11 +695,20 @@
+ 		item.mu.Lock()
+ 	}
+ 
++	// The bytes now live at a verified sibling. Never serve them
++	// from the cache as the other client's original on the next open.
++	uploaded := item.info
++	item.info.FloppyRevision = ""
++	if conflict {
++		item.info.Fingerprint = "floppy-conflict"
++		item.info.Rs = nil
++	}
+ 	// Show item is clean and is eligible for cache removal
+ 	item.info.Dirty = false
+ 	err = item._save()
+ 	if err != nil {
+-		fs.Errorf(item.name, "vfs cache: failed to write metadata file: %v", err)
++		item.info = uploaded
++		return fmt.Errorf("vfs cache: failed to record upload: %w", err)
+ 	}
+ 
+ 	return nil
+@@ -925,9 +952,8 @@
+ 					fs.Debugf(item.name, "vfs cache: remote object has changed but local object modified - keeping it (remote fingerprint %q != cached fingerprint %q)", remoteFingerprint, item.info.Fingerprint)
+ 				}
+ 			}
+-		} else {
+-			// remote object && no local object
+-			// Set fingerprint
++		} else if !item.info.Dirty {
++			// A new offline file still has no baseline after a restart.
+ 			item.info.Fingerprint = remoteFingerprint
+ 		}
+ 		item.info.Size = o.Size()
+@@ -1344,7 +1370,9 @@
+ func (item *Item) setModTime(modTime time.Time) {
+ 	// defer log.Trace(item.name, "modTime=%v", modTime)("")
+ 	item.mu.Lock()
+-	item._updateFingerprint()
++	if !item.info.Dirty {
++		item._updateFingerprint()
++	}
+ 	item._setModTime(modTime)
+ 	item.info.ModTime = modTime
+ 	err := item._save()
+--- a/backend/combine/combine.go
++++ b/backend/combine/combine.go
+@@ -1195,3 +1195,12 @@
+ 	_ fs.OpenWriterAter  = (*Fs)(nil)
+ 	_ fs.FullObject      = (*Object)(nil)
+ )
++
++// FloppyUpstream resolves an account using the same mapping as NewObject.
++func (f *Fs) FloppyUpstream(remote string) (fs.Fs, string, error) {
++	u, relative, err := f.findUpstream(remote)
++	if err != nil {
++		return nil, "", err
++	}
++	return u.f, relative, nil
++}

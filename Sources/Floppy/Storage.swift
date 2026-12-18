@@ -5,23 +5,28 @@ struct DriveView: View {
   @EnvironmentObject var m: Model
   let d: Location
   @Local var inspect: Item?
+  @Local private var options = StorageOptions()
   var visible: [Entry] {
     m.entries.filter {
       $0.deleted == nil && (m.query.isEmpty || $0.path.localizedCaseInsensitiveContains(m.query))
     }
   }
   var body: some View {
-    VStack(alignment: .leading, spacing: 16) {
+    VStack(alignment: .leading, spacing: 12) {
+      if d.connected && (!d.vault || m.unlocked == d.id) {
+        WorkspaceBanner(
+          identity: .location(d), title: d.title)
+      }
       HStack(spacing: 12) {
-        Tile(icon: d.vault ? "lock.shield" : d.sync ? "cloud" : "externaldrive", color: .blue)
-        VStack(alignment: .leading, spacing: 4) {
-          Text(d.mode).bold()
-          Text(d.url.path).lineLimit(2).foregroundStyle(.secondary).textSelection(.enabled)
-        }
+        Label(d.url.path, systemImage: d.symbol).lineLimit(1).truncationMode(.middle)
+          .foregroundStyle(FloppyStyle.muted).textSelection(.enabled).help(d.url.path)
         Spacer()
-        Menu("Manage") {
-          Button("Show in Finder") { reveal(d.url) }
-          Button(d.favorite == true ? "Remove from Favorites" : "Add to Favorites") {
+        Menu("Manage", systemImage: "ellipsis.circle") {
+          Button("Show in Finder", systemImage: "folder") { reveal(d.url) }.disabled(!d.connected)
+          Button(
+            d.favorite == true ? "Remove from Favorites" : "Add to Favorites",
+            systemImage: d.favorite == true ? "star.slash" : "star"
+          ) {
             var updated = d
             updated.favorite = d.favorite != true
             do {
@@ -29,34 +34,41 @@ struct DriveView: View {
               try m.reload()
             } catch { m.alert = error.localizedDescription }
           }
-          if d.vault { KeyControls(drive: d) }
-          if !d.vault && !d.sync { Button("Pin Folder Offline…") { m.pinFolder(d) } }
-          Button("Rename Location…") { m.rename(d) }
-          Button("Disconnect") { m.disconnect(d) }
+          if d.vault && d.connected { KeyControls(drive: d) }
+          if d.connected && !d.vault && !d.sync {
+            Button("Pin Folder Offline…", systemImage: "pin") { m.pinFolder(d) }
+          }
+          Button("Rename Location…", systemImage: "pencil") { m.rename(d) }
+          Button("Disconnect", systemImage: "eject") { m.disconnect(d) }
         }
-      }.padding(16).card()
+      }.padding(.horizontal, 4)
       if !d.connected {
-        ContentUnavailableView(
-          "Reconnect the original drive", systemImage: "externaldrive.badge.exclamationmark",
-          description: Text("The folder is missing or its identity changed. Reconnect and refresh.")
-        )
+        StartPanel(
+          title: "Reconnect this location",
+          detail:
+            "Floppy can’t find the original folder. Reconnect the drive or open your cloud app, then try again.",
+          identity: .location(d, icon: "externaldrive.badge.exclamationmark")
+        ) {
+          Button("Try Again", systemImage: "arrow.clockwise") { m.refresh() }.buttonStyle(
+            WorkspaceAction())
+        }
       } else if d.vault && m.unlocked != d.id {
-        Spacer()
-        VStack(spacing: 12) {
-          Tile(icon: "lock.fill", color: .purple, size: 60)
-          Text("Vault locked").font(.title2.bold())
-          Text("Use your recovery kit to open this vault.").foregroundStyle(.secondary)
+        StartPanel(
+          title: "Vault locked", detail: "Unlock this vault to see its files and restore a copy.",
+          identity: .location(d, icon: "lock.fill")
+        ) {
           KeyControls(drive: d)
-          Button("Unlock Vault…") { m.unlock(d) }.buttonStyle(.borderedProminent)
-        }.frame(maxWidth: .infinity)
-        Spacer()
+          Button("Unlock with Recovery Kit…", systemImage: "key") { m.unlock(d) }
+            .buttonStyle(WorkspaceAction()).controlSize(.large).disabled(m.busy != nil)
+        }
       } else {
         ActionRows {
-          Button("Copy Files…") { m.prepare(choose("Review", files: true, multiple: true)) }
-            .buttonStyle(.borderedProminent)
-          Button("Test Recovery") { m.sample(d) }
+          Button("Copy Files…", systemImage: "doc.on.doc") {
+            m.prepare(choose("Review Copy", files: true, multiple: true))
+          }
+          .buttonStyle(WorkspaceAction())
           if d.vault, let vault = m.session {
-            Button("Verify All") {
+            Button("Verify All", systemImage: "checkmark.circle") {
               let items = m.entries.filter { $0.deleted == nil }
               m.run("Checking vault") { c, _ in
                 for item in items { try vault.verify(item, progress: c.tick) }
@@ -65,43 +77,117 @@ struct DriveView: View {
             }
           }
           if d.vault {
-            Button("Export All…") { m.export(m.entries.filter { $0.deleted == nil }) }.disabled(
+            Button("Export All…", systemImage: "square.and.arrow.up") {
+              m.export(m.entries.filter { $0.deleted == nil })
+            }.disabled(
               !m.entries.contains { $0.deleted == nil })
-            Button("Lock") { m.lock() }
+            Button("Lock", systemImage: "lock") { m.lock() }
           } else {
-            Text("\(m.listing.count) \(m.listing.count == 1 ? "file" : "files") · \(m.skipped) skipped")
-              .foregroundStyle(.secondary)
+            if m.readingLocation {
+              ProgressView().controlSize(.small)
+              Text("Reading folder…").foregroundStyle(FloppyStyle.muted)
+            } else if m.listingError == nil {
+              Text(
+                "\(m.listing.count) \(m.listing.count == 1 ? "file" : "files") · \(m.listingSkipped) skipped"
+              )
+              .foregroundStyle(FloppyStyle.muted)
+            }
           }
         }.disabled(m.busy != nil)
         if d.vault {
-          Text("Copy-only preview · Export creates readable files. Keep your originals.")
-            .foregroundStyle(.secondary)
-          List(visible) { e in VaultRow(e: e) }
-        } else {
-          Text(
-            d.sync
-              ? "Local staging only. Check upload and offline status in your provider’s app."
-              : "Regular files only. Quick Look and opening a file may download its contents."
-          ).foregroundStyle(.secondary)
-          List(m.listing.filter { m.query.isEmpty || $0.matches(m.query) }) { f in
-            FileActions {
-              HStack {
-                Image(systemName: "doc")
-                VStack(alignment: .leading) {
-                  Text(f.relative).lineLimit(1).truncationMode(.middle).help(f.relative)
-                  Text(bytes(f.size)).foregroundStyle(.secondary)
-                }
+          Label("Export saves a readable copy outside the vault. Keep your originals.",
+                systemImage: "lock.open")
+            .font(.callout).foregroundStyle(FloppyStyle.muted)
+          if m.entries.contains(where: { $0.deleted == nil }) { controls }
+          let sections = options.sections(visible)
+          List {
+            ForEach(sections) { section in
+              Section {
+                ForEach(section.rows) { e in VaultRow(e: e) }
+              } header: {
+                if !section.id.isEmpty { Text(section.id) }
               }
-            } actions: {
-              Button("Inspect") { inspect = f }
-              Button("Keep Offline") { m.keep(f, d) }
-              Button("Restore…") { m.restoreFile(f) }
-              Button("Reveal") { reveal(f.url) }
-            }.padding(.vertical, 4)
+            }
+          }.listSurface().overlay {
+            if sections.allSatisfy({ $0.rows.isEmpty }) { emptyFiles }
+          }
+        } else {
+          Label(
+            d.sync
+              ? "This shows the local folder. Check your cloud app to see which files have uploaded."
+              : "Regular files only. Quick Look and opening a file may download its contents.",
+            systemImage: d.sync ? "cloud" : "info.circle"
+          ).font(.callout).foregroundStyle(FloppyStyle.muted)
+          if !m.listing.isEmpty { controls }
+          let query = FileQuery(m.query)
+          let sections = options.sections(
+            m.query.isEmpty ? m.listing : m.listing.filter(query.matches))
+          List {
+            ForEach(sections) { section in
+              Section {
+                ForEach(section.rows) { f in driveFile(f) }
+              } header: {
+                if !section.id.isEmpty { Text(section.id) }
+              }
+            }
+          }.listSurface().overlay {
+            if sections.allSatisfy({ $0.rows.isEmpty }) && !m.readingLocation { emptyFiles }
           }
         }
       }
-    }.padding(22).sheet(item: $inspect) { f in Inspector(f: f) }
+    }.padding(22).sheet(item: $inspect) { f in Inspector(f: f).sheetStyle() }
+  }
+
+  private var controls: some View {
+    ListOptions(filter: $options.filter, order: $options.order, grouping: $options.grouping)
+      .help(
+        d.vault
+          ? "Dates use the time each version was saved." : "Dates use the last modification time.")
+  }
+
+  private func driveFile(_ f: Item) -> some View {
+    FileActions {
+      HStack {
+        FileGlyph(category: f.category)
+        VStack(alignment: .leading) {
+          MatchHighlight(f.relative, query: m.query).lineLimit(1).truncationMode(.middle)
+            .help(f.relative)
+          Text(bytes(f.size)).foregroundStyle(.secondary)
+        }
+      }
+    } actions: {
+      Button("Inspect", systemImage: "info.circle") { inspect = f }
+      Button("Keep Offline", systemImage: "arrow.down.circle") { m.keep(f, d) }
+        .disabled(m.busy != nil)
+      Button("Restore…", systemImage: "clock.arrow.circlepath") { m.restoreFile(f) }
+        .disabled(m.busy != nil)
+      Button("Show in Finder", systemImage: "folder") { reveal(f.url) }
+        .labelStyle(.iconOnly).help("Show in Finder")
+    }.padding(.vertical, 4)
+  }
+
+  @ViewBuilder private var emptyFiles: some View {
+    if let error = m.listingError, !d.vault {
+      VStack(spacing: 8) {
+        Label("Couldn’t read this folder", systemImage: "exclamationmark.triangle").font(.headline)
+        Text(error).foregroundStyle(FloppyStyle.muted).lineLimit(2).help(error)
+        Button("Try Again", systemImage: "arrow.clockwise") { m.browse(d.id) }
+      }.padding()
+    } else if options.filter != .all {
+      Button("Show All Files") {
+        options.filter = .all
+        m.query = ""
+      }
+    } else if !m.query.isEmpty {
+      NoMatches(items: "files", query: $m.query)
+    } else {
+      VStack(spacing: 8) {
+        Tile(icon: d.symbol, color: d.scenery.palette.accent, size: 36)
+        Text(d.vault ? "No files in this vault" : "No supported files here").font(.headline)
+        Text("Choose Copy Files or drop files here to add a copy.")
+          .foregroundStyle(FloppyStyle.muted)
+      }.padding().multilineTextAlignment(.center)
+    }
   }
 }
 extension Model {
@@ -203,152 +289,256 @@ struct VaultRow: View {
   var body: some View {
     FileActions {
       HStack {
-        Image(systemName: "lock.doc")
+        Tile(icon: "lock.doc.fill", color: Scenery.prism.palette.accent, size: 32)
         VStack(alignment: .leading, spacing: 3) {
-          Text(e.path).lineLimit(2).truncationMode(.middle).help(e.path)
-          Text(bytes(e.size) + " · " + e.created.formatted()).foregroundStyle(.secondary)
+          MatchHighlight(e.path, query: m.query).fontWeight(.medium).lineLimit(2).truncationMode(.middle).help(e.path)
+          Text(bytes(e.size) + " · " + e.created.formatted()).font(.callout).foregroundStyle(FloppyStyle.muted)
           if let date = e.deadline {
-            Text("30-day mark · " + date.formatted() + " · manual purge").font(.caption)
+            Text("30-day mark · " + date.formatted() + " · Manual deletion only").font(.caption)
           }
         }
       }
     } actions: {
       if e.deleted == nil {
-        Button("Finder…") { m.mountStream(e) }.disabled(m.stream != nil)
+        Button("Finder…", systemImage: "folder") { m.mountStream(e) }.disabled(m.stream != nil)
           .help("Mount this version read-only for 15 minutes")
       }
-      if VaultPreview.supported(e) { Button("Preview") { preview = true } }
-      Button("Export…") { m.export([e]) }
+      if VaultPreview.supported(e) { Button("Preview", systemImage: "eye") { preview = true } }
+      Button("Export…", systemImage: "square.and.arrow.up") { m.export([e]) }
       if e.deleted != nil {
-        Button("Restore") { m.change(e) }
-        Button("Purge…", role: .destructive) { m.change(e, purge: true) }
+        Button("Restore", systemImage: "arrow.uturn.backward") { m.change(e) }
+        Button("Delete Forever…", systemImage: "trash.slash", role: .destructive) {
+          m.change(e, purge: true)
+        }.foregroundStyle(Color(light: 0xA62634, dark: 0xFF9397))
       } else {
-        Button("Delete…") { m.change(e) }
+        Button("Delete…", systemImage: "trash", role: .destructive) { m.change(e) }
       }
     }.padding(.vertical, 5).disabled(m.busy != nil).sheet(isPresented: $preview) {
-      VaultPreview(entry: e)
+      VaultPreview(entry: e).sheetStyle()
     }
   }
 }
 struct Deleted: View {
   @EnvironmentObject var m: Model
   var body: some View {
-    List {
-      Section {
-        PanelHeading(
-          title: "Vault versions",
-          detail:
-            "The 30-day mark is a reminder. Versions stay in the vault until you purge them manually.",
-          icon: "lock.shield", color: FloppyStyle.violet
-        ).padding(.vertical, 8)
-        if m.session == nil {
-          Text("Unlock a vault in Locations to review deleted versions.").foregroundStyle(
-            .secondary)
-        } else if !m.entries.contains(where: { $0.deleted != nil }) {
-          Text("No deleted versions in this vault.")
-        }
-        ForEach(
-          m.entries.filter {
-            $0.deleted != nil
-              && (m.query.isEmpty || $0.path.localizedCaseInsensitiveContains(m.query))
-          }
-        ) { e in VaultRow(e: e) }
+    if m.trashRecords.isEmpty && m.session == nil
+      && !m.receipts.contains(where: { $0.trash != nil && $0.restored == nil })
+    {
+      StartPanel(
+        title: "No deleted files to show",
+        detail:
+          "Files sent to the Mac Trash through Floppy appear here. To see deleted vault files, open the vault in Locations and unlock it.",
+        identity: .page(.deleted)
+      ) {
+        Button("Restore Files…", systemImage: "clock.arrow.circlepath") { m.panel = .restore }
+          .buttonStyle(WorkspaceAction()).disabled(m.busy != nil)
       }
-      Section {
-        PanelHeading(
-          title: "Mac Trash history",
-          detail:
-            "Finder controls retention. These receipts can outlast the contents of Trash. Restore uses the verified destination.",
-          icon: "trash", color: .orange
-        ).padding(.vertical, 8)
-        ForEach(
-          m.receipts.filter {
-            $0.trash != nil && $0.restored == nil
-              && (m.query.isEmpty || $0.source.name.localizedCaseInsensitiveContains(m.query))
-          }
-        ) { r in
-          HStack {
-            ReceiptLine(r: r)
-            Button("Restore") { m.restore(r, original: true) }
-          }
+    } else {
+      deletedFiles
+    }
+  }
+  private var deletedFiles: some View {
+    let removed = m.trashRecords.filter {
+      m.query.isEmpty || $0.title.localizedCaseInsensitiveContains(m.query)
+        || $0.original.path.localizedCaseInsensitiveContains(m.query)
+    }
+    let versions = m.entries.filter {
+      $0.deleted != nil && (m.query.isEmpty || $0.path.localizedCaseInsensitiveContains(m.query))
+    }
+    let trash = m.receipts.filter {
+      $0.trash != nil && $0.restored == nil
+        && (m.query.isEmpty || $0.source.name.localizedCaseInsensitiveContains(m.query)
+          || $0.target.name.localizedCaseInsensitiveContains(m.query))
+    }
+    return WorkspacePage {
+      let count = removed.count + versions.count + trash.count
+      WorkspaceBanner(identity: .page(.deleted), title: "\(count) \(count == 1 ? "item" : "items")")
+      LazyVStack(alignment: .leading, spacing: 16) {
+        if !removed.isEmpty { RemovedItems(records: removed) }
+        if m.query.isEmpty || !versions.isEmpty {
+          LazyVStack(alignment: .leading, spacing: 10) {
+            PanelHeading(
+              title: "Vault versions",
+              detail:
+                "Files stay in your vault until you permanently delete them. The 30-day reminder won’t remove them.",
+              icon: "lock.shield", color: Scenery.prism.palette.accent)
+            if m.session == nil {
+              Text("Unlock a vault in Locations to review deleted versions.").foregroundStyle(
+                FloppyStyle.muted)
+            } else if versions.isEmpty {
+              Text("No deleted versions in this vault.").foregroundStyle(FloppyStyle.muted)
+            }
+            ForEach(versions) { e in
+              Divider()
+              VaultRow(e: e)
+            }
+          }.padding(16).card()
         }
+        if m.query.isEmpty || !trash.isEmpty {
+          LazyVStack(alignment: .leading, spacing: 10) {
+            PanelHeading(
+              title: "Mac Trash history",
+              detail:
+                "Finder manages the Trash. You can restore from a verified copy even after emptying the Trash.",
+              icon: "trash", color: FloppyStyle.amber)
+            if trash.isEmpty {
+              Text("No files to restore from Trash.").foregroundStyle(FloppyStyle.muted)
+            }
+            ForEach(trash) { r in
+              Divider()
+              HStack {
+                ReceiptLine(r: r, query: m.query)
+                Button("Restore", systemImage: "arrow.uturn.backward") {
+                  m.restore(r, original: true)
+                }
+                .disabled(m.busy != nil)
+              }
+            }
+          }.padding(16).card()
+        }
+      }
+    }.overlay {
+      if removed.isEmpty && trash.isEmpty && versions.isEmpty && !m.query.isEmpty {
+        NoMatches(items: "deleted files", query: $m.query)
       }
     }
   }
 }
 struct History: View {
+  @Local private var filter = ActivityFilter.all
+  @Local private var order = StorageOrder.standard
+  @Local private var grouping = ActivityGroup.none
   @EnvironmentObject var m: Model
   var body: some View {
-    if m.receipts.isEmpty && m.pending.isEmpty && m.interrupted.isEmpty {
+    if m.receipts.isEmpty && m.pending.isEmpty && m.interrupted.isEmpty && m.trashRecords.isEmpty {
       StartPanel(
-        title: "No file receipts yet",
+        title: "No activity yet",
         detail:
-          "Verified copies, restores and moves will appear here. Vault history stays inside the unlocked vault.",
-        icon: "clock.arrow.circlepath", color: FloppyStyle.mint
+          "See past copies, recover files or undo a move here. Open a vault to see its private history.",
+        identity: .page(.activity)
       ) {
-        Button("Choose Files…") { m.prepare(choose("Review", files: true, multiple: true)) }
-          .buttonStyle(.borderedProminent).disabled(m.busy != nil)
+        Button("Copy Files…", systemImage: "doc.on.doc") {
+          m.prepare(choose("Review Copy", files: true, multiple: true))
+        }
+        .buttonStyle(WorkspaceAction()).disabled(m.busy != nil)
       }
     } else {
-      List {
-        ForEach(m.interrupted) { job in
-          VStack(alignment: .leading) {
-            Text("Interrupted move · " + job.source.name).bold()
-            Text(job.target.path)
-            Button("Reconcile") {
-              m.run("Checking move") { _, db in
-                try job.reconcile(db)
-                return "Checked both locations"
+      let matches = order.sorted(
+        m.receipts.filter {
+          filter.matches($0)
+            && (m.query.isEmpty || $0.source.path.localizedCaseInsensitiveContains(m.query)
+              || $0.target.path.localizedCaseInsensitiveContains(m.query)
+              || $0.kind.localizedCaseInsensitiveContains(m.query))
+        })
+      let removed = m.trashRecords.filter {
+        (filter == .all || filter == .trash) &&
+          (m.query.isEmpty || $0.title.localizedCaseInsensitiveContains(m.query)
+           || $0.original.path.localizedCaseInsensitiveContains(m.query)
+           || $0.cloudPath?.localizedCaseInsensitiveContains(m.query) == true)
+      }
+      let count = matches.count + removed.count
+      VStack(alignment: .leading, spacing: 12) {
+        let outstanding = m.pending.count + m.interrupted.count
+        WorkspaceBanner(
+          identity: .page(.activity), title: "\(count) \(count == 1 ? "record" : "records")",
+          detail: outstanding == 0 ? "" : "\(outstanding) unfinished")
+        if !m.receipts.isEmpty {
+          ListOptions(filter: $filter, order: $order, grouping: $grouping)
+        }
+        List {
+          ForEach(m.interrupted) { job in
+            VStack(alignment: .leading) {
+              Text("Interrupted move · " + job.source.name).bold()
+              Text(job.target.path)
+              Button("Check Both Locations", systemImage: "arrow.triangle.2.circlepath") {
+                m.run("Checking move") { _, db in
+                  try job.reconcile(db)
+                  return "Checked both locations"
+                }
               }
             }
           }
-        }
-        if !m.pending.isEmpty {
-          HStack {
-            Text("\(m.pending.count) unfinished copies").font(.headline)
-            Spacer()
-            Button("Resume All") { m.resumeJobs(m.pending.filter { $0.relative != nil }) }.disabled(
-              m.busy != nil)
-          }
-        }
-        ForEach(m.pending) { p in
-          VStack(alignment: .leading) {
-            Label(p.source.name, systemImage: "exclamationmark.triangle").bold()
-            Text(p.message).foregroundStyle(.secondary)
-            Text(p.target.path).textSelection(.enabled)
-            Text("\(bytes(p.copied ?? 0)) of \(bytes(p.stamp.size)) saved").foregroundStyle(
-              .secondary)
-            ActionRows {
-              if p.relative != nil { Button("Resume") { m.resumeJobs([p]) } }
-              if p.stage.exists { Button("Reveal Partial") { reveal(p.stage) } }
-              Button("Review Again") {
-                do {
-                  m.review([
-                    try Item(
-                      p.source,
-                      relative: p.target.pathComponents.dropFirst(p.drive.url.pathComponents.count)
-                        .joined(separator: "/"))
-                  ])
-                  m.destination = m.drives.contains(p.drive) ? p.drive.id : m.drives.first?.id
-                } catch { m.alert = error.localizedDescription }
+          if !m.pending.isEmpty {
+            HStack {
+              Text(
+                m.pending.count == 1 ? "1 unfinished copy" : "\(m.pending.count) unfinished copies"
+              ).font(.headline)
+              Spacer()
+              let resumable = m.pending.filter { $0.relative != nil }
+              if resumable.count > 1 {
+                Button("Resume All", systemImage: "play") {
+                  m.resumeJobs(resumable)
+                }.disabled(m.busy != nil)
               }
-              Button("Forget…") { m.discardJob(p) }
-            }.disabled(m.busy != nil)
-          }.padding(10)
-        }
-        ForEach(
-          m.receipts.filter {
-            m.query.isEmpty || $0.source.path.localizedCaseInsensitiveContains(m.query)
-              || $0.target.path.localizedCaseInsensitiveContains(m.query)
+            }
           }
-        ) { r in
-          DisclosureGroup {
-            ReceiptDetails(r: r)
-          } label: {
-            ReceiptLine(r: r)
-          }.padding(6)
-        }
-      }
+          ForEach(m.pending) { p in
+            VStack(alignment: .leading) {
+              Label(p.source.name, systemImage: "exclamationmark.triangle.fill").bold()
+                .foregroundStyle(FloppyStyle.amber)
+              Text(p.message).foregroundStyle(.secondary)
+              WorkspacePath(title: "To", path: p.target.path)
+              if p.stamp.size > 0 {
+                UsageBar(fraction: Double(p.copied ?? 0) / Double(p.stamp.size),
+                         color: FloppyStyle.amber)
+                  .accessibilityHidden(true).padding(.vertical, 4)
+              }
+              Text(
+                "\((p.copied ?? 0) == 0 ? "0 bytes" : bytes(p.copied ?? 0)) of \(bytes(p.stamp.size)) saved"
+              ).foregroundStyle(
+                .secondary)
+              ActionRows {
+                if p.relative != nil { Button("Resume", systemImage: "play") { m.resumeJobs([p]) } }
+                if p.stage.exists {
+                  Button("Reveal Partial", systemImage: "folder") { reveal(p.stage) }
+                }
+                Button("Review Again", systemImage: "arrow.counterclockwise") {
+                  do {
+                    m.review([
+                      try Item(
+                        p.source,
+                        relative: p.target.pathComponents.dropFirst(
+                          p.drive.url.pathComponents.count
+                        )
+                        .joined(separator: "/"))
+                    ])
+                    m.destination = m.drives.contains(p.drive) ? p.drive.id : m.drives.first?.id
+                  } catch { m.alert = error.localizedDescription }
+                }
+                Button("Forget…", systemImage: "trash") { m.discardJob(p) }
+              }.disabled(m.busy != nil)
+            }.padding(10)
+          }
+          if !removed.isEmpty {
+            if filter == .trash || matches.isEmpty {
+              RemovedItems(records: removed)
+            } else {
+              DisclosureGroup("In Trash (\(removed.count))") { RemovedItems(records: removed) }
+                .padding(6)
+            }
+          }
+          ForEach(ResultSection.make(matches, by: grouping == .none ? nil : grouping.label)) {
+            section in
+            Section {
+              ForEach(section.rows) { r in
+                DisclosureGroup {
+                  ReceiptDetails(r: r)
+                } label: {
+                  ReceiptLine(r: r, query: m.query)
+                }.padding(6)
+              }
+            } header: {
+              if !section.id.isEmpty { Text(section.id) }
+            }
+          }
+          if count == 0 && (!m.receipts.isEmpty || !m.trashRecords.isEmpty) {
+            Button("Show All Activity") {
+              m.query = ""
+              filter = .all
+            }
+          }
+        }.listSurface()
+      }.padding(22)
     }
   }
 }
@@ -357,8 +547,8 @@ struct ReceiptDetails: View {
   let r: Receipt
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("From  " + r.source.path)
-      Text("To  " + r.target.path)
+      WorkspacePath(title: "From", path: r.source.path)
+      WorkspacePath(title: "To", path: r.target.path)
       Text("SHA-256  " + r.hash).font(.system(.caption, design: .monospaced))
       if r.releaseRequested != nil {
         Text(
@@ -403,8 +593,8 @@ struct ReceiptDetails: View {
         }.disabled(m.busy != nil)
       }
       ActionRows {
-        Button("Reveal") { reveal(r.target) }
-        Button("Recheck") {
+        Button("Show in Finder", systemImage: "folder") { reveal(r.target) }
+        Button("Recheck", systemImage: "checkmark.shield") {
           m.run("Verifying copy") { c, _ in
             let version = try Stamp(r.target)
             try check(
@@ -416,18 +606,18 @@ struct ReceiptDetails: View {
         if r.kind == "Offline" {
           Button("Remove Download…") { m.removePin(r) }
         } else if r.kind == "Organize" {
-          if r.restored == nil { Button("Undo Move") { m.undo(r) } }
+          if r.restored == nil {
+            Button("Undo Move", systemImage: "arrow.uturn.backward") { m.undo(r) }
+          }
         } else {
-          Button("Restore To…") { m.restore(r) }
-          Button("Restore Original") { m.restore(r, original: true) }
+          Button("Restore To…", systemImage: "clock.arrow.circlepath") { m.restore(r) }
+          Button("Restore Original", systemImage: "arrow.uturn.backward") {
+            m.restore(r, original: true)
+          }
           if r.releasable, r.releaseRequested == nil, let d = r.location,
             m.drives.contains(where: { $0.id == d.id && !$0.sync })
           {
-            if UserDefaults.standard.bool(forKey: "tested-" + d.identity) {
-              Button("Trash Original…", role: .destructive) { m.release(r) }
-            } else {
-              Button("Test Recovery First") { m.sample(d) }
-            }
+            Button("Trash Original…", systemImage: "trash", role: .destructive) { m.release(r) }
           }
         }
       }.disabled(m.busy != nil)

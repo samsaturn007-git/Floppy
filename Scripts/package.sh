@@ -15,7 +15,8 @@ from sys import argv
 from zipfile import ZIP_DEFLATED, ZipFile
 
 with ZipFile(argv[1], "w", compression=ZIP_DEFLATED) as archive:
-    for name in ("Package.swift", ".gitignore", ".github", "Sources", "Scripts", "Docs", "Samples", "README.md", "Companion"):
+    for name in ("Package.swift", ".gitignore", ".github", "Sources", "Scripts", "Docs", "Samples", "README.md", "Companion",
+                 "BoxService/README.md", "BoxService/worker.mjs", "BoxService/test.mjs", "BoxService/wrangler.jsonc"):
         root = Path(name)
         for item in sorted(root.rglob("*")) if root.is_dir() else [root]:
             if item.is_symlink():

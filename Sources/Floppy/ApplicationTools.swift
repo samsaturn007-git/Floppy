@@ -65,7 +65,9 @@ extension Model {
       try check(
         stillEligible && (try Stamp(app.id, directory: true)) == stamp && copy.archive.exists,
         "App running or changed. Original kept.")
-      try fm.trashItem(at: app.id, resultingItemURL: nil)
+      let part = try RemovalPart(app.id, "Application", directory: true, size: app.size)
+      try check(part.stamp == stamp, "Application changed. Review it again.")
+      try TrashRecord.move(part, title: app.name, bundle: app.bundle, batch: UUID(), db: db)
       var item = copy
       item.trashed = Date()
       try db.save(item)

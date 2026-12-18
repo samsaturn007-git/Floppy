@@ -47,9 +47,9 @@ extension Model {
         pair.hash == r.hash && source.stamp.matches(r.target) && keeper.stamp.matches(r.source),
         "Files changed since the snapshot.")
       try c.tick(0, "Finishing")
-      try fm.trashItem(at: r.target, resultingItemURL: nil)
-      try db.remove(r.id)
-      return "Offline snapshot sent to Trash"
+      let part = try RemovalPart(r.target, "Offline copy", directory: false, size: source.allocated)
+      try TrashRecord.move(part, title: r.target.name, batch: UUID(), db: db, offlineCopy: r)
+      return "Offline copy sent to Trash · undo in Activity"
     }
   }
 }
@@ -58,13 +58,14 @@ struct OfflineList: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text("Offline snapshots").font(.title2.bold())
+        Text("Offline copies").font(.title3.weight(.semibold)).foregroundStyle(FloppyStyle.ink)
+          .accessibilityAddTraits(.isHeader)
         Spacer()
         Text(bytes(m.pins.reduce(0) { $0 + $1.after.size })).foregroundStyle(.secondary)
       }
       ForEach(m.pins) { r in
         HStack {
-          Tile(icon: "arrow.down.circle", color: .blue, size: 34)
+          Tile(icon: "arrow.down.circle", color: FloppyStyle.jade, size: 34)
           VStack(alignment: .leading) {
             Text(r.target.name).bold().lineLimit(1)
             Text(
@@ -78,12 +79,13 @@ struct OfflineList: View {
             ).foregroundStyle(.secondary)
           }
           Spacer()
-          Button("Show") { reveal(r.target) }.disabled(!r.target.exists)
+          Button("Show in Finder", systemImage: "folder") { reveal(r.target) }.disabled(
+            !r.target.exists)
           Menu {
-            Button("Recheck & Remove Download…") { m.removePin(r) }.disabled(
+            Button("Recheck & Remove Download…", systemImage: "trash") { m.removePin(r) }.disabled(
               !r.after.matches(r.target))
             if !r.target.exists {
-              Button("Forget Missing Entry") {
+              Button("Forget Missing Entry", systemImage: "minus.circle") {
                 do {
                   try m.journal?.remove(r.id)
                   try m.reload()
@@ -92,7 +94,7 @@ struct OfflineList: View {
             }
           } label: {
             Image(systemName: "ellipsis.circle")
-          }.menuStyle(.borderlessButton).fixedSize()
+          }.menuStyle(.borderlessButton).fixedSize().accessibilityLabel("Manage offline copy")
         }.padding(12).card()
       }
     }

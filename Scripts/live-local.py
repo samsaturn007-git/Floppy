@@ -20,7 +20,7 @@ def port():
         sock.bind(('127.0.0.1', 0))
         return sock.getsockname()[1]
 
-def run(root):
+def create_tls(root):
     def openssl(*args):
         sp.run(['openssl', *args], cwd=root, check=True, stderr=sp.PIPE)
     ca = root / 'ca.der'
@@ -28,14 +28,20 @@ def run(root):
     certs.mkdir()
     openssl('req','-new','-x509','-newkey','rsa:2048','-nodes','-days','1',
             '-subj','/CN=Temporary Floppy Test CA','-keyout','ca.key','-out','ca.crt',
+            '-addext','subjectKeyIdentifier=hash',
             '-addext','basicConstraints=critical,CA:TRUE','-addext','keyUsage=critical,keyCertSign,cRLSign')
     openssl('x509','-in','ca.crt','-outform','DER','-out',str(ca))
     openssl('req','-new','-newkey','rsa:2048','-nodes','-subj','/CN=127.0.0.1',
             '-keyout','certs/private.key','-out','server.csr')
     (root/'ext').write_text('subjectAltName=IP:127.0.0.1\n' +
-        'extendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n')
+        'authorityKeyIdentifier=keyid:always\nsubjectKeyIdentifier=hash\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\nkeyUsage=digitalSignature,keyEncipherment\n')
     openssl('x509','-req','-in','server.csr','-CA','ca.crt','-CAkey','ca.key',
             '-CAcreateserial','-days','1','-extfile','ext','-out','certs/public.crt')
+
+def run(root):
+    create_tls(root)
+    certs = root/'certs'
+    ca = root / 'ca.der'
     account = 'floppy' + secrets.token_hex(5)
     password = secrets.token_hex(20)
     sp.run(['/usr/sbin/htpasswd','-iBc',str(root/'users'),account],check=True,
@@ -43,14 +49,16 @@ def run(root):
     dav, s3 = port(), port()
     (root/'www/dav').mkdir(parents=True)
     (root/'buckets/floppy-test').mkdir(parents=True)
-    modules = 'mpm_prefork unixd authn_core authn_file authz_core authz_user auth_basic ssl dav dav_fs'
+    modules = 'mpm_prefork unixd authn_core authn_file authz_core authz_user auth_basic ssl dav dav_fs log_config'
     config = ''.join(f'LoadModule {m}_module /usr/libexec/apache2/mod_{m}.so\n' for m in modules.split())
     config += f"""
 ServerRoot "{root}"
 ServerName 127.0.0.1
+KeepAlive Off
 Listen 127.0.0.1:{dav}
 PidFile "{root}/httpd.pid"
 ErrorLog "{root}/apache.log"
+CustomLog "{root}/requests.log" "%m %U %>s %B %{{Range}}i"
 SSLEngine on
 SSLCertificateFile "{certs}/public.crt"
 SSLCertificateKeyFile "{certs}/private.key"
@@ -87,6 +95,26 @@ DavLockDB "{root}/locks"
                     time.sleep(.1)
             else:
                 raise TimeoutError(args[0])
+        if "--drive" in sys.argv:
+            flags = ['--packaged'] if '--packaged' in sys.argv else []
+            sp.run([str(repo/'Scripts/test-cloud-drive.sh'), *flags],cwd=repo,check=True,timeout=300,
+                   env=dict(os.environ,FLOPPY_DRIVE_CA=str(root/'ca.crt'),FLOPPY_TEST_ID=account,
+                            FLOPPY_TEST_PASSWORD=password,FLOPPY_DAV=str(dav),
+                            FLOPPY_DAV_ROOT=str(root/'www/dav')))
+            requests = [line.split() for line in (root/'requests.log').read_text().splitlines()
+                        if line.startswith("GET /dav/sparse-40GB.mov ")]
+            total = 0
+            for _, _, status, sent, header in requests:
+                if status != '206' or not header.startswith("bytes="):
+                    raise RuntimeError(f"Expected partial video reads, got {requests}")
+                start, end = map(int, header[6:].split('-'))
+                if not 0 < end - start + 1 <= 1 << 20 or int(sent) > 1 << 20:
+                    raise RuntimeError(f"Oversized range {header}")
+                total += int(sent)
+            if not 0 < total < 16 << 20:
+                raise RuntimeError(f"Unexpected movie transfer: {requests}")
+            print(f"PASS {len(requests)} HTTPS ranges up to 1 MiB, {total} response bytes")
+            return
         binary = repo/'.build/debug/Checks'
         class Interrupted(http.server.BaseHTTPRequestHandler):
             def pause_headers(self, resumed):

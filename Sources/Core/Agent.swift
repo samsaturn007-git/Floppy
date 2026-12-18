@@ -4,7 +4,11 @@ import Foundation
 public struct AgentGrant: Codable, Identifiable {
   public var id = UUID()
   public let name: String, root: Location, destination: Location?, digest: String, names: Bool
-  public init(name: String, root: URL, destination: Location?, token: String, names: Bool = false)
+  public let desktopPlugin: Bool?
+  public init(
+    name: String, root: URL, destination: Location?, token: String, names: Bool = false,
+    desktopPlugin: Bool = false
+  )
     throws
   {
     try check(
@@ -17,6 +21,7 @@ public struct AgentGrant: Codable, Identifiable {
     self.destination = destination
     self.name = name
     self.names = names
+    self.desktopPlugin = desktopPlugin
     digest = hex(SHA256.hash(data: Data(token.utf8)))
   }
   public static func token() -> String {
@@ -24,7 +29,10 @@ public struct AgentGrant: Codable, Identifiable {
   }
   public static func find(_ secret: String, db: Journal) throws -> AgentGrant {
     let value = hex(SHA256.hash(data: Data(secret.utf8)))
-    guard let g = try db.load(AgentGrant.self).first(where: { $0.digest == value }),
+    guard
+      let g = try db.load(AgentGrant.self).first(where: {
+        $0.digest == value && $0.desktopPlugin != true
+      }),
       g.root.connected
     else { throw Problem("Access revoked or unavailable.") }
     return g
@@ -49,11 +57,37 @@ public struct AgentGrant: Codable, Identifiable {
       "File identity changed.")
   }
 }
+
+/// Desktop plugins can be copied or synced. No credential travels in the package.
+/// Approval covers one stdio process for at most 15 minutes and never applies a change.
+public final class DesktopAgentSession {
+  private var approved: UUID?
+  private var expires = Date.distantPast
+  public init() {}
+  public func access(_ db: Journal, now: Date = Date(), confirm: ((AgentGrant) -> Bool)? = nil)
+    throws -> AgentGrant
+  {
+    let choices = try db.load(AgentGrant.self).filter { $0.desktopPlugin == true }
+    guard choices.count == 1, let grant = choices.first, grant.root.connected else {
+      throw Problem("Set up one desktop plugin in Floppy → Agents.")
+    }
+    if expires <= now || approved != grant.id {
+      guard let confirm, confirm(grant) else { throw Problem("Desktop session not approved.") }
+      approved = grant.id
+      expires = now.addingTimeInterval(900)
+      return try access(db, now: now)
+    }
+    return grant
+  }
+}
 public struct AgentProposal: Codable, Identifiable {
   public var id = UUID()
   public let client: UUID, source: URL, relative: String, target: URL, stamp: Stamp, action: String
   public var receipt: UUID?
   public var created = Date(), status = "Pending"
+  public func awaitingApproval(at now: Date = Date()) -> Bool {
+    status == "Pending" && (0..<900).contains(now.timeIntervalSince(created))
+  }
   public init(grant: AgentGrant, item: Item, action: String) throws {
     try grant.allows(item)
     client = grant.id
@@ -61,6 +95,11 @@ public struct AgentProposal: Codable, Identifiable {
     stamp = item.stamp
     relative = item.relative
     self.action = action
+    if action == "propose_trash" {
+      _ = try RemovalPart.files([item], root: grant.root.url, knownSync: [])
+      target = fm.homeDirectoryForCurrentUser.child(".Trash")
+      return
+    }
     if action == "propose_organization" {
       try check(!["Developer", "Caches & logs"].contains(item.category), "Managed file.")
       target = grant.root.url.child(item.category).child(item.name)
@@ -70,6 +109,20 @@ public struct AgentProposal: Codable, Identifiable {
       throw Problem("Unsupported action or destination.")
     }
     try check(!target.exists && !target.parent.inVault, "Target unavailable.")
+  }
+  public init(undo previous: AgentProposal, removed: TrashRecord) throws {
+    try check(
+      previous.receipt == removed.id && previous.action == "propose_trash"
+        && removed.original == previous.source && removed.stamp == previous.stamp
+        && removed.restored == nil
+        && !removed.directory && !removed.original.exists, "Trash undo unavailable.")
+    client = previous.client
+    action = "undo_trash"
+    source = removed.destination
+    relative = previous.relative
+    target = removed.original
+    stamp = try Stamp(source)
+    self.receipt = removed.id
   }
   public init(undo previous: AgentProposal, receipt: Receipt) throws {
     try check(
@@ -106,10 +159,24 @@ public struct AgentProposal: Codable, Identifiable {
     var done = self
     do {
       try check(
-        Date().timeIntervalSince(created) < 900 && g.root.connected && !target.exists
+        awaitingApproval() && g.root.connected
+          && (action == "propose_trash" || !target.exists)
           && !target.parent.inVault && stamp.matches(source),
         "Expired, edited or conflicting proposal.")
-      if action == "request_undo" {
+      if action == "undo_trash" {
+        guard
+          let removed = try db.load(TrashRecord.self).first(where: {
+            $0.id == receipt && $0.destination == source && $0.original == target
+              && $0.bundle == nil && !$0.directory
+          })
+        else { throw Problem("The Trash record is no longer available for undo.") }
+        let expected = try g.root.url.safeChild(relative)
+        try check(
+          try expected.name == target.name
+            && Stamp(expected.parent, directory: true).key == removed.parentKey,
+          "Original folder outside the approved scope.")
+        try removed.restore(db)
+      } else if action == "request_undo" {
         guard
           var old = try db.load(Receipt.self).first(where: {
             $0.id == receipt && $0.target == source && $0.source == target && $0.after == stamp
@@ -127,7 +194,11 @@ public struct AgentProposal: Codable, Identifiable {
         let f = try Item(source, relative: relative)
         let checkPlan = try Self(grant: g, item: f, action: action)
         try check(checkPlan.target == target && checkPlan.stamp == stamp, "Proposal changed.")
-        if action == "propose_organization" {
+        if action == "propose_trash" {
+          try progress(0, "Checking file")
+          let parts = try RemovalPart.files([f], root: g.root.url, knownSync: [])
+          done.receipt = try TrashRecord.move(parts[0], title: f.name, batch: id, db: db)
+        } else if action == "propose_organization" {
           let dest = try g.root.url.safeChild(f.category + "/" + f.name, makeParents: true)
           let moved = try MoveIntent.move(f, to: dest, db: db, exact: true, progress: progress)
           done.receipt = moved.id

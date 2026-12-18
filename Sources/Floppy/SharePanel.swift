@@ -5,6 +5,7 @@ struct SharePanel: View {
   // There is one main window. Protect an active transfer or a key awaiting handoff on Quit.
   @MainActor static var needsAttention = false
   @Environment(\.dismiss) private var dismiss
+  private let onBack: (() -> Void)?
   private enum UploadMode: String, CaseIterable {
     case single = "Single upload"
     case prepare = "New resumable"
@@ -23,7 +24,11 @@ struct SharePanel: View {
   @Local private var selectedStamp: Stamp?
   @Local private var cloud = CloudForm()
   @Local private var plain = false
-  init(cloud: Bool = false, resumable: Bool = false, receiving: Bool = false) {
+  init(
+    cloud: Bool = false, resumable: Bool = false, receiving: Bool = false,
+    onBack: (() -> Void)? = nil
+  ) {
+    self.onBack = onBack
     _send = State(initialValue: !receiving)
     _resumeDownload = State(initialValue: receiving && resumable)
     _remote = State(initialValue: cloud)
@@ -51,31 +56,30 @@ struct SharePanel: View {
   }
   private func login() {
     error = ""
-    guard
-      let file = choose("Choose Google Desktop OAuth JSON", directories: false, files: true).first
-    else { return }
     do {
-      let auth = try GoogleOAuth(file: file)
+      let auth = try GoogleOAuth.bundled()
       let scope = send ? "Read and write" : "Read only"
+      let helper = "This can cover multiple buckets. Review the permissions in your browser."
       guard
         confirm(
-          "Sign in using the system browser?",
-          "Google Cloud Storage · " + scope + "\n\nClient ID  " + auth.clientID
-            + "\n\nOnly use your own trusted Desktop app configuration. Permissions may cover multiple buckets. Floppy keeps access in memory for this transfer.",
+          "Sign in to Google Cloud Storage?",
+          scope + " · Cloud Storage buckets\n\n" + helper
+            + "\n\nFloppy keeps access in memory for this transfer.",
           "Continue")
       else { return }
       cloud.forgetCredentials()
       signingIn = true
       let write = send
+      let open: @Sendable (URL) -> Bool = { url in
+        DispatchQueue.main.sync { NSWorkspace.shared.open(url) }
+      }
       work = Task {
         defer {
           work = nil
           signingIn = false
         }
         do {
-          let result = try await auth.authorize(write: write) { url in
-            DispatchQueue.main.sync { NSWorkspace.shared.open(url) }
-          }
+          let result = try await auth.authorize(write: write, open: open)
           try Task.checkCancellation()
           cloud.authorization = result
           NSApp.activate(ignoringOtherApps: true)
@@ -91,9 +95,9 @@ struct SharePanel: View {
       HStack(spacing: 12) {
         Tile(
           icon: remote ? "cloud.fill" : "lock.shield.fill",
-          color: remote ? FloppyStyle.blue : FloppyStyle.violet, size: 35)
+          color: remote ? FloppyStyle.slate : FloppyStyle.jade, size: 35)
         Text(remote ? "Direct cloud transfer" : "Encrypted sharing").font(
-          .system(size: 19, weight: .bold, design: .rounded))
+          .title2.weight(.semibold))
       }
       SheetBody(limit: error.isEmpty ? 380 : 280) {
         if let result {
@@ -126,19 +130,21 @@ struct SharePanel: View {
           Spacer()
           Button(pausable ? "Pause" : "Cancel") { work.cancel() }.fixedSize()
         } else if result == nil {
-          Button("Close") {
+          Button(
+            onBack == nil ? "Close" : "Back", systemImage: onBack == nil ? "xmark" : "chevron.left"
+          ) {
             if !prepared || savedKey
               || confirm(
                 "Close without a saved key?", "You will lose access to this prepared upload.",
                 "Close")
             {
-              dismiss()
+              if let onBack { onBack() } else { dismiss() }
             }
           }.keyboardShortcut(.cancelAction)
           Spacer()
-          Button(actionTitle) {
+          Button(actionTitle, systemImage: send ? "arrow.up.circle" : "arrow.down.circle") {
             begin()
-          }.buttonStyle(.borderedProminent)
+          }.glassAction(primary: true)
             .disabled(
               ((send || !remote) && source == nil) || (remote && cloud.address.isEmpty)
                 || (mode == .resume && (code.isEmpty || (prepared && !savedKey)))
@@ -199,14 +205,15 @@ struct SharePanel: View {
     result = nil
   }
   @ViewBuilder private var controls: some View {
-    Picker("Direction", selection: $send) {
-      Text("Send").tag(true)
-      Text("Receive").tag(false)
-    }.pickerStyle(.segmented).labelsHidden().disabled(prepared && !savedKey)
-    Picker("Delivery", selection: $remote) {
-      Text("File").tag(false)
-      Text("Direct cloud").tag(true)
-    }.pickerStyle(.segmented).labelsHidden().disabled(prepared && !savedKey)
+    GlassTabs(
+      title: "Direction", first: $send, leading: ("Send", "arrow.up"),
+      trailing: ("Receive", "arrow.down")
+    ).disabled(prepared && !savedKey)
+    GlassTabs(
+      title: "Delivery", first: Binding(get: { !remote }, set: { remote = !$0 }),
+      leading: ("File", "doc"), trailing: ("Direct cloud", "cloud")
+    )
+    .disabled(prepared && !savedKey)
     if remote && send {
       Picker(
         "Upload",
@@ -291,7 +298,9 @@ struct SharePanel: View {
     if mode == .resume {
       if prepared {
         HStack {
-          Button(visible ? "Hide Key" : "Reveal Share Key") { visible.toggle() }
+          Button(
+            visible ? "Hide Key" : "Reveal Share Key", systemImage: visible ? "eye.slash" : "eye"
+          ) { visible.toggle() }
           Toggle("I saved the key separately", isOn: $savedKey)
         }
         if visible {
@@ -342,7 +351,7 @@ struct SharePanel: View {
         ? "Encrypted copy verified" : plain ? "Local download verified" : "Readable copy verified",
       systemImage: "checkmark.circle.fill"
     )
-    .font(.headline).foregroundStyle(.green)
+    .font(.headline).foregroundStyle(FloppyStyle.link)
     Text(url.isFileURL ? url.path : url.absoluteString)
       .textSelection(.enabled).lineLimit(4).truncationMode(.middle)
     if url.isFileURL {
@@ -365,7 +374,9 @@ struct SharePanel: View {
       Text(
         "Send the key through a separate trusted channel. Floppy forgets it when you close this window. Copied text can remain on the clipboard."
       )
-      Button(visible ? "Hide Share Key" : "Reveal Share Key") { visible.toggle() }
+      Button(
+        visible ? "Hide Share Key" : "Reveal Share Key", systemImage: visible ? "eye.slash" : "eye"
+      ) { visible.toggle() }
       if visible {
         Text(code).font(.system(.body, design: .monospaced)).textSelection(.enabled)
           .privacySensitive()

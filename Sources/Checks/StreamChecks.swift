@@ -2,6 +2,19 @@ import Core
 import Foundation
 
 func streamChecks(_ vault: Vault, _ entry: Entry, _ data: Data) throws {
+  vault.setPreviewCache(bytes: 2 * (block + 28))
+  let start = try vault.read(entry, offset: 0, count: 8)
+  try check(vault.cachedBytes == block + 28 && start == data.prefix(8), "Missing encrypted block")
+  let range = try vault.read(entry, offset: Int64(block - 2), count: 5)
+  try check(
+    range == data[(block - 2)..<(block + 3)] && vault.cachedBytes == 2 * (block + 28),
+    "Cached and uncached range misaligned")
+  _ = try vault.read(entry, offset: Int64(block * 2), count: 1)
+  try check(vault.cachedBytes == 2 * (block + 28), "Preview cache exceeded limit")
+  vault.setPreviewCache(bytes: 0)
+  try check(vault.cachedBytes == 0, "Disabled cache retained data")
+  print("PASS bounded vault cache, mixed range read, eviction and clear")
+  vault.setPreviewCache(bytes: 4 * block)
   let stream = try FinderStream(vault, entry)
   defer { stream.stop() }
   let url = try stream.start(mount: false)

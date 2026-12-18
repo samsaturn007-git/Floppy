@@ -1,322 +1,332 @@
 import Core
 import SwiftUI
 
-struct Installed: Identifiable {
-  let id: URL
-  let size: Int64
-  let bundle: String
-  let support: [URL]
-  let used: Date?
-  var running: Bool {
-    NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.path == id.path }
-  }
-}
-struct AppsPage: View {
-  @EnvironmentObject var m: Model
-  @Local var backup: Installed?
-  @Local var apps = [Installed]()
-  @Local var scanning = false
-  @Local var task: Task<Void, Never>?
-  func load() {
-    scanning = true
-    task = Task.detached {
-      var results = [Installed]()
-      let library = fm.homeDirectoryForCurrentUser.child("Library")
-      let directories = [
-        URL(fileURLWithPath: "/Applications"), fm.homeDirectoryForCurrentUser.child("Applications"),
-      ]
-      for dir in directories {
-        let list = (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
-        for app in list where app.pathExtension == "app" {
-          var size: Int64 = 0
-          guard
-            let enumerator = fm.enumerator(
-              at: app, includingPropertiesForKeys: [.fileAllocatedSizeKey])
-          else { continue }
-          while let u = enumerator.nextObject() as? URL {
-            if Task.isCancelled { return }
-            size += Int64(
-              (try? u.resourceValues(forKeys: [.fileAllocatedSizeKey]).fileAllocatedSize) ?? 0)
-          }
-          let bundle = Bundle(url: app)?.bundleIdentifier ?? ""
-          let urls =
-            bundle.isEmpty
-            ? []
-            : [
-              "Preferences/" + bundle + ".plist", "Caches/" + bundle,
-              "Application Support/" + bundle, "Containers/" + bundle,
-            ].map { library.child($0) }.filter { $0.exists }
-          let used = try? app.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate
-          results.append(Installed(id: app, size: size, bundle: bundle, support: urls, used: used))
-        }
-      }
-      let done = results.sorted { $0.size > $1.size }
-      await MainActor.run {
-        apps = done
-        scanning = false
-      }
-    }
-  }
-  var scanButton: some View {
-    Group {
-      Button(scanning ? "Cancel" : "Check Applications") {
-        if scanning {
-          task?.cancel()
-          scanning = false
-        } else {
-          load()
-        }
-      }.buttonStyle(.borderedProminent)
-      if scanning { ProgressView().controlSize(.small) }
-    }
-  }
-  var storageButton: some View {
-    Button("Storage Settings") {
-      NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
-    }
-  }
-  var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      if apps.isEmpty && m.appArchives.isEmpty {
-        StartPanel(
-          title: scanning ? "Checking applications…" : "Review application storage",
-          detail:
-            "Compare app sizes and locate possible support files in your Applications folders. Shared data and system apps stay untouched.",
-          icon: "square.grid.2x2.fill", color: FloppyStyle.violet
-        ) {
-          scanButton
-          storageButton
-        }
-      } else {
-        PanelHeading(
-          title: "Application storage",
-          detail:
-            "Quit apps first and use their own uninstaller when available. Shared data and system apps stay untouched.",
-          icon: "square.grid.2x2.fill", color: FloppyStyle.violet
-        ).padding(18).card()
-        HStack {
-          scanButton
-          Spacer()
-          storageButton
-        }
-        if !m.appArchives.isEmpty { ArchivedApps() }
-        List(
-          apps.filter { m.query.isEmpty || $0.id.name.localizedCaseInsensitiveContains(m.query) }
-        ) { a in
-          DisclosureGroup {
-            Text(a.bundle)
-            HStack {
-              Button("Archive Copy…") { m.archiveApp(a) }.disabled(!a.eligible || m.busy != nil)
-              if a.canUninstall,
-                let copy = m.appArchives.first(where: {
-                  $0.original == a.id && $0.trashed == nil && $0.archive.exists
-                })
-              {
-                Button("Uninstall…", role: .destructive) {
-                  m.removeApp(a, copy: copy) { apps.removeAll { $0.id == a.id } }
-                }.disabled(m.busy != nil)
-              }
-            }
-            if PreferencePlan.valid(a.bundle) {
-              Button("Layout Backups…") { backup = a }.disabled(m.busy != nil)
-            }
-            Text(
-              "Accessed " + (a.used?.formatted() ?? "unknown") + " · access is not launch history"
-            ).foregroundStyle(.secondary)
-            ForEach(a.support, id: \.self) { u in
-              Button(u.path) { reveal(u) }.buttonStyle(.link).lineLimit(2)
-                .truncationMode(.middle).help(u.path)
-            }
-          } label: {
-            HStack {
-              Image(nsImage: NSWorkspace.shared.icon(forFile: a.id.path)).resizable().frame(
-                width: 30, height: 30)
-              Text(a.id.deletingPathExtension().name).bold()
-              if a.size > 200_000_000, let used = a.used,
-                used < Date().addingTimeInterval(-90 * 86400)
-              {
-                Text("Review").foregroundStyle(.secondary)
-              }
-              if a.running { Text("Running").foregroundStyle(.secondary) }
-              Spacer()
-              Text(bytes(a.size))
-              Button("Reveal") { reveal(a.id) }
-            }
-          }
-        }
-      }
-    }.padding(22).sheet(item: $backup) { app in BackupView(application: app) }.onDisappear {
-      task?.cancel()
-    }
-  }
-}
 struct Sharing: View {
   @EnvironmentObject var m: Model
   @Local var files = [URL]()
   @Local var encrypted = false
+
+  private func chooseFiles() {
+    let result = choose("Choose", directories: false, files: true, multiple: true)
+    if result.contains(where: {
+      m.insideVault($0) || $0.pathExtension.lowercased() == "floppykit"
+    }) {
+      m.alert = "Export readable copies from the vault first."
+    } else if !result.isEmpty {
+      files = result
+      m.query = ""
+    }
+  }
+
   var body: some View {
-    ScrollView {
-      VStack(alignment: .leading, spacing: 16) {
-        VStack(alignment: .leading, spacing: 16) {
+    WorkspacePage {
+      WorkspaceBanner(identity: .page(.shared), title: "Send or receive files", roomy: files.isEmpty)
+      ResponsiveColumns {
+        VStack(alignment: .leading, spacing: 10) {
           PanelHeading(
-            title: "Share an encrypted copy",
-            detail:
-              "Send or receive a file up to 4 GiB. Keep progress files for resumable transfers and send the key separately.",
-            icon: "lock.shield.fill", color: FloppyStyle.violet)
-          Button("Encrypted Sharing…") { encrypted = true }.buttonStyle(.borderedProminent)
-            .controlSize(.large)
-        }.padding(22).card()
-        VStack(alignment: .leading, spacing: 16) {
+            title: "Encrypted file",
+            detail: "Send or receive one file up to 4 GiB. Share the key in a separate message.",
+            icon: "lock.shield.fill")
+          Button("Encrypted Sharing…", systemImage: "lock") { encrypted = true }
+            .buttonStyle(WorkspaceAction()).controlSize(.large).padding(.leading, 58)
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).card()
+        VStack(alignment: .leading, spacing: 10) {
           PanelHeading(
-            title: "Share a readable copy",
+            title: "Readable copy",
             detail:
-              "Choose ordinary files or export from an unlocked vault first. The selected app controls delivery, access and expiry. Floppy cannot revoke downloaded copies.",
-            icon: "square.and.arrow.up")
-          Button("Choose Files…") {
-            let result = choose("Choose", directories: false, files: true, multiple: true)
-            if result.contains(where: {
-              m.insideVault($0) || $0.pathExtension.lowercased() == "floppykit"
-            }) {
-              m.alert = "Export readable copies from the vault first."
-            } else if !result.isEmpty {
-              files = result
-            }
+              "Share with a Mac app. Recipients can keep the files. You can’t revoke access.",
+            icon: "square.and.arrow.up", color: Page.shared.scenery.palette.accent)
+          Button("Choose Files…", systemImage: "doc.on.doc") { chooseFiles() }
+            .buttonStyle(WorkspaceAction(primary: false)).controlSize(.large).padding(.leading, 58)
+        }.padding(14).frame(maxWidth: .infinity, alignment: .leading).card()
+      }
+      if !files.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+          let matches = files.filter {
+            m.query.isEmpty || $0.name.localizedCaseInsensitiveContains(m.query)
           }
-          .controlSize(.large)
-          if !files.isEmpty {
-            List(
-              files.filter { m.query.isEmpty || $0.name.localizedCaseInsensitiveContains(m.query) },
-              id: \.self
-            ) { u in Text(u.path) }.frame(height: 125)
+          List(matches, id: \.self) { u in
             HStack {
-              ShareLink(items: files) {
-                Label("Share \(files.count) files", systemImage: "square.and.arrow.up")
-              }
-              Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(files) }
-              Button("Clear") { files = [] }
+              Image(systemName: "doc").foregroundStyle(FloppyStyle.jade)
+              MatchHighlight(u.path, query: m.query).lineLimit(1).truncationMode(.middle).help(
+                u.path)
             }
+          }.frame(height: 125).listSurface().overlay {
+            if matches.isEmpty { NoMatches(items: "files", query: $m.query) }
           }
-        }.padding(22).card()
-        if let reader = Bundle.main.url(forResource: "Floppy-Recovery", withExtension: "html") {
-          VStack(alignment: .leading, spacing: 16) {
-            PanelHeading(
-              title: "Offline recovery",
-              detail:
-                "Copy this single HTML file to a trusted computer for local, read-only vault recovery. Keep the kit separate.",
-              icon: "safari", color: FloppyStyle.mint)
-            Button("Show Offline Browser Reader") { reveal(reader) }.controlSize(.large)
-          }.padding(22).card()
-        }
-      }.padding(26).frame(maxWidth: 900)
-    }.sheet(isPresented: $encrypted) { SharePanel() }
+          if matches.count != files.count {
+            Text("Sharing includes all \(files.count) files, even those hidden by search.")
+              .font(.callout).foregroundStyle(FloppyStyle.amber)
+          }
+          ActionRows {
+            ShareLink(items: files) {
+              Label(
+                files.count == 1 ? "Share 1 File" : "Share All \(files.count) Files",
+                systemImage: "square.and.arrow.up")
+            }
+            Button("Show in Finder", systemImage: "folder") {
+              NSWorkspace.shared.activateFileViewerSelecting(files)
+            }
+            Button("Clear", systemImage: "xmark") { files = [] }
+          }
+        }.padding(16).card()
+      }
+      if let reader = Bundle.main.url(forResource: "Floppy-Recovery", withExtension: "html") {
+        ResponsiveColumns {
+          PanelHeading(
+            title: "Recover files on another computer",
+            detail:
+              "Open a vault in a browser on a trusted computer. Keep the recovery kit separate from the reader.",
+            icon: "safari", color: FloppyStyle.amber)
+          ReaderButton(url: reader)
+        }.padding(14).card()
+      }
+    }
+    .searchScope("Search chosen files", available: !files.isEmpty)
+    .sheet(isPresented: $encrypted) { SharePanel().sheetStyle() }
   }
 }
+private struct ReaderButton: View {
+  @Environment(\.smallWorkspace) private var small
+  let url: URL
+
+  var body: some View {
+    Button("Show Offline Reader", systemImage: "folder") { reveal(url) }
+      .buttonStyle(WorkspaceAction(primary: false)).fixedSize()
+      .padding(.leading, small ? 58 : 0)
+  }
+}
+
 struct Preferences: View {
   @EnvironmentObject var m: Model
+  enum Tab: String, CaseIterable {
+    case desktop = "Desktop"
+    case files = "Files"
+    case vault = "Privacy & recovery"
+    case diagnostics = "Diagnostics"
+  }
+  @Local var tab = Tab.desktop
+  @AppStorage("appearance") private var appearance = FloppyAppearance.dark
   @AppStorage("pauseCostly") var pauseCostly = false
   @AppStorage("speed") var speed = 0
+  @AppStorage("previewMiB") var previewMiB = 32
   @AppStorage("showMenu") var show = true
+  @AppStorage("autoMeasureStorage") var autoMeasureStorage = true
+  @AppStorage("autoScanFolder") var autoScan = true
   @AppStorage("watchRoot") var watch = ""
   var body: some View {
-    Form {
-      HStack(spacing: 12) {
-        Mascot(size: 50)
-        VStack(alignment: .leading) {
-          Text("Floppy").font(.system(size: 20, weight: .bold, design: .rounded))
-          Text("Storage and recovery").foregroundStyle(.secondary)
-        }
-      }
-      Section("General") {
-        Toggle("Show Floppy in the menu bar", isOn: $show).onChange(of: show) {
-          if !show {
-            UserDefaults.standard.set(true, forKey: "dock")
-            NSApp.setActivationPolicy(.regular)
+    VStack(spacing: 12) {
+      WorkspaceBanner(identity: .settings, title: tab.rawValue)
+        .padding(.horizontal, 20).padding(.top, 18)
+      Picker("Settings", selection: $tab) {
+        ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+      }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 20)
+      Form {
+        switch tab {
+        case .desktop:
+          Section("Appearance & startup") {
+            Picker(selection: $appearance) {
+              ForEach(FloppyAppearance.allCases, id: \.self) { style in
+                Text(style.rawValue).tag(style)
+              }
+            } label: {
+              Label("Appearance", systemImage: "circle.lefthalf.filled")
+            }
+            Toggle("Show in menu bar", systemImage: "menubar.rectangle", isOn: $show)
+            DesktopOptions()
+          }
+        case .files:
+          Section("Scanning") {
+            Toggle("Measure Mac storage at launch", systemImage: "chart.pie", isOn: $autoMeasureStorage)
+            Text("Overview checks local file sizes in the background. macOS may ask for folder access.").foregroundStyle(.secondary)
+            Toggle("Scan a local folder at launch", systemImage: "folder", isOn: $autoScan)
+
+            Text(
+              "Free Up Space and Organize use the last local folder you scanned in your home folder, or Downloads. Only file details are checked."
+            )
+            .foregroundStyle(.secondary)
+          }
+          Section("Transfers") {
+            Picker(selection: $speed) {
+              Text("Automatic").tag(0)
+              Text("Gentle · 4 MiB/s").tag(4)
+              Text("10 MiB/s").tag(10)
+              Text("25 MiB/s").tag(25)
+              Text("50 MiB/s").tag(50)
+            } label: {
+              Label("Speed limit", systemImage: "speedometer")
+            }
+            Toggle(
+              "Pause transfers on metered or limited networks", systemImage: "wifi",
+              isOn: $pauseCostly)
+            Text("Applies to the next copy or verification.").foregroundStyle(.secondary)
+          }
+        case .vault:
+          Section("Vault previews") {
+            Picker(selection: $previewMiB) {
+              Text("Off").tag(0)
+              ForEach([16, 32, 64, 128], id: \.self) { Text("\($0) MiB").tag($0) }
+            } label: {
+              Label("Memory cache", systemImage: "memorychip")
+            }
+            Text(
+              "Floppy keeps recently viewed encrypted blocks in memory until the vault locks. Older blocks leave first. Finder manages its own cache."
+            )
+            .foregroundStyle(.secondary)
+          }
+          Section("Privacy & recovery") {
+            Text(
+              "Vault keys stay in memory while unlocked. Lock on display sleep is enabled. Keep recovery kits on separate storage."
+            )
+            if m.session != nil {
+              Button("Lock Vault", systemImage: "lock") { m.lock() }.disabled(m.busy != nil)
+            }
+            if !watch.isEmpty {
+              Button("Stop Watching Folder", systemImage: "eye.slash") { watch = "" }
+            }
+            Button("Show Activity Folder", systemImage: "folder") {
+              reveal(
+                fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
+            }
+          }
+        case .diagnostics:
+          Section("Diagnostics · local only") {
+            let text =
+              "Floppy \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development") experimental · macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · \(m.drives.count) locations · \(m.receipts.count) receipts · \(m.pending.count) pending"
+              + (m.summary.map { " · " + $0.report } ?? "")
+            Text(text).textSelection(.enabled)
+            Button("Copy Diagnostics", systemImage: "doc.on.doc") {
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(text, forType: .string)
+            }
+            Button("Reset Preferences…", systemImage: "arrow.counterclockwise") {
+              guard
+                confirm(
+                  "Reset Floppy preferences?",
+                  "Restore Dark Mode, the Dock and menu bar icons, hide the drop tray, stop watching the current folder, enable startup scans and reset transfer and cache settings. Files and connected locations stay in place.",
+                  "Reset Preferences")
+              else { return }
+              UserDefaults.standard.set(false, forKey: "tray")
+              UserDefaults.standard.set(true, forKey: "dock")
+              appearance = .dark
+              autoMeasureStorage = true
+              autoScan = true
+              pauseCostly = false
+              speed = 0
+              previewMiB = 32
+              show = true
+              watch = ""
+            }
           }
         }
-        DesktopOptions()
-        Picker("Transfer limit", selection: $speed) {
-          Text("Automatic").tag(0)
-          Text("Gentle · 4 MiB/s").tag(4)
-          Text("10 MiB/s").tag(10)
-          Text("25 MiB/s").tag(25)
-          Text("50 MiB/s").tag(50)
-        }
-        Toggle("Pause network copies on expensive or constrained connections", isOn: $pauseCostly)
-        Text("Applies to the next copy or verification.").foregroundStyle(.secondary)
-      }
-      Section("Privacy & recovery") {
-        Text(
-          "Vault keys stay in memory while unlocked. Lock on display sleep is enabled. Keep recovery kits on separate storage."
-        )
-        if m.session != nil { Button("Lock Vault") { m.lock() }.disabled(m.busy != nil) }
-        if !watch.isEmpty { Button("Stop Watching Folder") { watch = "" } }
-        Button("Show Local Activity Database") {
-          reveal(fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
-        }
-      }
-      Section("Diagnostics · local only") {
-        let text =
-          "Floppy \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development") experimental · macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · \(m.drives.count) locations · \(m.receipts.count) receipts · \(m.pending.count) pending"
-          + (m.summary.map { " · " + $0.report } ?? "")
-        Text(text).textSelection(.enabled)
-        Button("Copy Diagnostics") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(text, forType: .string)
-        }
-        Button("Reset Preferences") {
-          UserDefaults.standard.set(false, forKey: "tray")
+      }.formStyle(.grouped).scrollBounceBehavior(.basedOnSize).toggleStyle(.switch)
+        .scrollContentBackground(.hidden).id(tab)
+    }.background(WorkspaceBackground(scene: .ribbons)).frame(width: 520, height: 520)
+      .onChange(of: appearance) { appearance.apply() }
+      .onChange(of: show) {
+        if !show {
           UserDefaults.standard.set(true, forKey: "dock")
-          pauseCostly = false
-          speed = 0
-          show = true
-          watch = ""
+          FloppyDock.setVisible(true)
         }
       }
-    }.formStyle(.grouped).frame(width: 490, height: 485)
+      .onChange(of: autoMeasureStorage) {
+        if autoMeasureStorage { m.measureStorage() }
+        else if m.diskTask != nil { m.stopStorage() }
+      }
+      .onChange(of: autoScan) {
+        if autoScan {
+          m.rememberFolder(m.selectionRoot)
+          m.prepareStartupFolder()
+        } else {
+          m.stopStartupFolder()
+          m.rememberFolder(nil)
+        }
+      }
+      .onChange(of: previewMiB) { m.session?.setPreviewCache(bytes: previewMiB * block) }
   }
 }
 struct Help: View {
   @Environment(\.dismiss) var dismiss
   @Local var query = ""
   let sections = [
-    "Getting started — Choose Free up space and select a folder. Select items and review a copy. Drag files onto the window or press ⌘U. Use ⌘F for names, paths, dates, types or >100 for sizes over 100 MB.",
-    "Space — A copy keeps the original. Only an eligible verified copy on another disk offers Trash Original in Activity after Test Recovery. Finder controls emptying Trash. Availability can change with snapshots and other apps.",
+    "Getting started — Drop files on the window or choose Copy Files (⌘U). Choose where to save them, review the list, then select Copy & Verify. Floppy keeps the originals.",
+    "Navigation — Use View to open any page or connected location. Press ⌃⌘S to show or hide the sidebar. In Edit, use ⌥⌘Z to undo the last file move. Use ⌘Z to undo typing.",
+    "Find a file — Choose Scan Folder in Overview. Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
+    "Cloud Drive — Choose Add Account to mount Google Drive or another provider in Finder. Save inside an account folder. Apps running as you can access mounted files. Edits and deletions affect your provider.",
+    "Cloud saves — Check the upload queue in Overview or the menu bar. Refresh Drive checks for changes and retries failed uploads. Use Unsent copies → Save As to keep a complete cached edit. Wait for pending saves before ejecting.",
+    "Video and Spotlight — In Cloud Drive, choose Play Movie to stream or Edit Movie to trim a new clip. Enable Spotlight for filename search and updates every three hours. Preview fully cached files under Available Offline even after ejecting.",
+    "Cleanup — In Free Up Space, select files and choose the move menu to send them to Trash or verify a cloud upload first. Put them back from Activity or Recently Deleted before emptying Trash.",
+    "Organize — Choose Preview Changes or select files in a single local folder in Finder and choose Services → Organize with Floppy. Suggest Names reads selected PDFs, images and text on this Mac. Edit any name or folder and uncheck files to leave them in place.",
+    "Downloads — In Automations, choose Watch Downloads. Review new files in the menu bar, edit the suggestion or choose Skip to keep a file in place. Pause or remove the job in Automations.",
+    "Space — A copy keeps the original. Only an eligible verified copy on another disk offers Trash Original in Activity after confirmation. Floppy checks recovery and verifies both files before moving the original. Finder controls emptying Trash. Availability can change with snapshots and other apps.",
     "Permissions — Select only folders you want to check. If access fails, review Files and Folders under Privacy & Security. Hidden files, packages, aliases, links and protected library data may be skipped.",
-    "Migration — In Free Up Space, use Plan a Migration before scanning or choose a folder directly. After a verified ordinary copy, create or repair a Finder alias in Activity. A shortcut needs the connected drive.",
+    "Migration — In Free Up Space, use Plan a Migration or choose a folder directly. After a verified ordinary copy, create or repair a Finder alias in Activity. A shortcut needs the connected drive.",
     "Recovery — Expand a receipt under Activity to restore. Existing names are numbered. For a vault, open the folder and select its kit. Export to another disk. The standalone floppy-recover tool works without the app.",
     "Vault preview — Keep your originals. No independent security review yet. Files and names are encrypted. Sizes, timing and folder location may be visible. Exports, system history and caches can remain after locking. Use one writer and wait for sync to finish.",
     "Folder pins — In an ordinary connected folder choose Manage then Pin Folder Offline. Use Automations to pause, check or remove. Files must be unchanged across two checks. Future versions use separate names. Local edits are preserved.",
-    "Rules — In Automations add a rule for an ordinary folder. Only loose files are eligible. Test the matches first. Review mode is the default. Use Activity to undo each file move.",
+    "Rules — In Automations add a rule for an ordinary folder. Only loose files are eligible. Preview the matches first. Review mode is the default. Use Activity to undo each file move.",
     "Agents — Create a client grant only for a trusted local program. Use a separate grant for each program. Inspect each proposed action in Agents. Revoke grants to block future requests.",
-    "Browser recovery — In Shared, reveal the local HTML reader. Open it on a trusted device and select the complete vault folder and recovery kit. The reader is limited to 128 MiB per file.",
-    "Applications — Quit first. Archive Copy keeps a verified signed bundle. Always retain separate backups. Layout backups use an unlocked vault and a limited set of approved display settings.",
+    "Browser recovery — In Sharing, reveal the local HTML reader. Open it on a trusted device and select the complete vault folder and recovery kit. The reader is limited to 128 MiB per file.",
+    "Applications — Quit first. Choose Uninstall & Review Data to inspect matched items before moving them to Trash. Shared groups and privileged services stay in place. Archive Copy keeps a verified signed bundle. Always retain separate backups. Layout backups use an unlocked vault and a limited set of approved display settings.",
     "Finder preview — Choose Finder beside an active vault file. Stop the temporary read-only mount when done. Local users and system caches may retain copies.",
-    "Encrypted sharing — Open Shared to send one file locally or through WebDAV, S3 or Google Cloud Storage. Give the recipient independent read access and send the key separately. No expiry or remote revocation.",
+    "Encrypted sharing — Open Sharing to send one file locally or through WebDAV, S3 or Google Cloud Storage. Give the recipient independent read access and send the key separately. No expiry or remote revocation.",
     "Activity — Ordinary receipts include paths, sizes and digests in Application Support. Resume rechecks the saved bytes of an ordinary copy. A cancelled copy can leave partial data at the destination. Forget moves a matching partial to Trash. Vault imports need a fresh review. No analytics are sent.",
   ]
+  @Local private var expanded: Set<String> = ["Getting started"]
+  private var matches: [String] {
+    sections.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }
+  }
+
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       HStack {
-        Mascot(size: 46)
-        Text("Floppy Help").font(.title.bold())
+        Mascot(size: 42)
+        Text("Floppy Help").font(.title.weight(.semibold))
       }
-      TextField("Search help", text: $query)
+      PanelSearch(prompt: "Search help", query: $query)
       ScrollView {
-        VStack(alignment: .leading, spacing: 15) {
-          ForEach(
-            sections.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) },
-            id: \.self
-          ) { s in
-            let parts = s.components(separatedBy: " — ")
-            VStack(alignment: .leading, spacing: 5) {
-              Text(parts[0]).font(.headline)
-              Text(parts.dropFirst().joined(separator: " — ")).foregroundStyle(FloppyStyle.muted)
+        VStack(alignment: .leading, spacing: 0) {
+          ForEach(matches, id: \.self) { section in
+            let parts = section.components(separatedBy: " — ")
+            let title = parts[0]
+            let open = Binding(
+              get: { expanded.contains(title) },
+              set: { value in
+                if value { expanded.insert(title) } else { expanded.remove(title) }
+              })
+            DisclosureGroup(isExpanded: open) {
+              MatchHighlight(parts.dropFirst().joined(separator: " — "), query: query)
+                .foregroundStyle(FloppyStyle.muted).lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(14).card(14)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 6)
+            } label: {
+              Button {
+                open.wrappedValue.toggle()
+              } label: {
+                MatchHighlight(title, query: query).font(.headline)
+                  .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+              }.buttonStyle(.plain)
+            }.padding(.vertical, 12).padding(.horizontal, 14)
+            if section != matches.last { Divider().padding(.leading, 34) }
           }
+        }.card(12).padding(2)
+      }
+      .overlay {
+        if matches.isEmpty {
+          ContentUnavailableView(
+            "No matching topics", systemImage: "magnifyingglass",
+            description: Text("Try a shorter word, such as “copy” or “vault”."))
         }
       }
-      Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+      .onChange(of: query) {
+        expanded =
+          query.isEmpty
+          ? ["Getting started"] : Set(matches.map { $0.components(separatedBy: " — ")[0] })
+      }
+      HStack {
+        Spacer()
+        Button("Done") { dismiss() }.buttonStyle(.bordered).keyboardShortcut(.defaultAction)
+      }
     }.padding(24).frame(width: 520, height: 510)
   }
 }

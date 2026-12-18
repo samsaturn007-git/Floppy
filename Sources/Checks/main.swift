@@ -71,6 +71,13 @@ func run() throws {
   let stamp = try Stamp(source)
   let receipt = try copyVerified(source, to: output.child(source.name), stamp: stamp, location: loc)
   try check(!receipt.releasable, "Same-volume release")
+  try receipt.checkRecovery()
+  var damagedReceipt = receipt
+  damagedReceipt.hash = "wrong"
+  try mustFail { try damagedReceipt.checkRecovery() }
+  try check(
+    stamp.matches(source) && receipt.after.matches(receipt.target), "Recovery check changed files")
+  print("PASS recovery check uses the actual backup and rejects a mismatched digest")
   let journal = try Journal(base.child("State"))
   var aliasReceipt = receipt
   try aliasReceipt.makeAlias(in: folder, progress: { _, _ in })

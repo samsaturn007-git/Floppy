@@ -45,6 +45,9 @@ public final class Vault {
   public static let header = "Floppy.v1"
   public let root: URL, id: UUID
   private let master: Data
+  private let previewCache = PreviewCache()
+  public var cachedBytes: Int { previewCache.byteCount }
+  public func setPreviewCache(bytes: Int) { previewCache.resize(bytes) }
   private var catalog = Catalog()
   public var entries: [Entry] { catalog.items }
   private func index(_ revision: Int) -> URL { root.child("catalog-\(revision).gcm") }
@@ -271,18 +274,28 @@ extension Vault {
     try check(
       info.size == item.size + 28 * ((item.size + size - 1) / size),
       "Unexpected encrypted object size.")
-    let h = try readHandle(file)
-    defer { try? h.close() }
+    var handle: FileHandle?
+    defer { try? handle?.close() }
     var position = (offset / size) * size
     let end = offset + min(Int64(count), item.size - offset)
-    try h.seek(toOffset: UInt64(position + 28 * (position / size)))
     var output = Data()
     while position < end {
-      let bytes = Int(min(size, item.size - position)) + 28
-      guard let box = try h.read(upToCount: bytes), box.count == bytes else {
-        throw Problem("Vault block unavailable.")
+      let key = PreviewCache.Key(entry: item.id, stamp: info, offset: position)
+      let cached = previewCache.value(key)
+      let box: Data
+      if let cached {
+        box = cached
+      } else {
+        let bytes = Int(min(size, item.size - position)) + 28
+        if handle == nil { handle = try readHandle(file) }
+        try handle?.seek(toOffset: UInt64(position + 28 * (position / size)))
+        guard let chunk = try handle?.read(upToCount: bytes), chunk.count == bytes else {
+          throw Problem("Vault block unavailable.")
+        }
+        box = chunk
       }
       let data = try unseal(box, item.key, context(item.id, position, item.size))
+      if cached == nil { previewCache.insert(box, for: key) }
       let first = Int(max(0, offset - position))
       let last = Int(min(size, end - position))
       output.append(data[first..<last])

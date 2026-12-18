@@ -1,0 +1,113 @@
+--- a/cmd/serve/nfs/server.go
++++ b/cmd/serve/nfs/server.go
+@@ -6,6 +6,9 @@
+ 	"context"
+ 	"fmt"
+ 	"net"
++	"os"
++	"path/filepath"
++	"syscall"
+ 
+ 	nfs "github.com/willscott/go-nfs"
+ 
+@@ -28,9 +31,14 @@
+ 	if vfs.Opt.CacheMode == vfscommon.CacheModeOff {
+ 		fs.LogPrintf(fs.LogLevelWarning, ctx, "NFS writes don't work without a cache, the filesystem will be served read-only")
+ 	}
+-	// Our NFS server doesn't have any authentication, we run it on localhost and random port by default
+-	if opt.ListenAddr == "" {
+-		opt.ListenAddr = "localhost:"
++	// Floppy uses an owner-only Unix socket for both mountd and NFS.
++	// Refuse TCP, non-private directories and inherited socket files.
++	path := opt.ListenAddr
++	parent, err := os.Lstat(filepath.Dir(path))
++	if err != nil || !filepath.IsAbs(path) || filepath.Clean(path) != path ||
++		!parent.IsDir() || parent.Mode().Perm() != 0700 ||
++		parent.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
++		return nil, fmt.Errorf("Floppy requires a private socket directory")
+ 	}
+ 
+ 	s = &Server{
+@@ -41,9 +49,13 @@
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to make NFS handler: %w", err)
+ 	}
+-	s.listener, err = net.Listen("tcp", s.opt.ListenAddr)
++	s.listener, err = net.Listen("unix", path)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to open listening socket: %w", err)
++	}
++	if err = os.Chmod(path, 0600); err != nil {
++		_ = s.listener.Close()
++		return nil, err
+ 	}
+ 	return s, nil
+ }
+--- a/cmd/nfsmount/nfsmount.go
++++ b/cmd/nfsmount/nfsmount.go
+@@ -9,7 +9,6 @@
+ 	"bytes"
+ 	"context"
+ 	"fmt"
+-	"net"
+ 	"os/exec"
+ 	"runtime"
+ 
+@@ -46,39 +45,10 @@
+ 	go func() {
+ 		errChan <- s.Serve()
+ 	}()
+-	// The port is always picked at random after the NFS server has started
+-	// we need to query the server for the port number so we can mount it
+-	_, port, err := net.SplitHostPort(s.Addr().String())
+-	if err != nil {
+-		err = fmt.Errorf("cannot find port number in %s", s.Addr().String())
+-		return
+-	}
+-
+-	// Options and mount binary
+-	//
+-	// OpenBSD's mount_nfs(8) doesn't understand "-o mountport=" or "-o
+-	// tcp" - the mountd port isn't settable that way and TCP is
+-	// requested with the "-T" flag instead. "-T" is a mount_nfs(8) flag,
+-	// not a generic mount(8) one, so on OpenBSD we call mount_nfs(8)
+-	// directly; running it through mount(8) makes mount reject "-T" with
+-	// "unknown option". FreeBSD's mount_nfs(8) accepts the same "-o
+-	// port=", "-o mountport=" and "-o tcp" options as Linux, and mount(8)
+-	// there forwards them, so it stays on the common path.
+-	mountBin := "mount"
+-	var options []string
+-	if runtime.GOOS == "openbsd" {
+-		mountBin = "mount_nfs"
+-		options = []string{
+-			"-o", fmt.Sprintf("port=%s", port),
+-			"-T",
+-		}
+-	} else {
+-		options = []string{
+-			"-o", fmt.Sprintf("port=%s", port),
+-			"-o", fmt.Sprintf("mountport=%s", port),
+-			"-o", "tcp",
+-		}
+-	}
++	// Darwin mount_nfs supports AF_LOCAL stream sockets via ticotsord.
++	socket := s.Addr().String()
++	mountBin := "/sbin/mount_nfs"
++	options := []string{"-o", "vers=3,netid=ticotsord,port=" + socket + ",mountport=" + socket}
+ 	for _, option := range opt.ExtraOptions {
+ 		options = append(options, "-o", option)
+ 	}
+@@ -90,11 +60,12 @@
+ 	}
+ 	cmd = append(cmd, mountBin)
+ 	cmd = append(cmd, options...)
+-	cmd = append(cmd, "localhost:"+mountPath, mountpoint)
++	cmd = append(cmd, "<>:"+mountPath, mountpoint)
+ 	fs.Debugf(nil, "Running mount command: %q", cmd)
+ 
+ 	out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
+ 	if err != nil {
++		_ = s.Shutdown()
+ 		out = bytes.TrimSpace(out)
+ 		err = fmt.Errorf("%s: failed to mount NFS volume: %v", out, err)
+ 		return

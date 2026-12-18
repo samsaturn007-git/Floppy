@@ -36,33 +36,40 @@ struct StorageInsights: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Largest folders").font(.title2.bold())
-      Text("\(bytes(unique)) allocated · \(bytes(logical)) logical")
+      PanelHeading(
+        title: "Largest folders",
+        detail: working
+          ? "Calculating sizes…" : "\(bytes(unique)) on disk · \(bytes(logical)) total file size",
+        icon: "folder.fill")
       Text(
-        "Top 30 by direct file allocation. Hard links count once. Snapshots, clones and shared blocks can change the actual savings."
+        "The 30 largest folders by space used, excluding subfolders. Hard links count once. Actual savings may vary."
       ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if working { ProgressView() }
       List(folders) { f in
         HStack {
           VStack(alignment: .leading) {
-            Text(f.id.path).lineLimit(2).truncationMode(.middle)
-            Text("\(f.count) files · " + f.note).font(.caption).foregroundStyle(.secondary)
+            Text(f.id.name).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(f.id.path).lineLimit(1).truncationMode(.middle).help(f.id.path)
+            Text(
+              "\(f.count) \(f.count == 1 ? "file" : "files")"
+                + (f.note.isEmpty ? "" : " · " + f.note)
+            ).font(.callout).foregroundStyle(FloppyStyle.muted)
           }
           Spacer()
           Text(bytes(f.size)).monospacedDigit()
-          Button("Show") { reveal(f.id) }
+          Button("Show in Finder", systemImage: "folder") { reveal(f.id) }
         }.padding(.vertical, 4)
-      }
+      }.listSurface()
       Text(
         "Use Storage Settings for system data, Mail, Messages and device backups. Manage Photos libraries inside Photos. Inspect build output and simulators in the developer tool that owns them."
       ).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack {
-        Button("Storage Settings") {
+        Button("Storage Settings", systemImage: "gearshape") {
           NSWorkspace.shared.open(
             URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
         }
         Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Done") { dismiss() }.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
       }
     }.padding(24).frame(width: 570, height: 530)
       .task {

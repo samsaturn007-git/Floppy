@@ -1,0 +1,381 @@
+import AVFoundation
+@_spi(Checks) import Core
+import Foundation
+
+// A local test CA applies to these two requests only. The app's trust store,
+// redirect policy and URLSession behavior for real users stay unchanged.
+private final class LocalLoginTransport: URLProtocol, @unchecked Sendable {
+  override class func canInit(with request: URLRequest) -> Bool { true }
+  override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+  override func stopLoading() {}
+  override func startLoading() {
+    do {
+      let env = ProcessInfo.processInfo.environment
+      guard let url = request.url, url.scheme == "https", url.host == "127.0.0.1",
+        let server = env["FLOPPY_TEST_SERVER"], url.absoluteString.hasPrefix(server + "/"),
+        let cert = env["FLOPPY_DRIVE_CA"], request.httpMethod == "POST"
+      else {
+        throw Problem("Invalid local test URL.")
+      }
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
+      process.arguments = [
+        "-q", "--silent", "--noproxy", "*", "--max-time", "15", "--cacert", cert,
+        "-A", "Floppy for macOS", "-H", "Accept: application/json", "--data-binary", "@-",
+        "-w", "%{http_code}", url.absoluteString,
+      ]
+      let pipe = Pipe()
+      let input = Pipe()
+      process.standardOutput = pipe
+      process.standardInput = input
+      try process.run()
+      var body = request.httpBody ?? Data()
+      if body.isEmpty, let stream = request.httpBodyStream {
+        stream.open()
+        defer { stream.close() }
+        var buffer = [UInt8](repeating: 0, count: 8192)
+        let count = stream.read(&buffer, maxLength: buffer.count)
+        if count > 0 { body.append(contentsOf: buffer.prefix(count)) }
+      }
+      try input.fileHandleForWriting.write(contentsOf: body)
+      try input.fileHandleForWriting.close()
+      let bytes = pipe.fileHandleForReading.readDataToEndOfFile()
+      process.waitUntilExit()
+      guard process.terminationStatus == 0,
+        let code = Int(String(decoding: bytes.suffix(3), as: UTF8.self)),
+        let result = HTTPURLResponse(
+          url: url, statusCode: code, httpVersion: nil, headerFields: nil)
+      else { throw Problem("Local TLS request failed.") }
+      client?.urlProtocol(self, didReceive: result, cacheStoragePolicy: .notAllowed)
+      client?.urlProtocol(self, didLoad: bytes.dropLast(3))
+      client?.urlProtocolDidFinishLoading(self)
+    } catch { client?.urlProtocol(self, didFailWithError: error) }
+  }
+}
+
+extension CloudChecks {
+  static func checkPrivateMount(_ disk: CloudDisk, _ helper: Process) throws -> URL {
+    struct Record: Decodable { let socket: UUID }
+    let id = try JSONDecoder().decode(Record.self,
+      from: Data(contentsOf: disk.root.child("MountOwner.json"))).socket
+    let socket = CloudDisk.socketURL(id)
+    var info = stat()
+    for dir in [disk.root, disk.cache, socket.parent] {
+      try check(lstat(dir.path, &info) == 0 && info.st_uid == geteuid()
+        && info.st_mode & S_IFMT == S_IFDIR && info.st_mode & 0o777 == 0o700,
+        "Cloud Drive folder missing owner-only permissions")
+    }
+    try check(lstat(socket.path, &info) == 0 && info.st_uid == geteuid()
+      && info.st_mode & S_IFMT == S_IFSOCK && info.st_mode & 0o777 == 0o600,
+      "Private socket missing or accessible to another user")
+    var volume = statfs()
+    try check(statfs(disk.mount.path, &volume) == 0 && !disk.legacyMount, "Unexpected mount")
+    let source = withUnsafeBytes(of: &volume.f_mntfromname) {
+      String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
+    }
+    try check(source == "<" + socket.path + ">:/", "Unexpected NFS source")
+    func descriptors(_ flags: [String]) throws -> (Int32, String) {
+      let p = Process(), output = Pipe()
+      p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+      p.arguments = ["-nP", "-a", "-p", String(helper.processIdentifier)] + flags
+      p.standardOutput = output
+      try p.run()
+      let data = output.fileHandleForReading.readDataToEndOfFile()
+      p.waitUntilExit()
+      return (p.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+    let local = try descriptors(["-U"])
+    let tcp = try descriptors(["-iTCP", "-sTCP:LISTEN"])
+    try check(local.0 == 0 && local.1.contains(socket.path) && tcp.0 == 1 && tcp.1.isEmpty,
+      "Expected a private socket and no TCP listener")
+    print("PASS owner-only socket, private folders, mounted source and no TCP listener")
+    return socket.parent
+  }
+
+  static func pressure(_ disk: CloudDisk) async throws {
+    let source = disk.root.parent.child("Pressure")
+    try fm.createDirectory(at: source, withIntermediateDirectories: true)
+    let size = 230 * block
+    for i in 0..<5 {
+      let h = try createHandle(source.child("Part-\(i).bin"))
+      try h.truncate(atOffset: UInt64(size))
+      try h.close()
+    }
+    _ = try disk.add(DriveAccount(name: "Local", provider: .folder, source: source))
+    let worker = try disk.start(limit: 1)
+    defer { try? disk.eject() }
+    let folder = disk.mount.child("Local")
+    for i in 0..<5 {
+      let h = try readHandle(folder.child("Part-\(i).bin"))
+      var count = 0
+      while let data = try h.read(upToCount: 4 * block), !data.isEmpty { count += data.count }
+      try h.close()
+      try check(count == size, "Partial cache pressure read")
+    }
+    let before = try DriveCache(root: disk.cache)
+    print("Cache data bytes after reading five files", before.bytesUsed)
+    try await eventually("Clean files failed to age out under cache pressure", seconds: 100) {
+      let c = try DriveCache(root: disk.cache)
+      return c.bytesUsed <= 1024 * block && !c.recent.contains { $0.id.hasSuffix("Part-0.bin") }
+        && c.recent.contains { $0.id.hasSuffix("Part-4.bin") }
+    }
+    let after = try DriveCache(root: disk.cache)
+    try check(try DriveCache.names(in: source).count == 5, "Cache eviction changed source files")
+    try disk.eject()
+    worker.waitUntilExit()
+    print(
+      "PASS 1 GiB cache target, oldest evicted, newest available, sources intact, remaining bytes",
+      after.bytesUsed)
+  }
+
+  static func nextcloud(_ original: CloudDisk) async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let server = env["FLOPPY_TEST_SERVER"], let ca = env["FLOPPY_DRIVE_CA"],
+      let python = env["FLOPPY_TEST_PYTHON"], let login = env["FLOPPY_TEST_SCRIPT"],
+      let user = env["FLOPPY_TEST_ID"], server.hasPrefix("https://127.0.0.1:")
+    else {
+      throw Problem("Use Scripts/live-nextcloud.py for this check.")
+    }
+    var disk = original
+    disk.testCA = URL(fileURLWithPath: ca)
+    try disk.prepare()
+    var client = try NextcloudLogin(server: server + "/index.php/apps/files/files/1?dir=/")
+    client.useFixture(LocalLoginTransport.self)
+    let browser = Process()
+    defer { if browser.isRunning { browser.terminate() } }
+    let grant = try await client.authorize { url in
+      do {
+        let pipe = Pipe()
+        browser.executableURL = URL(fileURLWithPath: python)
+        browser.arguments = [login, "--approve"]
+        browser.standardInput = pipe
+        try browser.run()
+        try pipe.fileHandleForWriting.write(contentsOf: Data(url.absoluteString.utf8))
+        try pipe.fileHandleForWriting.close()
+        return true
+      } catch { return false }
+    }
+    browser.waitUntilExit()
+    try check(
+      browser.terminationStatus == 0 && grant.username == user
+        && grant.appPassword != env["FLOPPY_TEST_PASSWORD"], "Invalid Nextcloud grant.")
+    print("PASS real Nextcloud browser consent, pending poll and distinct app password")
+    let account = DriveAccount(name: "Nextcloud", provider: .nextcloud)
+    let accounts = try disk.add(
+      account, endpoint: grant.endpoint.absoluteString,
+      user: grant.username, password: grant.appPassword)
+    defer {
+      try? disk.eject()
+      if !disk.mounted, (try? disk.accounts().contains(account)) == true {
+        _ = try? disk.remove(account)
+      }
+    }
+    let folder = disk.mount.child(account.name)
+    let title = "Décembre 2026.txt"
+    let remote = folder.child(title)
+    let one = Data("From Nextcloud".utf8)
+    let two = Data("Saved in Finder".utf8)
+    let worker = try disk.start(limit: 1)
+    try check(try Data(contentsOf: remote) == one, "Missing incoming Nextcloud file")
+    try two.write(to: remote, options: .atomic)
+    let notes = folder.child("Project")
+    try fm.createDirectory(at: notes, withIntermediateDirectories: false)
+    let bytes = Data(repeating: 71, count: 2_097_325)
+    try bytes.write(to: notes.child("Large.bin"))
+    try await drain(disk)
+    let index = try CloudSearch(disk: disk).refresh(accounts)
+    try check(
+      index.contains { $0.relative == "Project/Large.bin" && $0.size == bytes.count },
+      "Missing Nextcloud listing")
+    let archived = disk.root.parent.child("Travel.pdf")
+    try bytes.write(to: archived)
+    let batch = UUID()
+    let item = try Item(archived)
+    let path = try disk.upload(item, to: account, batch: batch) { _, _ in }
+    let db = try Journal(disk.root.parent.child("History"))
+    let part = try RemovalPart.files([item], root: archived.parent, knownSync: [])[0]
+    let record = try TrashRecord.move(part, title: "Fixture", batch: batch, db: db, cloudPath: path)
+    guard let entry = try db.load(TrashRecord.self).first(where: { $0.id == record }) else {
+      throw Problem("Missing verified offload receipt")
+    }
+    try entry.restore(db)
+    try check(try Data(contentsOf: archived) == bytes, "Restored original changed")
+    try disk.eject()
+    worker.waitUntilExit()
+    let fresh = try disk.start(limit: 1)
+    try check(
+      try Data(contentsOf: remote) == two && Data(contentsOf: disk.mount.child(path)) == bytes,
+      "Nextcloud remount read mismatch")
+    try disk.eject()
+    fresh.waitUntilExit()
+    _ = try disk.remove(account)
+    print(
+      "PASS Nextcloud encrypted connection, mount, edits, listing, verified offload, Trash, undo, remount and disconnect"
+    )
+  }
+
+  @MainActor
+  static func studio(_ original: CloudDisk) async throws {
+    let env = ProcessInfo.processInfo.environment
+    guard let port = env["FLOPPY_STUDIO_PORT"], Int(port) != nil, let ca = env["FLOPPY_DRIVE_CA"],
+      let ffmpeg = env["FLOPPY_TEST_FFMPEG"]
+    else { throw Problem("Use Scripts/live-studio.py") }
+    var disk = original
+    disk.testCA = URL(fileURLWithPath: ca)
+    let account = DriveAccount(name: "Studio", provider: .webDAV)
+    let output = disk.root.parent.child("Exports")
+    try fm.createDirectory(at: output, withIntermediateDirectories: true)
+    _ = try disk.add(DriveAccount(name: "Exports", provider: .folder, source: output))
+    let accounts = try disk.add(
+      account, endpoint: "https://127.0.0.1:\(port)/dav/",
+      user: "fixture", password: UUID().uuidString)
+    defer {
+      try? disk.eject()
+      if !disk.mounted { _ = try? disk.remove(account) }
+    }
+    let names = try CloudSearch(disk: disk).refresh(accounts)
+    guard let file = names.first(where: { $0.name == "Studio.mp4" }), file.size >= 40_000_000_000
+    else { throw Problem("Missing 40 GB movie") }
+    let worker = try disk.start(limit: 1)
+    let movie = try file.resolve(in: disk, accounts: accounts)
+    try check(try DriveCache(root: disk.cache).bytesUsed == 0, "Listing used movie data")
+    do {
+      if env["FLOPPY_STUDIO_PLAYBACK"] == "1" {
+        try await playback(movie, disk: disk)
+      }
+      let seconds = try await seek(movie, disk: disk)
+      try await cut(movie, seconds: seconds, ffmpeg: ffmpeg, disk: disk, output: output)
+    } catch {
+      // Let the main run loop finish releasing the player on assertion failures.
+      try? await Task.detached { try original.eject() }.value
+      throw error
+    }
+    try await Task.detached { try original.eject() }.value
+    worker.waitUntilExit()
+    print("PASS eject immediately after finishing the edit")
+  }
+
+  @MainActor static func playback(_ movie: URL, disk: CloudDisk) async throws {
+    let clock = ContinuousClock()
+    let opened = clock.now
+    let (item, seconds) = try await CloudVideo.prepare(movie)
+    let output = AVPlayerItemVideoOutput(pixelBufferAttributes: nil)
+    item.add(output)
+    let player = AVPlayer(playerItem: item)
+    player.isMuted = true
+    defer { CloudVideo.release(player) }
+    var samples = [Double]()
+    for i in 0..<30 {
+      // Only the first position starts on a keyframe. Subsequent seeks must
+      // decode the intervening frames while moving back and forth in time.
+      let time = i == 0 ? 0 : floor((seconds - 4) * Double((i * 17) % 30) / 29) + 0.625
+      let start = i == 0 ? opened : clock.now
+      if i > 0 {
+        let target = CMTime(seconds: time, preferredTimescale: 600)
+        let ready = await player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero)
+        try check(ready, "Playback seek was interrupted")
+      }
+      player.play()
+      var frames = 0
+      var first: ContinuousClock.Instant?
+      let watch = i == 0 ? 15.0 : 0.5
+      while start.duration(to: clock.now) < .seconds(watch + 10) {
+        if let error = item.error { throw error }
+        let point = player.currentTime()
+        if point.seconds >= time - 0.05 && point.seconds < time + watch + 1,
+          output.hasNewPixelBuffer(forItemTime: point),
+          let frame = output.copyPixelBuffer(forItemTime: point, itemTimeForDisplay: nil)
+        {
+          if first == nil {
+            first = clock.now
+            let d = start.duration(to: clock.now).components
+            samples.append(Double(d.seconds) * 1000 + Double(d.attoseconds) / 1e15)
+            try check(
+              CVPixelBufferGetWidth(frame) == 3840 && CVPixelBufferGetHeight(frame) == 2160,
+              "Unexpected playback size")
+          }
+          frames += 1
+          if point.seconds >= time + watch { break }
+        }
+        try await Task.sleep(for: .milliseconds(10))
+      }
+      if ProcessInfo.processInfo.environment["FLOPPY_TRACE_STUDIO"] != nil {
+        print(
+          "Playback at", time, "advanced", player.currentTime().seconds - time,
+          "frames", frames, "elapsed", start.duration(to: clock.now), "rate", player.rate,
+          "waiting", player.reasonForWaitingToPlay?.rawValue ?? "no")
+        fflush(stdout)
+      }
+      player.pause()
+      try check(
+        frames >= Int(watch * 18) && player.currentTime().seconds >= time + watch,
+        "4K playback stalled near \(time) seconds after \(frames) frames")
+      if i == 0, let first {
+        print("PASS 15 s playback,", frames, "frames in", first.duration(to: clock.now))
+      }
+    }
+    let cache = try DriveCache(root: disk.cache)
+    try check(cache.recent.isEmpty, "Partial movie was advertised as available offline")
+    print(
+      "PASS 30 playback positions with paced HTTPS,", timings(samples), "cache", cache.bytesUsed)
+  }
+
+  private static func timings(_ samples: [Double]) -> String {
+    let sorted = samples.sorted()
+    let median = (sorted[14] + sorted[15]) / 2
+    return String(format: "first/median/p95 ms %.1f %.1f %.1f", samples[0], median, sorted[28])
+  }
+
+  @MainActor static func seek(_ movie: URL, disk: CloudDisk) async throws -> Double {
+    let clock = ContinuousClock()
+    let started = clock.now
+    let (item, seconds) = try await CloudVideo.prepare(movie)
+    let asset = item.asset
+    try check(seconds > 6000, "Short movie")
+    let images = AVAssetImageGenerator(asset: asset)
+    images.requestedTimeToleranceAfter = .zero
+    images.requestedTimeToleranceBefore = .zero
+    var samples = [Double]()
+    for i in 0..<30 {
+      let time = Int((seconds - 2) * Double((i * 13) % 30) / 29)
+      let start = i == 0 ? started : clock.now
+      let frame = try await images.image(at: CMTime(seconds: Double(time), preferredTimescale: 600))
+      try check(
+        frame.image.width == 3840 && frame.image.height == 2160
+          && abs(frame.actualTime.seconds - Double(time)) < 0.05, "Incorrect 4K seek")
+      let elapsed = start.duration(to: clock.now).components
+      samples.append(Double(elapsed.seconds) * 1000 + Double(elapsed.attoseconds) / 1e15)
+    }
+    let cache = try DriveCache(root: disk.cache)
+    try check(cache.recent.isEmpty && cache.bytesUsed < 1024 * block, "Incorrect offline contents")
+    print(
+      "PASS 30 4K frames across", Int(seconds), "seconds,", timings(samples), "cache",
+      cache.bytesUsed)
+    images.cancelAllCGImageGeneration()
+    asset.cancelLoading()
+    return seconds
+  }
+  static func cut(_ movie: URL, seconds: Double, ffmpeg: String, disk: CloudDisk, output: URL)
+    async throws
+  {
+    let encoder = Process()
+    encoder.executableURL = URL(fileURLWithPath: ffmpeg)
+    let target = disk.mount.child("Exports").child("Cut.mp4")
+    encoder.arguments = [
+      "-nostdin", "-loglevel", "error", "-ss", String(Int(seconds * 0.79)),
+      "-i", movie.path, "-t", "1", "-c", "copy", target.path,
+    ]
+    try encoder.run()
+    encoder.waitUntilExit()
+    try check(encoder.terminationStatus == 0, "External cut failed")
+    try await drain(disk)
+    let result = AVURLAsset(url: output.child("Cut.mp4"))
+    let clipDuration = try await result.load(.duration).seconds
+    let frame = try await AVAssetImageGenerator(asset: result).image(at: .zero)
+    try check(
+      clipDuration >= 0.95 && clipDuration < 1.1 && frame.image.width == 3840,
+      "Saved clip failed independent decoding")
+    print(
+      "PASS external FFmpeg seek, trim and mounted save, AVFoundation verified the uploaded cut")
+  }
+}

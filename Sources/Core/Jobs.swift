@@ -13,9 +13,13 @@ public struct FolderJob: Identifiable, Codable {
   public var last: Date?
   public var result = "Waiting for two stable observations"
   public var parent: UUID?
+  // nil keeps existing rules and pins backward compatible. Remember file identities,
+  // never document text, so relaunches don't turn old downloads into new arrivals.
+  private var existingIDs: Set<String>?
+  public var reviewsDownloads: Bool { existingIDs != nil }
   public init(
     root: URL, parent: UUID? = nil, pin: Bool, ext: String = "", keyword: String = "",
-    folder: String = "", prefix: String = "", automatic: Bool = false
+    folder: String = "", prefix: String = "", automatic: Bool = false, reviewNewFiles: Bool = false
   ) throws {
     location = try Location(root)
     try check(
@@ -28,7 +32,13 @@ public struct FolderJob: Identifiable, Codable {
     self.prefix = prefix
     self.automatic = automatic
     self.parent = parent
-    if !pin {
+    if reviewNewFiles {
+      try check(
+        !pin && !automatic && ext.isEmpty && keyword.isEmpty && folder.isEmpty && prefix.isEmpty
+          && (try location.url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
+        "Downloads review requires an ordinary local folder and manual approval.")
+      existingIDs = Set(try candidates().map { $0.stamp.key })
+    } else if !pin {
       try check(
         !folder.isEmpty && !folder.hasPrefix(".") && !folder.contains("/") && !prefix.contains("/")
           && !prefix.hasPrefix("."), "Use a visible subfolder name and a safe prefix.")
@@ -37,7 +47,7 @@ public struct FolderJob: Identifiable, Codable {
   }
   public func destination(_ f: Item) throws -> URL {
     try check(
-      !pin && location.connected
+      !pin && !reviewsDownloads && location.connected
         && f.url.parent.resolvingSymlinksInPath().path
           == location.url.resolvingSymlinksInPath().path,
       "Rule source changed.")
@@ -60,12 +70,20 @@ public struct FolderJob: Identifiable, Codable {
         (try? u.resourceValues(forKeys: [.isAliasFileKey]).isAliasFile) == false,
         ext.isEmpty || u.pathExtension.lowercased() == ext.lowercased(),
         keyword.isEmpty || u.name.localizedCaseInsensitiveContains(keyword),
-        let f = try? Item(u), !f.linked, !["Developer", "Caches & logs"].contains(f.category)
+        let f = try? Item(u), !f.linked, !["Developer", "Caches & logs"].contains(f.category),
+        existingIDs?.contains(f.stamp.key) != true
       else { return nil }
       return f
     }
   }
-  private static func stableType(_ url: URL) -> Bool {
+  public mutating func ignoreDownload(_ file: Item) throws {
+    try check(
+      reviewsDownloads && location.connected && file.stamp.matches(file.url)
+        && file.url.parent.resolvingSymlinksInPath().path == location.url.path,
+      "This download changed. Check the folder again.")
+    existingIDs?.insert(file.stamp.key)
+  }
+  public static func stableType(_ url: URL) -> Bool {
     !["download", "crdownload", "part", "tmp", "partial", "floppykit", "icloud", "swp"].contains(
       url.pathExtension.lowercased()) && !url.name.hasPrefix("~") && !url.name.hasSuffix("~")
   }

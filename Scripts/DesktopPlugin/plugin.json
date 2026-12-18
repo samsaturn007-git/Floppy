@@ -1,0 +1,6 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "floppy",
+  "version": "0.8.2",
+  "description": "Review large files and propose file moves on your Mac. Set up the desktop plugin in Floppy’s Agents page first. Every change requires your approval in Floppy."
+}

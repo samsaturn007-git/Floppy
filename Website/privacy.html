@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Floppy Privacy Policy · Floppy for Mac</title>
+  <meta name="description" content="How Floppy accesses, uses, shares, stores and removes Google Drive data and other files on your Mac.">
+  <link rel="icon" href="floppy.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="./"><img src="floppy.png" width="36" height="36" alt="">Floppy</a>
+    <nav aria-label="Main"><a href="./#drive">Google Drive</a><a aria-current="page" href="privacy.html">Privacy Policy</a></nav>
+  </header>
+  <article>
+    <p class="eyebrow">Floppy for Mac · December 18, 2026</p>
+    <h1>Floppy Privacy Policy</h1>
+    <p>Floppy is a desktop file manager. It processes files on your Mac and communicates directly with storage services you connect. File transfers go directly between your Mac and your provider. Google authorization stays between your Mac and Google. Box sign-in uses the service described below. You can use local features without connecting Google.</p>
+    <h2>What Floppy accesses and why</h2>
+    <p><strong>Google Drive.</strong> When you choose Sign in with Google in Cloud Drive, you authorize Floppy in your browser. Full Drive permission gives Floppy the ability to see, edit, create and delete all Google Drive files available to your account, within your existing permissions. This lets Finder show existing folders and sync edits to files that other apps created.</p>
+    <p>Floppy’s bundled rclone helper uses Google’s APIs to check access, list directories and sync changes. It processes file and folder names, identifiers, paths, sizes, types, timestamps and other metadata. It reads file contents as needed to open, preview, edit, copy, cache and verify files. Your saves, moves, renames and deletions can change files in Drive. Enabling automatic mounting or indexing lets Floppy perform these tasks in the background.</p>
+    <p><strong>Google Cloud Storage.</strong> Direct Cloud can separately request read access to list or download bucket objects, or read and write access to upload and verify objects. These permissions can cover multiple buckets. This feature processes the bucket address, object metadata and content, and uses a short-lived token in memory. Choose Forget Access to clear the panel’s credentials. A transfer already running can retain them until it ends.</p>
+    <p><strong>Box.</strong> When you connect Box, you grant read and write access to files and folders, including the ability to delete them. Floppy’s sign-in service runs on Cloudflare Workers. It exchanges authorization codes and refreshes access tokens for Box. The service processes codes and tokens in memory and uses a short-lived browser cookie to validate the sign-in. It does not store these credentials in a server database or log them. Cloudflare processes network information such as IP addresses for delivery, security and rate limiting. See the <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare Privacy Policy</a>.</p>
+    <p>Your Mac keeps Box access tokens and protected refresh credentials in an encrypted configuration. Box files and filenames go directly between your Mac and Box. The sign-in service receives no file contents or Google credentials. Disconnect Box in Floppy to remove the local connection. You can also revoke access in your Box account settings.</p>
+    <p><strong>Local storage and other services.</strong> Floppy reads file and app information for storage scans and cleanup suggestions. It may scan Applications, Downloads or a previously chosen folder at launch. You can change folder scanning in Settings. Copies, restores, archives and verification can read file contents, create files and store local records such as paths and checksums.</p>
+    <h2>Who can access your information</h2>
+    <p>Floppy sends requests and file data over HTTPS to Google. The developer does not receive your Drive data through the app. When you choose to transfer files to another provider, share a copy, open a file in an editor or use a sync folder, the selected destination, recipients or apps can receive the data. Their own permissions and policies apply. Files placed in a shared folder may become available to others who can access it.</p>
+    <p><strong>Use a trusted Mac.</strong> Apps running as you can read, modify or delete mounted files. From build 24, new Cloud Drive mounts connect to the local NFS service through a private Unix socket restricted to your Mac account. Earlier mounts use a local network port accessible to other users on this Mac. Wait for uploads to finish, then eject and remount after upgrading.</p>
+    <p>Floppy does not sell Google user data or use it for advertising, profiling, credit decisions or AI model training. Floppy’s use and transfer of information received from Google APIs adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements, and the <a href="https://developers.google.com/workspace/workspace-api-user-data-developer-policy">Google Workspace API User Data and Developer Policy</a>.</p>
+    <h2>Local storage and retention</h2>
+    <p>The helper stores Google Drive access and refresh tokens in an encrypted configuration on your Mac. The encryption password is held in macOS Keychain. Floppy retains the connection across launches until you disconnect it. Ejecting stops the mount and keeps the connection.</p>
+    <p>Local account labels, paths, file caches and search metadata in Application Support are readable by your macOS account. A local status file holds upload counts and storage figures by account identifier. Floppy does not separately encrypt those items. Use FileVault and protect your Mac login. The cache normally evicts inactive files after seven days or sooner for space. Open files and pending uploads may remain longer. This cache setting does not set your Google sign-in lifetime.</p>
+    <p>Optional Spotlight search adds filenames and account labels to the local system index and keeps a path lookup on the Mac. Turn off <strong>Find cloud filenames in Spotlight</strong> to remove Floppy’s entries. Copies you save, exports, local transfer records, backups and data retained by other apps can remain until you remove them.</p>
+    <h2>How to remove access and data</h2>
+    <ol>
+      <li>Let uploads finish, turn off Spotlight indexing and eject Cloud Drive.</li>
+      <li>Choose <strong>Disconnect</strong> for the account in Floppy to remove its local connection and working cache. This leaves your online files in place.</li>
+      <li>To revoke Google access, remove Floppy from <a href="https://myaccount.google.com/connections">your Google Account connections</a>. Revocation does not erase local downloads.</li>
+      <li>Delete any separate copies and backups you no longer need from their locations. Manage files and Trash held by cloud providers through those providers.</li>
+    </ol>
+    <h2>This website and support</h2>
+    <p>This site uses no analytics scripts or advertising cookies. GitHub Pages hosts the site and can log requests, including IP addresses, under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub Privacy Statement</a>.</p>
+    <p>For privacy questions or a request to delete a support message, contact the Floppy developer at <a href="mailto:samsaturn007@gmail.com">samsaturn007@gmail.com</a>. Information you send by email is used to handle your request. Please leave out passwords, tokens and private files. The developer cannot remotely erase files on your Mac or in your Google account.</p>
+  </article>
+  <footer><a href="./">Floppy home</a><a href="mailto:samsaturn007@gmail.com">Contact Floppy support</a></footer>
+</body>
+</html>

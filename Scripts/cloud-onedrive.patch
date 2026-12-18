@@ -1,0 +1,25 @@
+--- onedrive.go
++++ onedrive.go
+@@ -700,6 +700,22 @@
+ 		// Jump to next state according to config chosen
+ 		return fs.ConfigGoto(conf.Result)
+ 	case "onedrive":
++		// Floppy always connects the signed-in user's own drive. The first
++		// entry in /me/drives may refer to a different library. On errors
++		// return immediately instead of looping through an unattended picker.
++		if fs.GetConfig(ctx).AutoConfirm {
++			opts := rest.Opts{Method: "GET", RootURL: graphURL, Path: "/me/drive"}
++			var drive api.DriveResource
++			if _, err := srv.CallJSON(ctx, &opts, nil, &drive); err != nil {
++				return nil, fmt.Errorf("failed to find default OneDrive: %w", err)
++			}
++			if drive.DriveID == "" || drive.DriveType == "" {
++				return nil, errors.New("missing default OneDrive identity")
++			}
++			m.Set(configDriveID, drive.DriveID)
++			m.Set(configDriveType, drive.DriveType)
++			return nil, nil
++		}
+ 		return chooseDrive(ctx, name, m, srv, chooseDriveOpt{
+ 			opts: rest.Opts{
+ 				Method:  "GET",

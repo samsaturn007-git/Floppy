@@ -155,6 +155,7 @@ public struct Receipt: Codable, Identifiable {
     hash: String
   public var alias: URL?
   public var releaseRequested: Date?
+  public var trashedAt: Date?
   public var availableBefore: Int64?
   public var availableAfter: Int64?
   public var batch: UUID?
@@ -177,6 +178,17 @@ public struct Receipt: Codable, Identifiable {
     else { return false }
     return eligibleForTrash(source)
   }
+  // Exercise the real restore path before cleanup, without creating files in the backup.
+  public func checkRecovery(progress: ProgressHandler = { _, _ in }) throws {
+    try check(after.matches(target), "The verified copy changed. Keep the original.")
+    let folder = fm.temporaryDirectory.child("Floppy-restore-\(UUID())")
+    try fm.createDirectory(
+      at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: folder) }
+    _ = try copyVerified(
+      target, to: folder.child("restored"), stamp: after, kind: "Restore", expected: hash,
+      progress: progress)
+  }
   public mutating func release(progress: ProgressHandler = { _, _ in }) throws {
     try check(
       releasable && location?.connected == true && before.matches(source) && after.matches(target),
@@ -196,6 +208,7 @@ public struct Receipt: Codable, Identifiable {
     var out: NSURL?
     try fm.trashItem(at: source, resultingItemURL: &out)
     trash = out as URL? ?? source
+    trashedAt = Date()
     availableAfter = source.parent.free
     releaseRequested = nil
   }
@@ -297,5 +310,6 @@ public func trashDuplicate(_ verified: Receipt) throws -> Receipt {
   var out: NSURL?
   try fm.trashItem(at: r.source, resultingItemURL: &out)
   r.trash = out as URL? ?? r.source
+  r.trashedAt = Date()
   return r
 }

@@ -2,3 +2,7 @@
 .swiftpm/
 .DS_Store
 dist/
+
+BoxService/.wrangler/
+BoxService/.dev.vars*
+BoxService/.env*

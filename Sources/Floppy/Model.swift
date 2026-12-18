@@ -5,25 +5,33 @@ import SwiftUI
 
 enum Page: String, CaseIterable, Identifiable {
   case overview = "Overview"
+  case spaceMap = "Space Map"
   case clean = "Free Up Space"
   case apps = "Applications"
   case organize = "Organize"
   case agents = "Agents"
   case automations = "Automations"
-  case shared = "Shared"
+  case shared = "Sharing"
+  case cloudDrive = "Cloud Drive"
   case activity = "Activity"
   case deleted = "Recently Deleted"
+  static let navigationOrder: [Page] = [
+    .overview, .spaceMap, .clean, .organize, .shared, .cloudDrive, .activity, .deleted, .apps, .automations,
+    .agents,
+  ]
   var id: String { rawValue }
   var icon: String {
     switch self {
-    case .overview: "square.grid.2x2"
-    case .clean: "sparkles"
-    case .apps: "app.badge"
+    case .overview: "house"
+    case .spaceMap: "circle.hexagongrid"
+    case .clean: "doc.text.magnifyingglass"
+    case .apps: "square.grid.2x2"
     case .organize: "folder.badge.gearshape"
     case .agents: "point.3.connected.trianglepath.dotted"
-    case .automations: "clock.arrow.2.circlepath"
-    case .shared: "person.2"
-    case .activity: "waveform.path.ecg"
+    case .automations: "bolt.horizontal.circle"
+    case .shared: "square.and.arrow.up"
+    case .cloudDrive: "externaldrive.badge.icloud"
+    case .activity: "list.bullet.rectangle"
     case .deleted: "trash"
     }
   }
@@ -33,14 +41,21 @@ enum Route: Hashable {
   case drive(UUID)
 }
 enum Panel: String, Identifiable {
-  case connect, review, restore, help, create, rule, network, cloud
+  case connect, review, finderOrganize, restore, restoreSource, restoreCloud, restoreNetwork, help,
+    create, rule,
+    network, cloud
+  static let navigationOrder: [Page] = [
+    .overview, .spaceMap, .clean, .organize, .shared, .cloudDrive, .activity, .deleted, .apps, .automations,
+    .agents,
+  ]
   var id: String { rawValue }
 }
 
-func choose(_ prompt: String, directories: Bool = true, files: Bool = false, multiple: Bool = false)
+func choose(_ prompt: String, directories: Bool = true, files: Bool = false, multiple: Bool = false, initialDirectory: URL? = nil)
   -> [URL]
 {
   let panel = NSOpenPanel()
+  if let initialDirectory { panel.directoryURL = initialDirectory }
   panel.prompt = prompt
   panel.canChooseDirectories = directories
   panel.canChooseFiles = files
@@ -95,6 +110,10 @@ final class Control: @unchecked Sendable {
       paused = false
     }
   }
+  func checkpoint() throws {
+    while lock.withLock({ paused }) { Thread.sleep(forTimeInterval: 0.08) }
+    if lock.withLock({ cancelled }) || Task.isCancelled { throw CancellationError() }
+  }
   func tick(_ n: Int64, _ label: String) throws {
     if networkJob && UserDefaults.standard.bool(forKey: "pauseCostly")
       && ConnectionMonitor.shared.expensive
@@ -108,8 +127,7 @@ final class Control: @unchecked Sendable {
         Thread.sleep(forTimeInterval: 0.15)
       }
     }
-    while lock.withLock({ paused }) { Thread.sleep(forTimeInterval: 0.08) }
-    if lock.withLock({ cancelled }) || Task.isCancelled { throw CancellationError() }
+    try checkpoint()
     if label != phase || n < previous {
       start = Date()
       phase = label
@@ -134,9 +152,17 @@ final class Control: @unchecked Sendable {
   static let shared = Model()
   @Published var route: Route? = .page(.overview) {
     didSet {
+      if route != .page(.spaceMap) { initialMapGroup = nil }
       query = ""
       selected = []
-      if case .drive(let id) = route { browse(id) }
+      fileFilter = "All"
+      appFilter = .all
+      if case .drive(let id) = route {
+        browse(id)
+      } else {
+        listingTask?.cancel()
+        readingLocation = false
+      }
     }
   }
   @Published var panel: Panel?
@@ -147,13 +173,40 @@ final class Control: @unchecked Sendable {
   @Published var receipts = [Receipt]()
   @Published var pending = [Pending]()
   @Published var summary: ScanSummary?
-  @Published var scan = Scan()
+  @Published var apps = [Installed]()
+  @Published var checkingApps = false
+  @Published var appsChecked = 0
+  @Published var appFilter = AppFilter.all
+  @Published var folderPhase: FolderPhase?
+  var folderLoading: Bool { folderPhase != nil }
+  var folderTarget: URL?
+  var folderGeneration = 0
+  var accessHint: Task<Void, Never>?
+  @Published var folderIssue: String?
+  @Published var ideas = FileIdeas()
+  @Published var fileFilter = "All"
+  var referenceDate = Date()
+  var appTask: Task<Void, Never>?, folderTask: Task<Void, Never>?, ideasTask: Task<Void, Never>?
+  var scanRevision = 0
+  @Published var compared = false
+  @Published var scan = Scan() {
+    didSet {
+      scanRevision &+= 1
+      compared = false
+      refreshIdeas()
+    }
+  }
   @Published var selectionRoot: URL?
   @Published var selected = Set<URL>()
-  @Published var duplicates = [URL: Int]()
+  @Published var duplicates = [URL: Int]() {
+    didSet { if oldValue != duplicates { refreshIdeas() } }
+  }
   @Published var plan = [Item]()
   @Published var destination: UUID?
   @Published var listing = [Item]()
+  @Published var listingSkipped = 0
+  @Published var readingLocation = false
+  @Published var listingError: String?
   @Published var entries = [Entry]() {
     didSet {
       if let id = stream?.id, !entries.contains(where: { $0.id == id && $0.deleted == nil }) {
@@ -165,20 +218,33 @@ final class Control: @unchecked Sendable {
   @Published var busy: String?
   @Published var progress = ""
   @Published var paused = false
+  var initialMapGroup: DiskGroup?
+  @Published var diskUsage = DiskUsage()
+  var diskTask: Task<Void, Never>?
+  var diskGeneration = 0
   @Published var capacity: Int64 = 0
   @Published var free: Int64 = 0
   @Published var skipped = 0
-  @Published var lastCheck: Date?
+  @Published var trashRecords = [TrashRecord]()
   @Published var appArchives = [AppArchive]()
   @Published var preferences = [PreferencePlan]()
   @Published var jobs = [FolderJob]()
   @Published var suggestions = [UUID: [Item]]()
+  @Published var downloadIdeas = [URL: OrganizationChange]()
+  var namingDownloads: Task<Void, Never>?
   @Published var interrupted = [MoveIntent]()
   var observed = [UUID: [URL: Stamp]](), polling = false
   let offlineRoot: URL
   var journal: Journal?, control = Control(), work: Task<Void, Never>?
   var session: Vault? {
-    willSet { if session !== newValue { stopStream() } }
+    willSet {
+      if session !== newValue {
+        stopStream()
+        session?.setPreviewCache(bytes: 0)
+        let mib = UserDefaults.standard.object(forKey: "previewMiB") as? Int ?? 32
+        newValue?.setPreviewCache(bytes: max(0, min(128, mib)) * block)
+      }
+    }
   }
   @Published var stream: FinderStream?
   @Published var mounted = false
@@ -233,7 +299,8 @@ final class Control: @unchecked Sendable {
   }
   var idle: Bool {
     if busy != nil {
-      alert = "Wait for the current operation to finish or cancel it in Activity."
+      alert =
+        "Wait for the current operation to finish or choose Cancel at the bottom of the window."
       return false
     }
     return true
@@ -247,6 +314,7 @@ final class Control: @unchecked Sendable {
         state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
       journal = db
       summary = try db.load(ScanSummary.self).first
+      trashRecords = try db.load(TrashRecord.self).filter { $0.restored == nil }
       appArchives = try db.load(AppArchive.self)
       preferences = try db.load(PreferencePlan.self)
       jobs = try db.load(FolderJob.self)
@@ -258,12 +326,22 @@ final class Control: @unchecked Sendable {
     refresh()
   }
   func refresh() {
+    refreshCapacity()
+    if let id = current?.id { browse(id) }
+  }
+  func refreshCapacity() {
     let v = try? home.resourceValues(forKeys: [
       .volumeTotalCapacityKey, .volumeAvailableCapacityKey,
     ])
-    capacity = Int64(v?.volumeTotalCapacity ?? 0)
-    free = Int64(v?.volumeAvailableCapacity ?? 0)
-    if let id = current?.id { browse(id) }
+    guard let total = v?.volumeTotalCapacity, let available = v?.volumeAvailableCapacity,
+      total > 0, (0...total).contains(available)
+    else {
+      capacity = 0
+      free = 0
+      return
+    }
+    capacity = Int64(total)
+    free = Int64(available)
   }
   func reload() throws {
     guard let journal else {
@@ -271,6 +349,7 @@ final class Control: @unchecked Sendable {
     }
     receipts = try journal.load(Receipt.self)
     pending = try journal.load(Pending.self)
+    trashRecords = try journal.load(TrashRecord.self).filter { $0.restored == nil }
     appArchives = try journal.load(AppArchive.self)
     preferences = try journal.load(PreferencePlan.self)
     jobs = try journal.load(FolderJob.self)
@@ -407,6 +486,9 @@ final class Control: @unchecked Sendable {
   func browse(_ id: UUID) {
     listingTask?.cancel()
     listing = []
+    listingSkipped = 0
+    listingError = nil
+    readingLocation = false
     guard let d = drives.first(where: { $0.id == id }), d.connected else { return }
     if d.vault {
       if unlocked == id && busy == nil {
@@ -420,31 +502,21 @@ final class Control: @unchecked Sendable {
       }
       return
     }
+    readingLocation = true
     listingTask = Task.detached {
-      let result = try? Scan.run([d.url], inside: true)
-      if let result, !Task.isCancelled {
-        await MainActor.run {
-          if self.current?.id == id {
-            self.listing = result.files
-            self.skipped = result.skipped
-          }
+      let result = Result { try Scan.run([d.url], inside: true) }
+      await MainActor.run {
+        guard !Task.isCancelled, self.current?.id == id else { return }
+        self.readingLocation = false
+        switch result {
+        case .success(let scan):
+          self.listing = scan.files
+          self.listingSkipped = scan.skipped
+        case .failure(let error):
+          self.listingError = error.localizedDescription
         }
       }
     }
-  }
-  func demo() {
-    guard idle else { return }
-    do {
-      let root = fm.temporaryDirectory.child("Floppy-\(UUID())").child("Sample Inbox")
-      let sub = root.child("Receipts")
-      try fm.createDirectory(
-        at: sub, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-      let text = Data("Example meeting notes for a duplicate check.".utf8)
-      try text.write(to: root.child("Notes.txt"))
-      try text.write(to: root.child("Notes copy.txt"))
-      try Data("Test invoice,0".utf8).write(to: sub.child("Invoice.csv"))
-      startScan(root)
-    } catch { alert = error.localizedDescription }
   }
   func migrate(_ type: FileManager.SearchPathDirectory) {
     guard idle, let folder = fm.urls(for: type, in: .userDomainMask).first else { return }
@@ -461,10 +533,11 @@ final class Control: @unchecked Sendable {
     else { return }
     startScan(folder)
   }
-  func chooseScan() {
+  func chooseScan(stay: Bool = false) {
     guard idle else { return }
     let picker = NSOpenPanel()
     picker.prompt = "Scan Folder"
+    if folderPhase == .waiting || folderIssue != nil { picker.directoryURL = folderTarget }
     picker.canChooseDirectories = true
     picker.canChooseFiles = false
     picker.resolvesAliases = false
@@ -478,7 +551,7 @@ final class Control: @unchecked Sendable {
         self.alert = "Unlock this vault in Locations."
         return
       }
-      self.startScan(u)
+      self.startScan(u, stay: stay)
     }
     if let window {
       picker.beginSheetModal(for: window, completionHandler: finish)
@@ -486,43 +559,87 @@ final class Control: @unchecked Sendable {
       picker.begin(completionHandler: finish)
     }
   }
-  func startScan(_ folder: URL) {
+  func startScan(_ folder: URL, stay: Bool = false) {
     guard idle else { return }
+    guard journal != nil else {
+      alert = "Activity database unavailable."
+      return
+    }
+    stopStartupFolder()
+    beginFolderAccess(folder)
+    fileFilter = "All"
     selectionRoot = folder
     scan = Scan()
     duplicates = [:]
     selected = []
-    if route != .page(.organize) { route = .page(.clean) }
+    if !stay && route != .page(.organize) { route = .page(.clean) }
     run("Scanning \(folder.name)") { c, _ in
+      var completed = false
+      defer {
+        let interrupted = !completed
+        DispatchQueue.main.async {
+          self.endFolderAccess()
+          if interrupted {
+            self.scan = Scan()
+            self.selectionRoot = nil
+            self.folderIssue = "Scan incomplete. Choose the folder to retry."
+          }
+        }
+      }
+      try Self.checkFolderAccess(folder)
+      DispatchQueue.main.async { self.folderPhase = .scanning(0) }
       let started = Date()
       var last = Date.distantPast
       var buffer = [Item]()
       let result = try Scan.run([folder], inside: true) { batch in
-        try c.tick(0, "Scanning")
+        try c.checkpoint()
         buffer += batch
         if Date().timeIntervalSince(last) > 0.25 {
           let group = buffer
           buffer = []
           last = Date()
-          DispatchQueue.main.async { self.scan.files += group }
+          DispatchQueue.main.async {
+            self.scan.files += group
+            self.folderPhase = .scanning(self.scan.files.count)
+          }
         }
       }
+      try Task.checkCancellation()
+      completed = true
       let metrics = ScanSummary(
         count: result.files.count, skipped: result.skipped,
         milliseconds: Int(Date().timeIntervalSince(started) * 1000))
       DispatchQueue.main.async {
         self.scan = result
+        self.rememberFolder(folder)
         self.summary = metrics
         try? self.journal?.save(metrics)
       }
       return "\(result.files.count) files found · \(result.skipped) skipped"
     }
   }
+  func requestComparison() {
+    guard idle, !scan.files.isEmpty,
+      confirm(
+        "Compare contents?",
+        "Floppy reads files with matching sizes to check for exact duplicates. This may download cloud files. Nothing will be deleted.",
+        "Compare")
+    else { return }
+    if route != .page(.clean) { route = .page(.clean) }
+    query = ""
+    fileFilter = "Duplicates"
+    duplicates = [:]
+    compared = false
+    findDuplicates()
+  }
   func findDuplicates() {
     let files = scan.files
     run("Checking exact duplicates") { c, _ in
       let groups = try Scan.duplicates(files, progress: c.tick)
-      DispatchQueue.main.async { self.duplicates = groups }
+      DispatchQueue.main.async {
+        self.duplicates = groups
+        self.compared = true
+      }
       let count = Set(groups.values).count
       return "\(count) duplicate \(count==1 ? "group":"groups") · \(groups.count) files"
     }
@@ -669,19 +786,21 @@ final class Control: @unchecked Sendable {
       drives.contains(where: {
         $0.id == location.id && $0.identity == location.identity && !$0.sync && !$0.vault
       }),
-      !drives.contains(where: { $0.sync && r.source.within($0.url) }),
-      UserDefaults.standard.bool(forKey: "tested-" + location.identity)
+      location.connected, r.releasable, r.releaseRequested == nil,
+      !drives.contains(where: { $0.sync && r.source.within($0.url) })
     else {
-      alert = "Reconnect and test the original destination. Synced folders cannot be released."
+      alert =
+        "Reconnect the original destination and check both files. Synced folders cannot be released."
       return
     }
     guard
       confirm(
         "Move original to Trash?",
-        "\(r.source.path)\n\nVerified copy: \(r.target.path)\nConfirm both are ordinary, non-sync folders. Trash can sync deletions. Only file data is verified. Keep a separate backup. Space is pending until you empty Trash.",
+        "\(r.source.path)\n\nVerified copy: \(r.target.path)\nFloppy will temporarily restore the copy and verify both files first. Confirm both are ordinary, non-sync folders. Trash can sync deletions. Only file data is verified. Keep a separate backup. Space is pending until you empty Trash.",
         "Move to Trash", destructive: true)
     else { return }
     run("Rechecking both versions") { c, db in
+      try r.checkRecovery(progress: c.tick)
       var x = r
       x.releaseRequested = Date()
       try db.save(x)
@@ -694,6 +813,9 @@ final class Control: @unchecked Sendable {
       }
       try db.save(x)
       return "\(bytes(r.before.size)) in Trash · space pending"
+    } done: {
+      self.scan.files.removeAll { $0.id == r.source }
+      self.duplicates = [:]
     }
   }
   func undo(_ r: Receipt) {
@@ -717,45 +839,31 @@ final class Control: @unchecked Sendable {
         try db.save(back)
       }
       return "Moved back to \(back.target.name)"
+    } done: {
+      if let root = self.selectionRoot, r.source.within(root) || r.target.within(root) {
+        self.startScan(root, stay: true)
+      }
     }
   }
   var undoable: Receipt? {
-    receipts.first { ($0.kind == "Organize" || $0.trash != nil) && $0.restored == nil }
+    receipts.lazy.filter { ($0.kind == "Organize" || $0.trash != nil) && $0.restored == nil }
+      .max { ($0.trashedAt ?? $0.time) < ($1.trashedAt ?? $1.time) }
   }
-  func sample(_ drive: Location? = nil) {
-    let vault = drive?.vault == true ? session : nil
-    if let drive {
-      UserDefaults.standard.set(false, forKey: "tested-" + drive.identity)
-      guard drive.connected else {
-        alert = "Drive disconnected."
-        return
-      }
-    }
-    run("Testing recovery") { c, _ in
-      let folder = fm.temporaryDirectory.child("Floppy-\(UUID())")
-      try fm.createDirectory(at: folder, withIntermediateDirectories: false)
-      defer { try? fm.removeItem(at: folder) }
-      let sample = folder.child("Recovery test \(UUID()).txt")
-      let data = Data("Floppy recovery sample • \(UUID())".utf8)
-      try data.write(to: sample)
-      let output: URL
-      if let vault {
-        let e = try vault.store(sample, path: sample.name, stamp: Stamp(sample))
-        output = try vault.export(e, to: folder)
-      } else {
-        let dest = (drive?.url ?? folder).child(UUID().uuidString + ".txt")
-        let r = try copyVerified(sample, to: dest, stamp: Stamp(sample), location: drive)
-        defer { if r.after.matches(dest) { try? fm.removeItem(at: dest) } }
-        output = try copyVerified(dest, to: sample, stamp: r.after, expected: r.hash).target
-      }
-      try check(try Data(contentsOf: output) == data, "Recovery test failed.")
-      return "Recovery passed · restored bytes match"
-    } done: {
-      self.lastCheck = Date()
-      if let drive {
-        UserDefaults.standard.set(true, forKey: "tested-" + drive.identity)
-        if vault != nil && self.unlocked == drive.id { self.entries = vault!.entries }
-      }
+  var latestTrashBatch: [TrashRecord] {
+    guard let latest = trashRecords.max(by: { $0.time < $1.time }) else { return [] }
+    if let receipt = undoable, (receipt.trashedAt ?? receipt.time) >= latest.time { return [] }
+    return trashRecords.filter { $0.batch == latest.batch }
+  }
+  func undoLastMove() {
+    let batch = latestTrashBatch
+    if batch.isEmpty {
+      if let r = undoable { undo(r) }
+    } else if confirm(
+      "Put back \(batch.count == 1 ? "this item" : "\(batch.count) items") from Trash?",
+      batch.prefix(5).map(\.original.path).joined(separator: "\n") + (batch.count > 5 ? "\n…" : "")
+        + "\n\nExisting files and any cloud copies will stay in place.", "Put Back")
+    {
+      putBack(batch)
     }
   }
 }

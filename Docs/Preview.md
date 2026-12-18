@@ -4,7 +4,7 @@ These features are experimental. Use synthetic data, keep the original and avoid
 
 ## Send a file
 
-1. Open **Shared → Encrypted Sharing → Send**. Choose one ordinary file up to 4 GiB. Vault contents need a separate export. Never share a recovery kit.
+1. Open **Sharing → Encrypted Sharing → Send**. Choose one ordinary file up to 4 GiB. Vault contents need a separate export. Never share a recovery kit.
 2. Choose **File** to create a randomly named `.floppyshare` package. Choose **Direct cloud → WebDAV** only if you already have a trusted writable folder with direct PUT and GET support at no cost. Enter the final folder address, for example `https://storage.example/dav/shared/`. Use your own scoped app password if the server requires Basic authentication. Check the address carefully before confirming. See [cloud setup](Cloud.md) for S3 and Google Cloud Storage.
 3. For pause and restart, choose [New resumable](Cloud.md#pause-and-resume-an-upload) before sending. Keep both local files and save the key separately. Wait for verification. Floppy checks that a GET returns the same ciphertext after upload. A failed or cancelled upload may leave an object on the server. Inspect the folder in the provider’s own app. Floppy does not automatically delete remote files.
 4. Give the recipient the package or grant them read access and give them the file URL. The URL alone grants no new permissions. **Reveal Share Key** displays a random 44-character key. Deliver it over a separate trusted channel before closing. Never send server credentials. Clipboard history, screen capture and synced devices may retain copies.
@@ -12,7 +12,7 @@ These features are experimental. Use synthetic data, keep the original and avoid
 
 ## Receive a file
 
-Use **Shared → Encrypted Sharing → Receive**. Select a package or enter the direct HTTPS file URL with your own credentials. Enter the separate key and pick an ordinary destination. Existing names are preserved. For interrupted cloud transfers, [resume the download](Cloud.md#pause-and-resume-a-download) in the same private destination folder. Use a local volume that supports macOS quarantine. Open files only from trusted senders. A matching key does not establish who sent a file.
+Use **Sharing → Encrypted Sharing → Receive**. Select a package or enter the direct HTTPS file URL with your own credentials. Enter the separate key and pick an ordinary destination. Existing names are preserved. For interrupted cloud transfers, [resume the download](Cloud.md#pause-and-resume-a-download) in the same private destination folder. Use a local volume that supports macOS quarantine. Open files only from trusted senders. A matching key does not establish who sent a file.
 
 For files up to 128 MiB, download the package using the provider's app. Open a trusted local copy of [Floppy-Recovery.html](../Companion/Floppy-Recovery.html) and choose **Received an encrypted file?**. Select the package and enter the share key. Use the 0.5.0 or newer reader for shares larger than 32 MiB. The browser saves readable content to its download location. The reader makes no server requests. Never enter a key or kit on an untrusted web page.
 

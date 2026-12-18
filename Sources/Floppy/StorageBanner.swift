@@ -3,103 +3,140 @@ import SwiftUI
 
 struct StorageBanner: View {
   @EnvironmentObject var m: Model
-  @Environment(\.colorScheme) var scheme
-  var used: Int64 { max(0, m.capacity - m.free) }
-  var fraction: Double { min(1, Double(used) / Double(max(1, m.capacity))) }
+  @Environment(\.accessibilityReduceMotion) private var reduce
+  let compact: Bool
+  var short = false
+
+  private var used: Int64 { max(0, m.capacity - m.free) }
+  private var fraction: Double { min(1, Double(used) / Double(max(1, m.capacity))) }
+  private let pine = Page.overview.scenery.palette.shadow
 
   var body: some View {
-    GeometryReader { bounds in
-      let width = bounds.size.width
-      let artSize = min(width * 0.33, 202)
-      ZStack(alignment: .leading) {
-        LinearGradient(
-          colors: scheme == .dark
-            ? [Color.indigo.opacity(0.68), Color.blue.opacity(0.65)]
-            : [
-              Color(red: 0.22, green: 0.27, blue: 0.80), Color(red: 0.22, green: 0.42, blue: 0.98),
-              Color(red: 0.32, green: 0.70, blue: 1),
-            ],
-          startPoint: .leading, endPoint: .trailing)
-        FlightPath()
-        Mascot(size: artSize)
-          .shadow(color: .indigo.opacity(0.42), radius: 9, y: 10)
-          .position(x: width * 0.785, y: bounds.size.height * 0.49)
-        VStack(alignment: .leading, spacing: 0) {
-          Label(fm.displayName(atPath: "/"), systemImage: "internaldrive.fill")
-            .font(.system(size: 15, weight: .semibold)).lineLimit(1)
-          if m.capacity > 0 {
-            HStack(alignment: .firstTextBaseline, spacing: 9) {
-              Text(bytes(m.free)).font(.system(size: 46, weight: .bold, design: .rounded))
-              Text("available").font(.system(size: 17, weight: .medium)).opacity(0.90)
-            }.lineLimit(1).minimumScaleFactor(0.63).padding(.vertical, 12)
-            GeometryReader { bar in
-              Capsule().fill(.white.opacity(0.24))
-                .overlay(alignment: .leading) {
-                  Rectangle().fill(.white).frame(width: bar.size.width * fraction)
-                }.clipShape(Capsule())
-            }.frame(height: 10).padding(.top, 6)
-            HStack {
-              Text("\(bytes(used)) of \(bytes(m.capacity)) used")
-              Spacer()
-              Text(fraction, format: .percent.precision(.fractionLength(0))).bold()
-            }.lineLimit(1).minimumScaleFactor(0.8).padding(.top, 11)
-          } else {
-            Text("Storage unavailable").font(.title2.bold()).padding(.top, 16)
-            Button("Refresh") { m.refresh() }.padding(.top, 10)
-          }
-        }.foregroundStyle(.white).frame(width: width * 0.49, alignment: .leading)
-          .padding(.leading, width < 600 ? 20 : 30).accessibilityElement(children: .combine)
+    let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+    VStack(spacing: 0) {
+      VStack(alignment: .leading, spacing: 0) {
+        Label(fm.displayName(atPath: "/"), systemImage: "internaldrive.fill")
+          .font(.system(size: 14, weight: .semibold)).lineLimit(1)
+        if m.capacity > 0 {
+          capacity
+        } else {
+          Text("Storage unavailable").font(.title2.weight(.semibold)).padding(.top, 12)
+        }
+        actions.padding(.top, short ? 12 : compact ? 16 : 20)
       }
-      .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-      .shadow(color: FloppyStyle.blue.opacity(0.21), radius: 10, y: 6)
-    }.frame(height: 213)
+      .frame(width: compact ? 252 : 320, alignment: .leading)
+      .padding(.horizontal, compact ? 20 : 28).padding(.vertical, short ? 12 : compact ? 18 : 24)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .foregroundStyle(.white)
+      .background(Landscape(scene: Page.overview.scenery, textWidth: compact ? 274 : 352))
+      SystemInfo(compact: compact)
+    }
+    .clipShape(shape).card(20)
+    .onAppear { m.refreshCapacity() }
+    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
+    {
+      _ in m.refreshCapacity()
+    }
+  }
+
+  private var capacity: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(bytes(m.free)).font(.system(size: compact ? 36 : 46, weight: .semibold))
+          .tracking(-1.2)
+          .contentTransition(reduce ? .opacity : .numericText(value: Double(m.free)))
+          .animation(reduce ? nil : FloppyStyle.response, value: m.free)
+        Text("free").font(.title2.weight(.medium)).foregroundStyle(.white.opacity(0.85))
+      }.lineLimit(1).minimumScaleFactor(0.65).padding(.top, 3)
+        .accessibilityElement(children: .combine)
+      GeometryReader { bar in
+        Capsule().fill(.white.opacity(0.22))
+          .overlay(alignment: .leading) {
+            Capsule().fill(
+              .linearGradient(
+                colors: [
+                  Color(red: 0.31, green: 0.83, blue: 0.67), Color(red: 0.78, green: 1, blue: 0.66),
+                ],
+                startPoint: .leading, endPoint: .trailing)
+            )
+            .frame(width: bar.size.width * fraction)
+            .animation(reduce ? nil : FloppyStyle.response, value: fraction)
+          }.clipShape(Capsule())
+      }.frame(height: 7).padding(.top, compact ? 10 : 14)
+      HStack {
+        Text("\(bytes(used)) of \(bytes(m.capacity)) used")
+        Spacer(minLength: 5)
+        Text(fraction, format: .percent.precision(.fractionLength(0))).bold()
+      }.font(.system(size: compact ? 12 : 13)).lineLimit(1).minimumScaleFactor(0.8)
+        .padding(.top, 7).accessibilityElement(children: .combine)
+    }
+  }
+
+  private var actions: some View {
+    HStack(spacing: 16) {
+      Button {
+        m.chooseScan()
+      } label: {
+        Label("Scan Folder…", systemImage: "doc.text.magnifyingglass")
+          .font(.headline).foregroundStyle(pine).padding(.horizontal, 15).frame(height: 34)
+          .background(.white, in: Capsule())
+      }
+      .help("Look for large files and duplicates (⌘O)")
+      if m.capacity == 0 {
+        Button("Refresh") { m.refreshCapacity() }
+      } else if m.folderLoading && m.selectionRoot == nil {
+        Button("Stop") { m.stopStartupFolder() }
+          .help("Stop checking this folder in Floppy")
+      } else if m.selectionRoot != nil {
+        Button {
+          m.route = .page(.clean)
+        } label: {
+          HStack(spacing: 5) {
+            Text("View Files")
+            Image(systemName: "arrow.right").font(.caption.bold())
+          }
+        }
+      }
+    }.buttonStyle(.plain).font(.headline).disabled(m.busy != nil)
   }
 }
 
-// Normalized coordinates keep the clouds and trail behind the bird when resizing.
-private struct FlightPath: View {
+private struct SystemInfo: View {
+  let compact: Bool
+
+  private static let chip: String? = {
+    var length = 0
+    let key = "machdep.cpu.brand_string"
+    guard sysctlbyname(key, nil, &length, nil, 0) == 0, length > 0 else { return nil }
+    var name = [CChar](repeating: 0, count: length)
+    guard sysctlbyname(key, &name, &length, nil, 0) == 0 else { return nil }
+    return String(cString: name)
+  }()
+  private static let memory = ByteCountFormatter.string(
+    fromByteCount: Int64(ProcessInfo.processInfo.physicalMemory), countStyle: .memory)
+  private static let os = ProcessInfo.processInfo.operatingSystemVersion
+
   var body: some View {
-    Canvas { context, size in
-      let w = size.width
-      let h = size.height
-      func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x * w, y: y * h) }
-      var trail = Path()
-      trail.move(to: point(0.48, -0.05))
-      trail.addCurve(
-        to: point(0.59, 0.40), control1: point(0.59, 0.05), control2: point(0.65, 0.45))
-      trail.addCurve(
-        to: point(0.74, 0.55), control1: point(0.52, 0.33), control2: point(0.63, 0.11))
-      context.stroke(
-        trail, with: .color(.white.opacity(0.55)),
-        style: StrokeStyle(lineWidth: 2, lineCap: .round, dash: [5, 6]))
-      func bank(_ x: CGFloat, _ y: CGFloat, _ scale: CGFloat, _ opacity: Double) {
-        var cloud = Path()
-        let base = point(x, y)
-        for (dx, dy, r): (CGFloat, CGFloat, CGFloat) in [
-          (0, 0, 44), (68, -18, 60), (144, 4, 52), (222, -26, 73), (289, -50, 48),
-        ] {
-          cloud.addEllipse(
-            in: CGRect(
-              x: base.x + (dx - r) * scale, y: base.y + (dy - r) * scale, width: 2 * r * scale,
-              height: 2 * r * scale))
-        }
-        context.fill(cloud, with: .color(.white.opacity(opacity)))
+    HStack(spacing: compact ? 12 : 20) {
+      if let chip = Self.chip {
+        Label(chip, systemImage: "cpu").lineLimit(1).help(chip)
       }
-      bank(0.60, 1.17, w / 800, 0.19)
-      bank(0.74, 1.19, w / 790, 0.33)
-      bank(0.88, 1.17, w / 800, 0.64)
-      bank(0.973, 0.02, 0.65, 0.16)
-      for (x, y, r): (CGFloat, CGFloat, CGFloat) in [
-        (0.49, 0.29, 6), (0.66, 0.12, 8), (0.61, 0.71, 5), (0.94, 0.29, 9), (0.93, 0.70, 5),
-      ] {
-        let p = point(x, y)
-        var star = Path()
-        star.move(to: CGPoint(x: p.x, y: p.y - r))
-        for (dx, dy): (CGFloat, CGFloat) in [(1, 0), (0, 1), (-1, 0), (0, -1)] {
-          star.addQuadCurve(to: CGPoint(x: p.x + dx * r, y: p.y + dy * r), control: p)
+      Label(Self.memory + (compact ? "" : " memory"), systemImage: "memorychip").fixedSize()
+      Label("macOS \(Self.os.majorVersion).\(Self.os.minorVersion)", systemImage: "apple.logo")
+        .fixedSize()
+      Spacer(minLength: 0)
+      Button {
+        NSWorkspace.shared.open(
+          URL(string: "x-apple.systempreferences:com.apple.settings.Storage")!)
+      } label: {
+        HStack(spacing: 4) {
+          Text(compact ? "Storage" : "Storage Settings")
+          Image(systemName: "arrow.up.right").font(.caption.bold())
         }
-        context.fill(star, with: .color(.white.opacity(0.88)))
-      }
-    }.accessibilityHidden(true)
+      }.buttonStyle(.plain).fixedSize().foregroundStyle(FloppyStyle.link)
+        .accessibilityLabel("Open Storage Settings")
+    }
+    .font(.callout.weight(.medium)).foregroundStyle(FloppyStyle.muted)
+    .padding(.horizontal, compact ? 16 : 24).frame(height: compact ? 40 : 46)
   }
 }

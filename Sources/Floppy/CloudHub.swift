@@ -1,0 +1,552 @@
+import AppKit
+import Core
+import CoreSpotlight
+import SwiftUI
+
+@MainActor final class CloudHub: ObservableObject {
+  static let shared = CloudHub()
+  let disk = CloudDisk.standard
+  @Published private(set) var accounts = [DriveAccount]()
+  @Published private(set) var connected = false {
+    didSet {
+      if !connected {
+        activity = nil
+        refreshing = false
+      }
+    }
+  }
+  @Published private(set) var activity: DriveActivity?
+  @Published private(set) var refreshing = false
+  @Published private(set) var online = true
+  @Published private(set) var busy: String?
+  @Published var error: String?
+  @Published private(set) var cache: DriveCache?
+  @Published private(set) var fileCount = 0
+  @Published private(set) var indexing = false
+  @Published private(set) var lastIndex: Date?
+  @Published private(set) var spotlight = UserDefaults.standard.bool(forKey: "cloudSpotlight")
+  @Published var editing: ClipSource?
+  @Published var preview: CachedPreview?
+  @Published var limit = UserDefaults.standard.object(forKey: "cloudLimitGiB") as? Int ?? 8 {
+    didSet { UserDefaults.standard.set(limit, forKey: "cloudLimitGiB") }
+  }
+  private var worker: Process?
+  private var timer: Timer?
+  private var indexWork: Task<Void, Never>?
+  private var listing: DriveListing?
+  private var nextRefresh = Date.distantPast
+  private var polling = false
+  private var nextCacheRead = Date.distantPast
+  private var retryLaunch = false
+  private var nextRecovery = Date.distantPast
+  private var pendingID: String?
+
+  #if LAYOUT_CHECKS
+    func layoutSample(accounts: [DriveAccount], activity: DriveActivity?) {
+      self.accounts = accounts
+      self.connected = activity != nil
+      self.activity = activity
+    }
+  #endif
+
+  var pending: Int { max(activity?.pending ?? 0, cache?.pending ?? 0) }
+  var offline: Bool { !online && accounts.contains { $0.provider != .folder } }
+  var needsAttention: Bool {
+    offline || (activity?.retrying ?? 0) > 0 || (!connected && pending > 0)
+  }
+  var shortStatus: String {
+    if (activity?.retrying ?? 0) > 0 { return "Retrying" }
+    if pending > 0 { return "\(pending) pending" }
+    if connected { return offline ? "Offline" : "Mounted" }
+    return accounts.isEmpty ? "Set Up" : ""
+  }
+  var status: String {
+    if !connected {
+      if pending > 0 { return "\(pending) unsent · Mount to resume" }
+      return accounts.isEmpty ? "Add an account" : "Ready to mount"
+    }
+    if offline { return pending > 0 ? "Offline · \(pending) pending" : "Network offline" }
+    guard let activity else { return "Upload status unavailable" }
+    if activity.retrying > 0 { return "\(activity.retrying) awaiting retry · \(pending) pending" }
+    if activity.uploading > 0 { return "Uploading \(activity.uploading) · \(pending) pending" }
+    if pending > 0 { return "\(pending) pending" }
+    return "No uploads queued"
+  }
+
+  func networkChanged(online: Bool) {
+    let restored = !self.online && online
+    self.online = online
+    if restored { resume() }
+  }
+
+  func resume() {
+    poll()
+    if connected && online {
+      try? disk.refresh()
+    } else if !connected && online && retryLaunch
+      && UserDefaults.standard.bool(forKey: "cloudReconnect")
+    {
+      connect(show: false)
+    }
+  }
+
+  func refreshDrive() {
+    poll()
+    guard connected, !refreshing else { return }
+    do {
+      try disk.refresh()
+      refreshing = true
+    } catch { self.error = error.localizedDescription }
+  }
+
+  func launch() {
+    do {
+      accounts = try disk.accounts()
+      connected = disk.mounted
+      guard !accounts.isEmpty else { return }
+      monitor()
+      if connected && disk.legacyMount {
+        error = "This older mount can be accessed by other Mac users. After uploads finish, eject and remount to use a private connection."
+      }
+      if !connected && UserDefaults.standard.bool(forKey: "cloudReconnect") {
+        connect(show: false)
+      } else if connected && busy == nil && !disk.stoppedMount {
+        refreshNames()
+      }
+    } catch { self.error = error.localizedDescription }
+  }
+
+  private func monitor() {
+    if accounts.isEmpty {
+      timer?.invalidate()
+      timer = nil
+      return
+    }
+    guard timer == nil else { return }
+    poll()
+    timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+      Task { @MainActor in self?.poll(background: true) }
+    }
+  }
+
+  func poll(background: Bool = false) {
+    #if LAYOUT_CHECKS
+      // The layout harness has synthetic accounts and must never inspect the user's mount.
+      if timer == nil { return }
+    #endif
+    guard busy == nil else { return }
+    if connected && worker?.isRunning != true && disk.stoppedMount {
+      guard Date() >= nextRecovery else { return }
+      nextRecovery = Date().addingTimeInterval(60)
+      let drive = disk
+      let retry = worker != nil || UserDefaults.standard.bool(forKey: "cloudReconnect")
+      perform("Recovering Cloud Drive…") { [self] in
+        try await Task.detached { try drive.detachStoppedMount() }.value
+        connected = false
+        worker = nil
+        if retry && online {
+          try await start(show: false)
+        } else {
+          retryLaunch = retry
+          error = "The storage helper stopped. Reconnect Cloud Drive to retry pending saves."
+        }
+      }
+      return
+    }
+    var readCache = !background
+    if connected && !disk.mounted {
+      connected = false
+      worker = nil
+      readCache = true
+    }
+    if connected {
+      let live = disk.activity()
+      if live != activity {
+        if live?.pending != activity?.pending { readCache = true }
+        activity = live
+      }
+      if refreshing && (!disk.refreshRequest.exists || live == nil) { refreshing = false }
+    }
+    if connected && spotlight && nextRefresh < Date() && !indexing { refreshNames() }
+    guard
+      readCache
+        || (connected && nextCacheRead < Date()
+          && (Model.shared.route == .page(.cloudDrive)
+            || (cache?.pending ?? 0) > 0))
+    else { return }
+    guard !polling else {
+      nextCacheRead = .distantPast
+      return
+    }
+    polling = true
+    nextCacheRead = Date().addingTimeInterval(12)
+    let root = disk.cache
+    Task {
+      do {
+        cache = try await Task.detached(priority: .utility) { try DriveCache(root: root) }.value
+      } catch {
+        cache = nil
+        self.error = error.localizedDescription
+      }
+      polling = false
+      if nextCacheRead == .distantPast { poll() }
+    }
+  }
+
+  private func perform(_ label: String, _ action: @escaping () async throws -> Void) {
+    guard busy == nil else { return }
+    busy = label
+    error = nil
+    Task {
+      do { try await action() } catch {
+        self.error = error.localizedDescription
+        self.pendingID = nil
+      }
+      connected = disk.mounted
+      busy = nil
+      monitor()
+      poll()
+      if let id = pendingID, connected { openResult(id) }
+    }
+  }
+
+  private func confirmMount() -> Bool {
+    confirm(
+      "Mount Cloud Drive on this Mac?",
+      "Floppy uses a private connection on this Mac. Apps running as you can access mounted files. Edits and deletions sync to the cloud. Cached data stays on this Mac.",
+      "Mount Drive")
+  }
+
+  func connect(show: Bool = true) {
+    guard !connected, !accounts.isEmpty, busy == nil, !show || confirmMount() else { return }
+    retryLaunch = !show
+    perform("Connecting to Finder…") { [self] in try await start(show: show) }
+  }
+  private func start(show: Bool) async throws {
+    let drive = disk
+    let size = limit
+    worker = try await Task.detached { try drive.start(limit: size) }.value
+    retryLaunch = false
+    connected = true
+    nextRefresh = .distantPast
+    if show { NSWorkspace.shared.open(disk.mount) }
+  }
+
+  func eject() {
+    guard !indexing else {
+      error = "Wait for Spotlight to finish refreshing."
+      return
+    }
+    perform("Ejecting…") { [self] in try await stop() }
+  }
+  private func stop() async throws {
+    let drive = disk
+    let p = worker
+    try await Task.detached {
+      try drive.eject()
+      p?.waitUntilExit()
+    }.value
+    connected = false
+    worker = nil
+  }
+
+  @Published private(set) var signInURL: URL?
+
+  @Published private(set) var finishingSignIn = false
+
+  private func showBrowser(_ url: URL) -> Bool {
+    guard busy != nil else { return false }
+    signInURL = url
+    busy = "Finish signing in to \(signingInTo) in your browser."
+    return NSWorkspace.shared.open(url)
+  }
+  private var signingInTo = ""
+
+  func add(
+    _ item: DriveAccount, endpoint: String, user: String, password: String,
+    nextcloudBrowser: Bool
+  ) async throws {
+    guard busy == nil, !indexing else {
+      throw Problem("Finish the current Cloud Drive task, then try again.")
+    }
+    try Task.checkCancellation()
+    try item.validate(accounts)
+    let drive = disk
+    let provider = item.provider
+    let wasMounted = connected
+    signingInTo = provider.rawValue
+    busy = "Connecting to \(provider.rawValue)…"
+    error = nil
+    signInURL = nil
+    defer {
+      busy = nil
+      connected = disk.mounted
+      signInURL = nil
+      finishingSignIn = false
+      signingInTo = ""
+      if !accounts.isEmpty {
+        monitor()
+        poll()
+      }
+    }
+
+    var address = endpoint
+    var username = user.trimmingCharacters(in: .whitespacesAndNewlines)
+    var key = password
+    if provider == .nextcloud && nextcloudBrowser {
+      let client = try NextcloudLogin(server: endpoint)
+      let grant = try await client.authorize { [weak self] url in
+        await self?.showBrowser(url) ?? false
+      }
+      address = grant.endpoint.absoluteString
+      username = grant.username
+      key = grant.appPassword
+      signInURL = nil
+    } else if provider.backend == "webdav" {
+      let url: URL
+      if provider == .nextcloud && !endpoint.contains("/remote.php/") {
+        url = try NextcloudLogin.serverRoot(endpoint)
+      } else {
+        url = try NextcloudLogin.address(endpoint)
+      }
+      address =
+        try provider == .nextcloud
+        ? NextcloudLogin.filesURL(url, user: username).absoluteString : url.absoluteString
+    }
+    try Task.checkCancellation()
+    let login = BrowserLogin { [weak self] url in
+      DispatchQueue.main.sync { self?.showBrowser(url) ?? false }
+    }
+    // The mount can refresh OAuth tokens. Stop that writer before changing the same config.
+    if connected { try await stop() }
+    do {
+      let updated = try await withTaskCancellationHandler {
+        try await Task.detached { [self, address, username, key] in
+          try drive.add(item, endpoint: address, user: username, password: key, login: login) {
+            Task { @MainActor [weak self] in
+              guard let self, !self.finishingSignIn, self.signingInTo == provider.rawValue else {
+                return
+              }
+              self.signInURL = nil
+              self.busy = "Checking access to \(provider.rawValue)…"
+            }
+          }
+        }.value
+      } onCancel: {
+        login.cancel()
+      }
+      accounts = updated
+    } catch {
+      signInURL = nil
+      if wasMounted {
+        finishingSignIn = true
+        busy = "Reconnecting your drives…"
+        do { try await start(show: false) } catch {
+          self.error = "Reconnect Cloud Drive. " + error.localizedDescription
+        }
+      }
+      if provider.browserSignIn { NSApp.activate(ignoringOtherApps: true) }
+      throw error
+    }
+    signInURL = nil
+    finishingSignIn = true
+    busy = "Opening \(item.name) in Finder…"
+    do { try await start(show: true) } catch {
+      // The account was saved and verified. A mount retry must not register it twice.
+      self.error =
+        "\(item.name) is connected. Choose Mount in Finder to try again. "
+        + error.localizedDescription
+    }
+  }
+  func remove(_ item: DriveAccount) {
+    guard !indexing,
+      confirm(
+        "Disconnect \(item.name)?",
+        "This ejects Cloud Drive, removes this connection and clears its cached copies from this Mac. Files at the provider stay in place. You can also revoke access in the provider’s settings.",
+        "Disconnect", destructive: true)
+    else { return }
+    let drive = disk
+    perform("Disconnecting…") { [self] in
+      let reconnect = connected
+      if connected { try await stop() }
+      if spotlight {
+        try await CloudSearch(disk: drive).clear()
+        fileCount = 0
+      }
+      accounts = try await Task.detached { try drive.remove(item) }.value
+      retryLaunch = false
+      if accounts.isEmpty {
+        UserDefaults.standard.set(false, forKey: "cloudReconnect")
+      } else if reconnect {
+        try await start(show: false)
+      }
+    }
+  }
+  func setSpotlight(_ value: Bool) {
+    guard !indexing else { return }
+    if value {
+      spotlight = true
+      UserDefaults.standard.set(true, forKey: "cloudSpotlight")
+      refreshNames()
+    } else {
+      perform("Removing Spotlight entries…") { [self] in
+        try await CloudSearch(disk: disk).clear()
+        spotlight = false
+        UserDefaults.standard.set(false, forKey: "cloudSpotlight")
+        fileCount = 0
+        lastIndex = nil
+      }
+    }
+  }
+  func cancelRefresh() {
+    indexWork?.cancel()
+    listing?.cancel()
+  }
+  func refreshNames() {
+    guard connected, !indexing, spotlight, busy == nil else { return }
+    indexing = true
+    let search = CloudSearch(disk: disk)
+    let sources = accounts
+    let operation = DriveListing()
+    listing = operation
+    indexWork = Task {
+      defer {
+        indexing = false
+        listing = nil
+        indexWork = nil
+      }
+      do {
+        let result = try await Task.detached(priority: .utility) {
+          try search.refreshAvailable(sources, operation: operation)
+        }.value
+        try Task.checkCancellation()
+        if result.unavailable.count < sources.count {
+          try await search.publish(result.files, accounts: sources)
+          lastIndex = Date()
+        }
+        fileCount = result.files.count
+        if result.unavailable.isEmpty {
+          nextRefresh = Date().addingTimeInterval(3 * 3600)
+          if self.error?.hasPrefix("Spotlight · ") == true { self.error = nil }
+        } else {
+          self.error = "Spotlight · Couldn’t refresh " + result.unavailable.joined(separator: ", ")
+            + ". Previous names are kept. Retrying in 15 minutes."
+          nextRefresh = Date().addingTimeInterval(900)
+        }
+      } catch is CancellationError {
+        nextRefresh = Date().addingTimeInterval(3 * 3600)
+      } catch {
+        self.error = "Spotlight · " + error.localizedDescription
+        nextRefresh = Date().addingTimeInterval(900)
+      }
+    }
+  }
+
+  func openResult(_ id: String) {
+    guard spotlight, id.hasPrefix("floppy-drive-") else { return }
+    Model.shared.route = .page(.cloudDrive)
+    pendingID = id
+    guard busy == nil else { return }
+    if !connected {
+      connect()
+      if busy == nil { pendingID = nil }
+      return
+    }
+    pendingID = nil
+    let search = CloudSearch(disk: disk)
+    let sources = accounts
+    perform("Opening file…") {
+      let url = try await Task.detached {
+        guard let file = try search.load().first(where: { $0.id == id }) else {
+          throw Problem("This result has expired. Refresh Spotlight.")
+        }
+        return try file.resolve(in: search.disk, accounts: sources)
+      }.value
+      try check(NSWorkspace.shared.open(url), "Choose an application to open this file in Finder.")
+    }
+  }
+
+  func chooseMovie(play: Bool = false) {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.movie, .video]
+    panel.directoryURL = disk.mount
+    panel.prompt = play ? "Play Movie" : "Edit Movie"
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard disk.mounted, url.within(disk.mount), !url.inVault else {
+      error = "Choose a movie on the mounted Floppy drive."
+      return
+    }
+    editing = ClipSource(id: url, autoplay: play)
+  }
+
+  func previewOffline(_ entry: DriveCache.Entry) {
+    let drive = disk
+    perform("Preparing offline preview…") { [self] in
+      preview = try await Task.detached { try CachedPreview(entry, disk: drive) }.value
+    }
+  }
+
+  func saveOffline(_ entry: DriveCache.Entry) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = entry.file.name
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    let drive = disk
+    perform("Saving a cached copy…") {
+      try await Task.detached { try drive.saveCopy(entry, to: url) }.value
+    }
+  }
+
+  func offload(_ items: [Item], to account: DriveAccount, model: Model) {
+    guard model.idle, model.journal != nil, busy == nil, !indexing, !items.isEmpty,
+      let root = model.selectionRoot, account.provider != .folder, accounts.contains(account),
+      confirm(
+        "Move \(items.count) files to \(account.name)?",
+        "Upload to Floppy Archive and download each file again to verify it. Each verified original moves to Trash. Restore in Recently Deleted before emptying Trash. Cloud copies remain. Provider fees may apply.",
+        "Upload & Move to Trash", destructive: true)
+    else { return }
+    let drive = disk
+    let batch = UUID()
+    let sync = model.drives.filter(\.sync).map(\.url)
+    busy = "Moving files to \(account.name)…"
+    model.run("Verifying cloud copies") { control, db in
+      defer {
+        Task { @MainActor in
+          self.busy = nil
+          self.nextRefresh = .distantPast
+          self.refreshDrive()
+        }
+      }
+      let parts = try RemovalPart.files(items, root: root, knownSync: sync)
+      let names = Set(items.map { $0.name.lowercased() })
+      try check(names.count == items.count, "Select files with different names for this upload.")
+      for (part, file) in zip(parts, items) {
+        let cloud = try drive.upload(file, to: account, batch: batch, progress: control.tick)
+        try control.tick(0, "Checking original")
+        try TrashRecord.move(part, title: file.name, batch: batch, db: db, cloudPath: cloud)
+      }
+      return "Verified \(parts.count) cloud copies · restore originals in Recently Deleted"
+    } done: {
+      model.startScan(root, stay: true)
+    }
+  }
+
+  func prepareQuit() -> Bool {
+    guard !connected && busy == nil && editing == nil && !indexing else {
+      Model.shared.route = .page(.cloudDrive)
+      if connected && busy == nil && editing == nil && !indexing {
+        do {
+          try disk.eject()
+          connected = false
+          return true
+        } catch { self.error = error.localizedDescription }
+      }
+      let alert = NSAlert()
+      alert.messageText = "Finish Cloud Drive activity before quitting"
+      alert.informativeText =
+        error ?? "Close the editor and wait for account activity and saves to finish."
+      alert.runModal()
+      return false
+    }
+    return true
+  }
+}

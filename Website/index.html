@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="google-site-verification" content="LeMdgmSOBAIdlVC_pAVHzvFRQ230P_XFhkqlTfSrkJg">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Floppy for Mac · Storage and cloud files in Finder</title>
+  <meta name="description" content="Manage storage on your Mac, copy and verify files, and work with Google Drive in Finder using Floppy. Learn how Drive permissions and local caching work.">
+  <link rel="icon" href="floppy.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="./"><img src="floppy.png" width="36" height="36" alt="">Floppy</a>
+    <nav aria-label="Main"><a href="#drive">Google Drive</a><a href="privacy.html">Privacy Policy</a></nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">Floppy for Mac</p>
+        <h1>Your cloud drives in Finder.</h1>
+        <p>Use Google Drive and other accounts as one drive on your Mac. Open files on demand, save changes from your apps and follow uploads from the menu bar.</p>
+        <a class="action" href="#drive">How Google Drive works <span aria-hidden="true">↓</span></a>
+      </div>
+      <figure>
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="overview-dark.png">
+          <img width="1080" height="746" src="overview.png" alt="Floppy’s Overview with a disk usage chart, Cloud Drive in the sidebar, and shortcuts to copy, connect and restore files.">
+        </picture>
+      </figure>
+    </section>
+    <section id="drive" class="split">
+      <h2>Google Drive in Finder</h2>
+      <div>
+        <p>In Floppy, choose <strong>Cloud Drive → Add Account → Sign in with Google</strong>. Choose an account in your browser and review Google’s permission screen. Connecting is optional. You can use Floppy’s local storage tools without a Google account.</p>
+        <h3>Why Floppy asks for full Drive access</h3>
+        <p>Floppy mounts your existing folders as a drive on your Mac. You can open, create, edit, move, rename and delete files you have permission to change, including files created in other apps. A permission limited to individually selected files would leave the rest of your folders out of Finder.</p>
+        <p>Save inside the Google Drive folder on Floppy. Open a movie and save a clip, or turn on Spotlight to search by filename. Cloud Drive shows available account space and pending saves. Changes from other devices can take time to appear. Choose <strong>Refresh Drive</strong> to check again.</p>
+        <p>Finder deletions sync too. Wait for uploads to finish before ejecting. A local cache uses some disk space, and your provider’s storage limit still applies.</p>
+        <h3>Use a trusted Mac</h3>
+        <p>Floppy connects directly to Google and caches data on this Mac. Apps running as you can access mounted files. Earlier versions also allowed access by other users on this Mac. Eject when finished. Review the <a href="privacy.html">Privacy Policy</a> for storage, sharing and removal instructions.</p>
+      </div>
+    </section>
+    <section class="split">
+      <h2>About Floppy</h2>
+      <div>
+        <p>Floppy is an independent file manager for Apple silicon Macs. It also works with local disks, Dropbox, OneDrive, Box, Nextcloud and WebDAV. Google Cloud Storage bucket transfers use a separate sign-in in Direct Cloud.</p>
+        <p>This is a preview. Keep independent backups. Google sign-in availability depends on the build, Google’s review and your organization’s settings.</p>
+        <p><a href="https://github.com/samsaturn007-git/Floppy">Project on GitHub</a></p>
+      </div>
+    </section>
+  </main>
+  <footer><a href="mailto:samsaturn007@gmail.com">Contact Floppy support</a><a href="privacy.html">Privacy Policy</a></footer>
+</body>
+</html>

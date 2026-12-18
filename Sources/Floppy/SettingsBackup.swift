@@ -33,8 +33,9 @@ struct BackupView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       SheetBody {
-        Text("Layout preferences").font(.title2.bold())
-        Text(application.bundle).foregroundStyle(.secondary)
+        PanelHeading(
+          title: "Layout backups", detail: application.id.deletingPathExtension().name,
+          icon: "rectangle.3.group", color: FloppyStyle.slate)
         Text(
           "Back up approved display and layout numbers and switches to your unlocked vault while this app is closed. Text, credentials and other settings are excluded. Older versions move to Recently Deleted."
         ).fixedSize(horizontal: false, vertical: true)
@@ -43,37 +44,46 @@ struct BackupView: View {
         {
           if let plan {
             Text(plan.message + " · " + (plan.last?.formatted() ?? "Never saved"))
-            Button("Stop daily backups") {
+            Button("Stop Daily Backups", systemImage: "stop.circle") {
               do {
                 try m.journal?.remove(plan.id)
                 try m.reload()
               } catch { self.error = error.localizedDescription }
             }
           } else {
-            Text((try? allowed.values().keys.sorted().joined(separator: ", ")) ?? "").lineLimit(3)
-            Button("Enable Daily Backup") {
+            let keys = (try? allowed.values().keys.sorted()) ?? []
+            if keys.isEmpty {
+              Label("No eligible settings found for this app.", systemImage: "info.circle")
+                .foregroundStyle(FloppyStyle.muted)
+            } else {
+              Text(keys.joined(separator: ", ")).lineLimit(3)
+            }
+            Button("Enable Daily Backup", systemImage: "clock.arrow.circlepath") {
               do {
                 try m.journal?.save(allowed)
                 try m.reload()
                 m.backupDue()
               } catch { self.error = error.localizedDescription }
-            }.disabled((try? allowed.values().isEmpty) != false)
+            }.glassAction(primary: true).disabled(keys.isEmpty)
           }
-          List(allowed.versions(vault)) { item in
-            HStack {
-              Text(item.created.formatted())
-              Spacer()
-              Button("Preview") {
-                do {
-                  current = try allowed.values()
-                  incoming = try allowed.decode(item, in: vault)
-                  selected = item
-                } catch { self.error = error.localizedDescription }
+          let versions = allowed.versions(vault)
+          if !versions.isEmpty {
+            List(versions) { item in
+              HStack {
+                Text(item.created.formatted())
+                Spacer()
+                Button("Preview", systemImage: "eye") {
+                  do {
+                    current = try allowed.values()
+                    incoming = try allowed.decode(item, in: vault)
+                    selected = item
+                  } catch { self.error = error.localizedDescription }
+                }
               }
-            }
-          }.frame(height: 110)
+            }.frame(height: 110).listSurface()
+          }
           if let previous = allowed.rollbackVersions(vault).first {
-            Button("Undo last settings change…") {
+            Button("Undo Last Change…", systemImage: "arrow.uturn.backward") {
               guard !application.running,
                 confirm(
                   "Return to the layout before the last change?",
@@ -92,8 +102,8 @@ struct BackupView: View {
               Text(
                 "\(key)   \(String(describing:current[key] ?? "unset")) → \(String(describing:incoming[key]!))"
               )
-            }.frame(height: 95)
-            Button("Back Up Current & Apply…") {
+            }.frame(height: 95).listSurface()
+            Button("Back Up Current & Apply…", systemImage: "checkmark.shield") {
               guard !application.running,
                 confirm(
                   "Apply these preferences?",
@@ -115,7 +125,7 @@ struct BackupView: View {
       }
       HStack {
         Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Done") { dismiss() }.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
       }
     }.padding(22).frame(width: 480)
   }

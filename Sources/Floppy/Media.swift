@@ -108,9 +108,10 @@ struct VaultPreview: View {
     VStack(alignment: .leading) {
       if m.unlocked != nil {
         HStack {
-          Text(entry.path).font(.headline).lineLimit(1)
+          Tile(icon: "lock.doc", color: FloppyStyle.jade, size: 32)
+          Text(entry.path).font(.headline).lineLimit(1).truncationMode(.middle).help(entry.path)
           Spacer()
-          Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+          Button("Done") { dismiss() }.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
         }
         if !error.isEmpty {
           Text(error)
@@ -125,7 +126,8 @@ struct VaultPreview: View {
           } else if type.conforms(to: .plainText) {
             ScrollView {
               Text(String(decoding: data.prefix(65536), as: UTF8.self)).textSelection(.enabled)
-            }
+                .lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            }.card(12)
           } else {
             Text("Cannot preview this format. Export to open it in another app.")
           }

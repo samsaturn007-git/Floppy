@@ -1,6 +1,6 @@
-# Direct cloud transfers in Floppy 0.7.1
+# Direct cloud transfers in Floppy 0.8.2
 
-Open **Connect Drive → Direct Cloud** or **Shared → Encrypted Sharing → Direct cloud**. Each panel handles one file up to 4 GiB. Folder listing is optional. Floppy does not run background cloud sync or keep cloud credentials for later.
+Open **Connect Drive → Direct Cloud** or **Sharing → Encrypted Sharing → Direct cloud**. Each panel handles one file up to 4 GiB. Folder listing is optional. This direct transfer panel does not retain credentials. For a persistent Finder mount, Spotlight, cached writes or video editing, use [Cloud Drive](CloudDrive.md).
 
 **Cost control.** The release checks used anonymous reads from public datasets and disposable servers on the build Mac for all writes. No account, storage plan, billable request credentials or external uploads were needed. For personal use, choose a server only if its request, storage and bandwidth costs are acceptable. Floppy cannot check a provider's billing plan. An upload also performs a full verification download.
 
@@ -17,19 +17,19 @@ For a folder, enter the folder URL with a trailing slash, choose **List Folder**
 | Provider | Address format | Optional authentication for private reads, required for private writes |
 |---|---|---|
 | S3 compatible | `https://bucket.s3.us-east-1.amazonaws.com/folder/` or `https://server.example/bucket/folder/` | Enter the bucket region and scoped access key pair. Include a session token for temporary credentials. Floppy generates [Signature Version 4](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_sigv-authentication-methods.html) headers and uses [conditional creation](https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html). Use path-style addresses for custom servers. |
-| Google Cloud Storage | `https://storage.googleapis.com/bucket/folder/` | Select **Sign in with Google** or enter your own short-lived access token for private objects. [Listing](https://docs.cloud.google.com/storage/docs/xml-api/get-bucket-list) and [conditional upload](https://docs.cloud.google.com/storage/docs/request-preconditions) use the XML API. This connects to buckets. Google Drive requires a separate integration. |
+| Google Cloud Storage | `https://storage.googleapis.com/bucket/folder/` | Select **Sign in with Google** or enter your own short-lived access token for private objects. [Listing](https://docs.cloud.google.com/storage/docs/xml-api/get-bucket-list) and [conditional upload](https://docs.cloud.google.com/storage/docs/request-preconditions) use the XML API. This connects to buckets. Google Drive uses the separate Cloud Drive page. |
 | WebDAV | `https://server.example/dav/folder/` | Enter a username and scoped app password if needed. Use a trusted server supporting [PROPFIND](https://www.rfc-editor.org/rfc/rfc4918.html#section-9.1), GET and conditional PUT. |
+
+For S3, Floppy fills the region from recognized regional AWS addresses. Check it before connecting. Expand **Temporary credentials** if you need a session token.
 
 Use the provider's own access controls. Restrict credentials to the minimum necessary folder and actions. Check the exact destination in the confirmation. Never paste secrets into a URL, support ticket or chat. Floppy uses ephemeral URL sessions without shared credential, cookie or response storage. Keys may exist in process memory, on your clipboard or in system caches. Changing the provider clears its credentials. Google access is restricted to the Google Cloud Storage hostname.
 
 ## Sign in to Google Cloud Storage
 
-1. Use a trusted **Desktop app** client JSON from your own Google Cloud project's OAuth client settings. Keep the file private and outside this source tree. Floppy has no shared OAuth client. The [Google desktop app instructions](https://developers.google.com/identity/protocols/oauth2/native-app) cover creating the client and configuring consent. A test app may require adding your account as a test user. Public reads and the local test suite require no registration. Do not create billable storage for these tests.
-2. In **Direct Cloud**, choose **Receive** or **Send**, then **Google Cloud Storage**. Enter a bucket URL. Select **Sign in with Google…**, choose the JSON locally and verify the client ID. The Mac opens the system browser. Review Google's consent screen and return to Floppy within three minutes.
-3. Receive requests the [read-only storage scope](https://docs.cloud.google.com/storage/docs/oauth-scopes). Send needs read/write for upload and verification. These scopes can apply to multiple accessible buckets. Restrict account permissions separately. Changing direction resets sign-in.
-4. **Forget Access** clears the token in the panel. It does not sign the browser out or revoke an existing Google grant. Remove the grant through your Google account if required. Floppy clears the panel credentials when starting a transfer and keeps the active request credentials in memory. It does not persist or renew tokens. If a token expires during a transfer, check for an unverified remote object and sign in again.
-
-The [OAuth implementation](../Sources/Core/GoogleOAuth.swift) fixes Google's authorization and token URLs in code. It uses per-request state, S256 PKCE and a temporary IPv4 loopback callback on a random port. The callback accepts only a matching state and host. A provider cancellation, local Cancel or timeout closes the listener. The automated test drives a local HTTP callback and substitutes the token service. It does not sign in to a Google account.
+1. In **Direct Cloud**, choose **Receive** or **Send**, then **Google Cloud Storage**. Enter the HTTPS URL or a `gs://bucket/folder/` path. For access to a Google Drive account in Finder use [Cloud Drive](CloudDrive.md).
+2. Choose **Sign in with Google**, review the requested permissions and continue in your browser. Floppy uses a [dedicated desktop client](CloudDrive.md#publisher-configuration) and requests [read-only bucket access for downloads and read/write for uploads](https://docs.cloud.google.com/storage/docs/oauth-scopes). These permissions can span multiple buckets. You can also enter a limited, short-lived token or leave credentials empty for public reads.
+3. The panel retains a short-lived access token in memory. Its [authorization flow](../Sources/Core/GoogleOAuth.swift) uses S256 PKCE and validates the callback state on a temporary loopback port.
+4. Changing direction or selecting **Forget Access** clears panel credentials. The active request retains its credentials in memory. Floppy does not renew the session. If a token expires during a transfer, check for an unverified remote object and sign in again. Revoke the grant in your Google account if needed.
 
 ## Large files
 
