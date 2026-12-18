@@ -106,45 +106,52 @@ struct AgentSetup: View {
   @Local var error = ""
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Connect a local MCP client").font(.title2.bold())
-      if configuration.isEmpty {
-        TextField("Client label", text: $client)
-        Button(root?.path ?? "Choose Folder…") { root = choose("Allow metadata").first }
-        Picker("Copy destination", selection: $target) {
-          Text("Disallow copies").tag(nil as UUID?)
-          ForEach(m.drives.filter { !$0.vault && !$0.sync && $0.connected }) { d in
-            Text(d.title).tag(Optional(d.id))
+      SheetBody {
+        Text("Connect a local MCP client").font(.title2.bold())
+        if configuration.isEmpty {
+          TextField("Client label", text: $client)
+          HStack {
+            Button(root == nil ? "Choose Folder…" : "Change Folder…") {
+              if let chosen = choose("Allow metadata").first { root = chosen }
+            }.fixedSize()
+            if let root { Text(root.path).lineLimit(1).truncationMode(.middle).help(root.path) }
           }
+          Picker("Copy destination", selection: $target) {
+            Text("Disallow copies").tag(nil as UUID?)
+            ForEach(m.drives.filter { !$0.vault && !$0.sync && $0.connected }) { d in
+              Text(d.title).tag(Optional(d.id))
+            }
+          }
+          Toggle("Allow filenames", isOn: $names)
+          Text(
+            "The client may send metadata to its provider. File contents, absolute paths and secrets are excluded from the protocol. Grant one client at a time."
+          ).foregroundStyle(.secondary)
+          Button("Create Grant") {
+            guard let root, let db = m.journal else { return }
+            do {
+              let token = AgentGrant.token()
+              let grant = try AgentGrant(
+                name: client, root: root, destination: m.drives.first { $0.id == target },
+                token: token, names: names)
+              let tool = Bundle.main.executableURL!.parent.child("floppy-agent")
+              try check(tool.exists, "Use the packaged build to configure a client.")
+              let config =
+                ["mcpServers": ["floppy": ["command": tool.path, "env": ["FLOPPY_GRANT": token]]]]
+                as [String: Any]
+              let json = try JSONSerialization.data(
+                withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes])
+              try db.save(grant)
+              configuration = String(decoding: json, as: UTF8.self)
+            } catch { self.error = error.localizedDescription }
+          }.disabled(root == nil || client.isEmpty)
+        } else {
+          Text(
+            "Store this one-time configuration privately in your chosen client. Anyone with the token inherits its access. Use tools/list to test the connection."
+          )
+          Text(configuration).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
         }
-        Toggle("Allow filenames", isOn: $names)
-        Text(
-          "The client may send metadata to its provider. File contents, absolute paths and secrets are excluded from the protocol. Grant one client at a time."
-        ).foregroundStyle(.secondary)
-        Button("Create Grant") {
-          guard let root, let db = m.journal else { return }
-          do {
-            let token = AgentGrant.token()
-            let grant = try AgentGrant(
-              name: client, root: root, destination: m.drives.first { $0.id == target },
-              token: token, names: names)
-            let tool = Bundle.main.executableURL!.parent.child("floppy-agent")
-            try check(tool.exists, "Use the packaged build to configure a client.")
-            let config =
-              ["mcpServers": ["floppy": ["command": tool.path, "env": ["FLOPPY_GRANT": token]]]]
-              as [String: Any]
-            let json = try JSONSerialization.data(
-              withJSONObject: config, options: [.prettyPrinted, .withoutEscapingSlashes])
-            try db.save(grant)
-            configuration = String(decoding: json, as: UTF8.self)
-          } catch { self.error = error.localizedDescription }
-        }.disabled(root == nil || client.isEmpty)
-      } else {
-        Text(
-          "Store this one-time configuration privately in your chosen client. Anyone with the token inherits its access. Use tools/list to test the connection."
-        )
-        Text(configuration).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+        if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       }
-      if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
     }.padding(24).frame(width: 500)
   }

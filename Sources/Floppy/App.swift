@@ -182,6 +182,7 @@ struct StatusView: View {
         VStack(alignment: .leading) {
           Text(m.paused ? "Paused" : m.busy ?? "").bold()
           Text(m.progress).font(.caption).foregroundStyle(.secondary)
+            .lineLimit(2).truncationMode(.middle).help(m.progress)
         }
         Spacer()
         Button(m.paused ? "Resume" : "Pause") { m.pause() }

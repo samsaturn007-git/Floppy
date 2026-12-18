@@ -95,20 +95,15 @@ struct SharePanel: View {
         Text(remote ? "Direct cloud transfer" : "Encrypted sharing").font(
           .system(size: 19, weight: .bold, design: .rounded))
       }
-      if let result {
-        receipt(result)
-      } else {
-        if remote && (!send || mode != .single) {
-          ScrollView {
-            VStack(alignment: .leading, spacing: 12) { controls }.frame(
-              maxWidth: .infinity, alignment: .leading
-            ).padding(.trailing, 8)
-          }
-          .frame(height: 445).disabled(work != nil)
+      SheetBody(limit: error.isEmpty ? 380 : 280) {
+        if let result {
+          receipt(result)
         } else {
           controls.disabled(work != nil)
         }
-        if !error.isEmpty {
+      }
+      if result == nil && !error.isEmpty {
+        SheetBody(limit: 90, spacing: 6) {
           if let savedDownload {
             Button("Show Last Download Folder in Finder") { reveal(savedDownload) }
           }
@@ -121,14 +116,15 @@ struct SharePanel: View {
           if let fraction {
             ProgressView(value: fraction).frame(width: 112)
             Text(phase + " · " + fraction.formatted(.percent.precision(.fractionLength(0))))
+              .lineLimit(2).truncationMode(.middle).help(phase)
           } else {
             ProgressView().controlSize(.small)
             Text(
               signingIn ? "Waiting for Google in your browser…" : phase.isEmpty ? "Working…" : phase
-            )
+            ).lineLimit(2).truncationMode(.middle).help(phase)
           }
           Spacer()
-          Button(pausable ? "Pause" : "Cancel") { work.cancel() }
+          Button(pausable ? "Pause" : "Cancel") { work.cancel() }.fixedSize()
         } else if result == nil {
           Button("Close") {
             if !prepared || savedKey

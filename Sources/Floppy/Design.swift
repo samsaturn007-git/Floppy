@@ -122,3 +122,59 @@ struct StartPanel<Actions: View>: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
+
+// Keep sheet actions outside the scroll area, even when a form expands after validation.
+struct SheetBody<Content: View>: View {
+  var limit: CGFloat = 416
+  var spacing: CGFloat = 12
+  @ViewBuilder var content: Content
+  @Local private var height: CGFloat?
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: spacing) { content }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10).padding(.vertical, 6)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0.rounded(.up) }
+    }
+    .scrollBounceBehavior(.basedOnSize)
+    .frame(height: min(height ?? limit, limit))
+    .padding(.horizontal, -10).padding(.vertical, -6)
+  }
+}
+
+// Flow whole buttons to the next line instead of compressing their labels.
+struct ActionRows: Layout {
+  var spacing: CGFloat = 8
+
+  private func rows(_ views: Subviews, width: CGFloat) -> ([CGPoint], CGSize) {
+    var points = [CGPoint]()
+    var x: CGFloat = 0, y: CGFloat = 0, tallest: CGFloat = 0, used: CGFloat = 0
+    for view in views {
+      let size = view.sizeThatFits(.unspecified)
+      if x > 0 && x + size.width > width {
+        y += tallest + spacing
+        x = 0
+        tallest = 0
+      }
+      points.append(CGPoint(x: x, y: y))
+      used = max(used, x + size.width)
+      x += size.width + spacing
+      tallest = max(tallest, size.height)
+    }
+    return (points, CGSize(width: used, height: y + tallest))
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    rows(subviews, width: proposal.width ?? .infinity).1
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    for (view, point) in zip(subviews, rows(subviews, width: bounds.width).0) {
+      view.place(at: CGPoint(x: bounds.minX + point.x, y: bounds.minY + point.y),
+                 anchor: .topLeading, proposal: .unspecified)
+    }
+  }
+}

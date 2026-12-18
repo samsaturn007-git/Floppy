@@ -44,18 +44,20 @@ struct NameEditor: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Suggest a name").font(.title2.bold())
-      Text(f.url.path).foregroundStyle(.secondary)
-      Text("Local suggestions use the modified date, file kind and any excerpt you requested.")
-        .fixedSize(horizontal: false, vertical: true)
-      ForEach(suggestions, id: \.self) { s in Button(s) { name = s }.buttonStyle(.link).lineLimit(2)
+      SheetBody {
+        Text("Suggest a name").font(.title2.bold())
+        Text(f.url.path).foregroundStyle(.secondary)
+        Text("Local suggestions use the modified date, file kind and any excerpt you requested.")
+          .fixedSize(horizontal: false, vertical: true)
+        ForEach(suggestions, id: \.self) { s in Button(s) { name = s }.buttonStyle(.link).lineLimit(2)
+        }
+        HStack {
+          TextField("New filename", text: $name)
+          Text(f.url.pathExtension)
+        }
+        Text("Occupied names receive a number. Undo is available in Activity.").font(.callout)
+          .foregroundStyle(.secondary)
       }
-      HStack {
-        TextField("New filename", text: $name)
-        Text(f.url.pathExtension)
-      }
-      Text("Occupied names receive a number. Undo is available in Activity.").font(.callout)
-        .foregroundStyle(.secondary)
       HStack {
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Spacer()

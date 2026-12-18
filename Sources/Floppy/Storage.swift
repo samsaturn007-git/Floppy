@@ -51,7 +51,7 @@ struct DriveView: View {
         }.frame(maxWidth: .infinity)
         Spacer()
       } else {
-        HStack {
+        ActionRows {
           Button("Copy Files…") { m.prepare(choose("Review", files: true, multiple: true)) }
             .buttonStyle(.borderedProminent)
           Button("Test Recovery") { m.sample(d) }
@@ -67,11 +67,10 @@ struct DriveView: View {
           if d.vault {
             Button("Export All…") { m.export(m.entries.filter { $0.deleted == nil }) }.disabled(
               !m.entries.contains { $0.deleted == nil })
-            Spacer()
             Button("Lock") { m.lock() }
           } else {
-            Spacer()
-            Text("\(m.listing.count) files · \(m.skipped) skipped").foregroundStyle(.secondary)
+            Text("\(m.listing.count) \(m.listing.count == 1 ? "file" : "files") · \(m.skipped) skipped")
+              .foregroundStyle(.secondary)
           }
         }.disabled(m.busy != nil)
         if d.vault {
@@ -85,13 +84,15 @@ struct DriveView: View {
               : "Regular files only. Quick Look and opening a file may download its contents."
           ).foregroundStyle(.secondary)
           List(m.listing.filter { m.query.isEmpty || $0.matches(m.query) }) { f in
-            HStack {
-              Image(systemName: "doc")
-              VStack(alignment: .leading) {
-                Text(f.relative).lineLimit(1).truncationMode(.middle)
-                Text(bytes(f.size)).foregroundStyle(.secondary)
+            FileActions {
+              HStack {
+                Image(systemName: "doc")
+                VStack(alignment: .leading) {
+                  Text(f.relative).lineLimit(1).truncationMode(.middle).help(f.relative)
+                  Text(bytes(f.size)).foregroundStyle(.secondary)
+                }
               }
-              Spacer()
+            } actions: {
               Button("Inspect") { inspect = f }
               Button("Keep Offline") { m.keep(f, d) }
               Button("Restore…") { m.restoreFile(f) }
@@ -175,21 +176,43 @@ extension Model {
     } catch { alert = error.localizedDescription }
   }
 }
+private struct FileActions<Details: View, Actions: View>: View {
+  @ViewBuilder var details: Details
+  @ViewBuilder var actions: Actions
+
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack {
+        details.frame(minWidth: 200, alignment: .leading)
+        Spacer()
+        actions
+      }
+      VStack(alignment: .leading, spacing: 8) {
+        details
+        ActionRows { actions }
+      }
+    }.frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityElement(children: .contain)
+  }
+}
+
 struct VaultRow: View {
   @EnvironmentObject var m: Model
   let e: Entry
   @Local var preview = false
   var body: some View {
-    HStack {
-      Image(systemName: "lock.doc")
-      VStack(alignment: .leading, spacing: 3) {
-        Text(e.path).lineLimit(2)
-        Text(bytes(e.size) + " · " + e.created.formatted()).foregroundStyle(.secondary)
-        if let date = e.deadline {
-          Text("30-day mark · " + date.formatted() + " · manual purge").font(.caption)
+    FileActions {
+      HStack {
+        Image(systemName: "lock.doc")
+        VStack(alignment: .leading, spacing: 3) {
+          Text(e.path).lineLimit(2).truncationMode(.middle).help(e.path)
+          Text(bytes(e.size) + " · " + e.created.formatted()).foregroundStyle(.secondary)
+          if let date = e.deadline {
+            Text("30-day mark · " + date.formatted() + " · manual purge").font(.caption)
+          }
         }
       }
-      Spacer()
+    } actions: {
       if e.deleted == nil {
         Button("Finder…") { m.mountStream(e) }.disabled(m.stream != nil)
           .help("Mount this version read-only for 15 minutes")
@@ -295,7 +318,7 @@ struct History: View {
             Text(p.target.path).textSelection(.enabled)
             Text("\(bytes(p.copied ?? 0)) of \(bytes(p.stamp.size)) saved").foregroundStyle(
               .secondary)
-            HStack {
+            ActionRows {
               if p.relative != nil { Button("Resume") { m.resumeJobs([p]) } }
               if p.stage.exists { Button("Reveal Partial") { reveal(p.stage) } }
               Button("Review Again") {
@@ -379,7 +402,7 @@ struct ReceiptDetails: View {
           }
         }.disabled(m.busy != nil)
       }
-      HStack {
+      ActionRows {
         Button("Reveal") { reveal(r.target) }
         Button("Recheck") {
           m.run("Verifying copy") { c, _ in

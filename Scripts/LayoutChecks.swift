@@ -114,11 +114,102 @@ enum LayoutChecks {
     try render(.drive(drive.id), 1080, 740, prefix: "Locations")
     try render(.drive(drive.id), 760, 540, prefix: "Locations")
     try render(.page(.overview), 760, 540, prefix: "Locations")
-    for panel in [AnyView(Connect()), AnyView(Help()), AnyView(Preferences())] {
-      let size = NSHostingView(rootView: panel.environmentObject(model)).fittingSize
-      try check(
-        size.width <= 760 && size.height <= 540 && size.height > 0, "Unexpected panel size \(size)")
+    // Exercise real sheets in an isolated window, including their expanded states.
+    let file = model.scan.files[0]
+    model.plan = model.scan.files
+    model.destination = drive.id
+    var receipt = try copyVerified(
+      file.url, to: root.child("Copy.txt"), stamp: file.stamp, location: drive)
+    model.receipts = [receipt]
+    let vault = try Vault.create(root.child("Sample Vault"), kit: Kit())
+    let location = try Location(vault.root, vault: true)
+    let entry = try vault.record(Data("Preview sample".utf8), path: "Example document.txt")
+    let deleted = try vault.record(Data("Deleted sample".utf8), path: "Another example document.txt")
+    try vault.setDeleted(deleted, true)
+    model.session = vault
+    model.unlocked = location.id
+    model.entries = vault.entries
+    model.drives = [drive, location]
+    for route in [Route.drive(location.id), .page(.activity), .page(.deleted)] {
+      if route == .page(.deleted) {
+        receipt.trash = root.child("Simulated trash")
+        model.receipts = [receipt]
+      }
+      for (width, height) in [(1080, 746), (760, 540), (1440, 880)] {
+        try render(route, width, height, prefix: "Controls")
+      }
     }
-    print("PASS \(count) rendered layouts plus Connect Drive, Help and Settings sizing")
+    let installed = Installed(
+      id: folder, size: 1200, bundle: "local.example.Editor", support: [], used: nil)
+    let checked = RuleSetup(root: folder).fingerprint
+    let suite: [(String, AnyView)] = [
+      ("Connect", AnyView(Connect())), ("Help", AnyView(Help())),
+      ("Settings", AnyView(Preferences())), ("Server", AnyView(NetworkFolder())),
+      ("Vault", AnyView(CreateVault(root: folder, kitURL: root.child("Kit")))),
+      ("Preview", AnyView(VaultPreview(entry: entry))),
+      ("Review", AnyView(Review())), ("Restore", AnyView(RestorePicker())),
+      ("Rule", AnyView(RuleSetup(root: folder, preview: model.plan, checked: checked))),
+      ("Agent", AnyView(AgentSetup(root: folder))),
+      ("LocalSend", AnyView(SharePanel())),
+      ("LocalReceive", AnyView(SharePanel(receiving: true))),
+      ("CloudSend", AnyView(SharePanel(cloud: true))),
+      ("CloudReceive", AnyView(SharePanel(cloud: true, receiving: true))),
+      ("ResumeSend", AnyView(SharePanel(cloud: true, resumable: true))),
+      ("ResumeReceive", AnyView(SharePanel(cloud: true, resumable: true, receiving: true))),
+      ("Folders", AnyView(StorageInsights(files: model.plan))),
+      ("Inspector", AnyView(Inspector(
+        f: file, excerpt: String(repeating: "Sample file text ", count: 75)))),
+      ("Rename", AnyView(NameEditor(f: file, excerpt: "A good sample"))),
+      ("Organize", AnyView(Tidy(
+        files: model.plan, root: folder, mode: "Custom", ruleError: "Review the matches below."))),
+      ("Duplicates", AnyView(DuplicatePair(pair: Array(model.plan.prefix(2)), keeper: file.id))),
+      ("Backup", AnyView(BackupView(application: installed))),
+      ("MissingDestination", AnyView(Review())),
+    ]
+    let panelWindow = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
+      styleMask: [.titled], backing: .buffered, defer: false)
+    for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+      panelWindow.appearance = NSAppearance(named: appearance)
+      for (name, view) in suite {
+        model.destination = name == "MissingDestination" ? nil : drive.id
+        let panel = NSHostingView(
+          rootView: view.environmentObject(model).background(Color(nsColor: .windowBackgroundColor)))
+        panelWindow.contentView = panel
+        panelWindow.setContentSize(panel.fittingSize)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        let size = panel.fittingSize
+        panelWindow.setContentSize(size)
+        panel.layoutSubtreeIfNeeded()
+        try check(
+          size.width > 0 && size.width <= 760 && size.height > 0 && size.height <= 540,
+          "Oversized or empty panel \(name) \(size)")
+        guard let image = panel.bitmapImageRepForCachingDisplay(in: panel.bounds)
+        else { throw Problem("Could not render \(name)") }
+        panel.cacheDisplay(in: panel.bounds, to: image)
+        if let dir = ProcessInfo.processInfo.environment["FLOPPY_LAYOUT_OUTPUT"] {
+          let path = URL(fileURLWithPath: dir).child("Panel-\(mode)-\(name).png")
+          try image.representation(using: .png, properties: [:])?.write(to: path)
+        }
+        // Check for visible action labels in the footer. Preview has Done at the top.
+        // Settings uses a scrolling form with no pinned footer.
+        if name != "Settings" {
+          let scale = CGFloat(image.pixelsHigh) / size.height
+          let start = name == "Preview" ? 10 : Int(size.height) - 48
+          var low: CGFloat = 1
+          var high: CGFloat = 0
+          for y in stride(from: Int(CGFloat(start) * scale), to: Int(CGFloat(start + 36) * scale), by: 2) {
+            for x in stride(from: 16, to: image.pixelsWide - 16, by: 3) {
+              if let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) {
+                low = min(low, c.greenComponent)
+                high = max(high, c.greenComponent)
+              }
+            }
+          }
+          try check(high - low > 0.28, "Missing panel controls in \(mode) \(name)")
+        }
+      }
+    }
+    print("PASS \(count) rendered layouts and \(suite.count * 2) panel checks")
   }
 }

@@ -39,7 +39,7 @@ struct Connect: View {
         Spacer()
         Button("Cancel") { m.panel = nil }.keyboardShortcut(.cancelAction)
       }
-    }.padding(24).frame(width: 550).background(FloppyStyle.canvas)
+    }.padding(20).frame(width: 550).background(FloppyStyle.canvas)
   }
   func option(_ icon: String, _ title: String, _ subtitle: String, _ action: @escaping () -> Void)
     -> some View
@@ -58,7 +58,7 @@ struct Connect: View {
         }
         Spacer()
         Image(systemName: "chevron.right").foregroundStyle(.secondary)
-      }.padding(14)
+      }.padding(12)
     }.buttonStyle(CardButton())
   }
 }
@@ -71,46 +71,48 @@ struct CreateVault: View {
   @Local var error = ""
   var body: some View {
     VStack(alignment: .leading, spacing: 15) {
-      Text("Create a private vault").font(.title.bold())
-      Text(
-        "Anyone holding the kit can unlock this vault. Keep it on a separate, secure disk. Losing it means losing access. Use one Mac at a time."
-      ).fixedSize(horizontal: false, vertical: true)
-      Button("1. Choose Vault Location…") {
-        let p = NSSavePanel()
-        p.nameFieldStringValue = "Private Vault"
-        p.prompt = "Choose"
-        if p.runModal() == .OK {
-          root = p.url
-          kitURL = nil
-          kit = Kit()
-          answer = ""
-        }
-      }
-      if let root {
-        Text(root.path).foregroundStyle(.secondary)
-        Button("2. Save Recovery Kit…") {
+      SheetBody {
+        Text("Create a private vault").font(.title.bold())
+        Text(
+          "Anyone holding the kit can unlock this vault. Keep it on a separate, secure disk. Losing it means losing access. Use one Mac at a time."
+        ).fixedSize(horizontal: false, vertical: true)
+        Button("1. Choose Vault Location…") {
           let p = NSSavePanel()
-          p.nameFieldStringValue = "Recovery.floppykit"
-          if p.runModal() == .OK, let u = p.url {
-            do {
-              try check(
-                !u.within(root)
-                  && u.parent.resolvingSymlinksInPath().path
-                    != root.parent.resolvingSymlinksInPath().path
-                  && !m.insideVault(u.parent), "Choose a separate folder away from the vault.")
-              try kit.save(u)
-              kitURL = u
-              error = ""
-            } catch { self.error = error.localizedDescription }
+          p.nameFieldStringValue = "Private Vault"
+          p.prompt = "Choose"
+          if p.runModal() == .OK {
+            root = p.url
+            kitURL = nil
+            kit = Kit()
+            answer = ""
           }
         }
-        if kitURL != nil {
-          Text(
-            "3. Open the kit in a text editor. Type the first six characters of the secret value.")
-          SecureField("Six characters", text: $answer)
+        if let root {
+          Text(root.path).foregroundStyle(.secondary)
+          Button("2. Save Recovery Kit…") {
+            let p = NSSavePanel()
+            p.nameFieldStringValue = "Recovery.floppykit"
+            if p.runModal() == .OK, let u = p.url {
+              do {
+                try check(
+                  !u.within(root)
+                    && u.parent.resolvingSymlinksInPath().path
+                      != root.parent.resolvingSymlinksInPath().path
+                    && !m.insideVault(u.parent), "Choose a separate folder away from the vault.")
+                try kit.save(u)
+                kitURL = u
+                error = ""
+              } catch { self.error = error.localizedDescription }
+            }
+          }
+          if kitURL != nil {
+            Text(
+              "3. Open the kit in a text editor. Type the first six characters of the secret value.")
+            SecureField("Six characters", text: $answer)
+          }
         }
+        if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       }
-      if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       HStack {
         Button("Cancel") { m.panel = nil }.keyboardShortcut(.cancelAction)
         Spacer()
@@ -139,43 +141,48 @@ struct Review: View {
   var sum: Int64 { m.plan.reduce(0) { $0 + $1.size } }
   var body: some View {
     VStack(alignment: .leading, spacing: 15) {
-      PanelHeading(
-        title: "Review copy",
-        detail: "\(m.plan.count) files · \(bytes(sum)) · \(m.skipped) skipped",
-        icon: "doc.on.doc.fill")
-      List(m.plan) { f in
+      SheetBody(spacing: 10) {
+        PanelHeading(
+          title: "Review copy",
+          detail: "\(m.plan.count) \(m.plan.count == 1 ? "file" : "files") · \(bytes(sum)) · \(m.skipped) skipped",
+          icon: "doc.on.doc.fill")
+        List(m.plan) { f in
+          HStack {
+            Image(systemName: "doc.fill").foregroundStyle(FloppyStyle.link)
+            Text(f.relative).lineLimit(1).truncationMode(.middle)
+            Spacer()
+            Text(bytes(f.size))
+          }.help(f.url.path)
+        }.frame(height: 110).clipShape(RoundedRectangle(cornerRadius: 12))
         HStack {
-          Image(systemName: "doc.fill").foregroundStyle(FloppyStyle.link)
-          Text(f.relative).lineLimit(1).truncationMode(.middle)
-          Spacer()
-          Text(bytes(f.size))
-        }.help(f.url.path)
-      }.frame(height: 155).clipShape(RoundedRectangle(cornerRadius: 12))
-      HStack {
-        Picker("Destination", selection: $m.destination) {
-          ForEach(m.drives) { d in Text(d.title).tag(Optional(d.id)) }
+          Picker("Destination", selection: $m.destination) {
+            if drive == nil { Text("Choose a destination").tag(nil as UUID?) }
+            ForEach(m.drives) { d in Text(d.title).tag(Optional(d.id)) }
+          }
+          Button("Add…") { m.panel = .connect }
         }
-        Button("Add…") { m.panel = .connect }
+        if let d = drive {
+          Text(d.url.path).textSelection(.enabled).foregroundStyle(.secondary)
+          if d.connected {
+            let free = d.url.free
+            if free >= 0 { Text(bytes(free) + " available at destination").font(.callout) }
+          }
+          Text(
+            d.vault
+              ? "Encrypted preview · file bytes, name and modification time only."
+              : d.sync
+                ? "Provider-readable · local staging only. Remote upload is unverified."
+                : "Ordinary files · provider can read them. Occupied names are numbered.")
+          Label("Keep originals · no space reclaimed", systemImage: "checkmark.shield.fill").bold()
+            .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(
+              FloppyStyle.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+          if !d.connected { Text("Reconnect this drive before copying.") }
+        }
       }
-      if let d = drive {
-        Text(d.url.path).textSelection(.enabled).foregroundStyle(.secondary)
-        if d.connected {
-          let free = d.url.free
-          if free >= 0 { Text(bytes(free) + " available at destination").font(.callout) }
-        }
-        Text(
-          d.vault
-            ? "Encrypted preview · file bytes, name and modification time only."
-            : d.sync
-              ? "Provider-readable · local staging only. Remote upload is unverified."
-              : "Ordinary files · provider can read them. Occupied names are numbered.")
-        Label("Keep originals · no space reclaimed", systemImage: "checkmark.shield.fill").bold()
-          .padding(12).frame(maxWidth: .infinity, alignment: .leading).background(
-            FloppyStyle.mint.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-        if !d.connected { Text("Reconnect this drive before copying.") }
-        HStack {
-          Button("Cancel") { m.panel = nil }.keyboardShortcut(.cancelAction)
-          Spacer()
+      HStack {
+        Button("Cancel") { m.panel = nil }.keyboardShortcut(.cancelAction)
+        Spacer()
+        if let d = drive {
           if d.vault && m.unlocked != d.id {
             Button("Unlock…") { m.unlock(d) }
           } else {

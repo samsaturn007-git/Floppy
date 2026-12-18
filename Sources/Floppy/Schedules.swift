@@ -214,47 +214,53 @@ struct RuleSetup: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("Watch a folder").font(.title2.bold())
-      Button(root?.path ?? "Choose Folder…") {
-        if let folder = choose("Watch").first { root = folder }
-      }
-      Text(
-        "Only loose files in this folder qualify. Existing matches are included. No files are deleted."
-      ).foregroundStyle(.secondary)
-      HStack {
-        TextField("Move PDF invoices to Accounts", text: $phrase)
-        Button("Use Rule") {
-          guard let root else { return }
+      SheetBody(spacing: 9) {
+        Text("Watch a folder").font(.title2.bold())
+        HStack {
+          Button(root == nil ? "Choose Folder…" : "Change Folder…") {
+            if let folder = choose("Watch").first { root = folder }
+          }.fixedSize()
+          if let root { Text(root.path).lineLimit(1).truncationMode(.middle).help(root.path) }
+        }
+        Text(
+          "Only loose files in this folder qualify. Existing matches are included. No files are deleted."
+        ).foregroundStyle(.secondary)
+        HStack {
+          TextField("Move PDF invoices to Accounts", text: $phrase)
+          Button("Use Rule") {
+            guard let root else { return }
+            do {
+              let move = try MoveRule(phrase, root: root)
+              ext = move.ext
+              keyword = move.keyword
+              folder = move.folder
+              checked = ""
+              error = ""
+            } catch { self.error = error.localizedDescription }
+          }.disabled(root == nil || phrase.isEmpty)
+        }
+        HStack {
+          TextField("Extension", text: $ext)
+          TextField("Name contains", text: $keyword)
+        }
+        TextField("Destination subfolder", text: $folder)
+        TextField("Optional prefix", text: $prefix)
+        Toggle("Automatically move matching files into this subfolder", isOn: $automatic)
+        Button("Test Rule") {
+          checked = ""
           do {
-            let move = try MoveRule(phrase, root: root)
-            ext = move.ext
-            keyword = move.keyword
-            folder = move.folder
-            checked = ""
+            preview = try rule().candidates()
+            checked = fingerprint
             error = ""
           } catch { self.error = error.localizedDescription }
-        }.disabled(root == nil || phrase.isEmpty)
+        }
+        if checked == fingerprint {
+          Text("\(preview.count) current matches")
+          List(preview) { f in Text(f.name + " → " + folder + "/" + prefix + f.name) }.frame(
+            height: 78)
+        }
+        if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       }
-      HStack {
-        TextField("Extension", text: $ext)
-        TextField("Name contains", text: $keyword)
-      }
-      TextField("Destination subfolder", text: $folder)
-      TextField("Optional prefix", text: $prefix)
-      Toggle("Automatically move matching files into this subfolder", isOn: $automatic)
-      Button("Test Rule") {
-        do {
-          preview = try rule().candidates()
-          checked = fingerprint
-          error = ""
-        } catch { self.error = error.localizedDescription }
-      }
-      if checked == fingerprint {
-        Text("\(preview.count) current matches")
-        List(preview) { f in Text(f.name + " → " + folder + "/" + prefix + f.name) }.frame(
-          height: 105)
-      }
-      if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       HStack {
         Button("Cancel") { m.panel = nil }.keyboardShortcut(.cancelAction)
         Spacer()

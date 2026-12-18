@@ -123,7 +123,10 @@ struct AppsPage: View {
             Text(
               "Accessed " + (a.used?.formatted() ?? "unknown") + " · access is not launch history"
             ).foregroundStyle(.secondary)
-            ForEach(a.support, id: \.self) { u in Button(u.path) { reveal(u) }.buttonStyle(.link) }
+            ForEach(a.support, id: \.self) { u in
+              Button(u.path) { reveal(u) }.buttonStyle(.link).lineLimit(2)
+                .truncationMode(.middle).help(u.path)
+            }
           } label: {
             HStack {
               Image(nsImage: NSWorkspace.shared.icon(forFile: a.id.path)).resizable().frame(

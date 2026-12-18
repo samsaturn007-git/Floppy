@@ -290,26 +290,28 @@ struct Inspector: View {
   @Local var naming = false
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text(f.name).font(.title2.bold())
-      Text(f.url.path).textSelection(.enabled)
-      Text("\(f.category) · \(bytes(f.size)) logical · \(bytes(f.allocated)) allocated")
-      Text("Modified \(f.stamp.date.formatted()) · \(f.recommendation)")
-      if noText { Text("No readable text found.") }
-      if let latest = m.receipts.first(where: {
-        $0.source.path == f.url.path || $0.target.path == f.url.path
-      }) {
-        Text("Last verified " + latest.time.formatted() + " · " + latest.kind)
-        Text(latest.target.path).font(.callout).textSelection(.enabled)
-        if !latest.after.matches(latest.target) {
-          Text("Copy changed or unavailable. Keep this version.").foregroundStyle(.orange)
+      SheetBody {
+        Text(f.name).font(.title2.bold())
+        Text(f.url.path).textSelection(.enabled)
+        Text("\(f.category) · \(bytes(f.size)) logical · \(bytes(f.allocated)) allocated")
+        Text("Modified \(f.stamp.date.formatted()) · \(f.recommendation)")
+        if noText { Text("No readable text found.") }
+        if let latest = m.receipts.first(where: {
+          $0.source.path == f.url.path || $0.target.path == f.url.path
+        }) {
+          Text("Last verified " + latest.time.formatted() + " · " + latest.kind)
+          Text(latest.target.path).font(.callout).textSelection(.enabled)
+          if !latest.after.matches(latest.target) {
+            Text("Copy changed or unavailable. Keep this version.").foregroundStyle(.orange)
+          }
         }
+        if f.category == "Developer" || f.category == "Caches & logs" {
+          Text(
+            "Review in the tool that created this data. Removing build artifacts may require a rebuild or another download."
+          ).foregroundStyle(.secondary)
+        }
+        if !excerpt.isEmpty { Text(excerpt).textSelection(.enabled) }
       }
-      if f.category == "Developer" || f.category == "Caches & logs" {
-        Text(
-          "Review in the tool that created this data. Removing build artifacts may require a rebuild or another download."
-        ).foregroundStyle(.secondary)
-      }
-      if !excerpt.isEmpty { Text(excerpt).lineLimit(7).textSelection(.enabled) }
       HStack {
         if ["pdf", "txt", "md", "csv", "png", "jpg", "heic", "jpeg", "tiff"].contains(
           f.url.pathExtension.lowercased())
@@ -380,34 +382,36 @@ struct Tidy: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("Preview organization").font(.title2.bold())
-      Text(
-        "Local rules · excludes linked files, known sync folders and tool data. Occupied names are numbered."
-      ).fixedSize(horizontal: false, vertical: true)
-      HStack {
-        TextField("Move PDF invoices to Accounts", text: $rule)
-        Button("Use Rule") { interpret() }.disabled(rule.isEmpty)
-      }
-      if !ruleError.isEmpty { Text(ruleError).font(.caption) }
-      HStack {
-        TextField("Name contains", text: $keyword)
-        TextField("Extension", text: $ext)
-      }
-      Picker("Group by", selection: $mode) {
-        ForEach(["Kind", "Year", "Custom"], id: \.self) { Text($0) }
-      }.pickerStyle(.segmented)
-      if mode == "Custom" { TextField("Folder", text: $folder) }
-      TextField("Optional filename prefix", text: $prefix)
-      List(matches) { f in
-        VStack(alignment: .leading) {
-          Text(f.relative).foregroundStyle(.secondary)
-          Text("→ " + path(f))
+      SheetBody(spacing: 10) {
+        Text("Preview organization").font(.title2.bold())
+        Text(
+          "Local rules · excludes linked files, known sync folders and tool data. Occupied names are numbered."
+        ).fixedSize(horizontal: false, vertical: true)
+        HStack {
+          TextField("Move PDF invoices to Accounts", text: $rule)
+          Button("Use Rule") { interpret() }.disabled(rule.isEmpty)
         }
-      }.frame(height: 152)
+        if !ruleError.isEmpty { Text(ruleError).font(.caption) }
+        HStack {
+          TextField("Name contains", text: $keyword)
+          TextField("Extension", text: $ext)
+        }
+        Picker("Group by", selection: $mode) {
+          ForEach(["Kind", "Year", "Custom"], id: \.self) { Text($0) }
+        }.pickerStyle(.segmented)
+        if mode == "Custom" { TextField("Folder", text: $folder) }
+        TextField("Optional filename prefix", text: $prefix)
+        List(matches) { f in
+          VStack(alignment: .leading) {
+            Text(f.relative).foregroundStyle(.secondary)
+            Text("→ " + path(f))
+          }
+        }.frame(height: 120)
+      }
       HStack {
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Spacer()
-        Button("Move \(matches.count) Files") {
+        Button(matches.count == 1 ? "Move 1 File" : "Move \(matches.count) Files") {
           let pairs = matches.map { ($0, path($0)) }
           dismiss()
           m.run("Organizing") { c, db in
@@ -438,24 +442,26 @@ struct DuplicatePair: View {
   @Local var keeper: URL?
   var body: some View {
     VStack(alignment: .leading, spacing: 15) {
-      Text("Choose a keeper").font(.title2.bold())
-      Text(
-        "Keep one local file. The other goes to Mac Trash after both files are compared again. Deleting from a sync folder may remove files elsewhere."
-      )
-      ForEach(pair) { f in
-        Button {
-          keeper = f.url
-        } label: {
-          HStack {
-            Image(systemName: keeper == f.url ? "checkmark.circle.fill" : "circle").foregroundStyle(
-              Color.accentColor)
-            VStack(alignment: .leading) {
-              Text(f.url.path).fixedSize(horizontal: false, vertical: true)
-              Text(bytes(f.size) + " · " + f.stamp.date.formatted()).foregroundStyle(.secondary)
-            }
-            Spacer()
-          }.padding(12).card()
-        }.buttonStyle(.plain)
+      SheetBody {
+        Text("Choose a keeper").font(.title2.bold())
+        Text(
+          "Keep one local file. The other goes to Mac Trash after both files are compared again. Deleting from a sync folder may remove files elsewhere."
+        )
+        ForEach(pair) { f in
+          Button {
+            keeper = f.url
+          } label: {
+            HStack {
+              Image(systemName: keeper == f.url ? "checkmark.circle.fill" : "circle").foregroundStyle(
+                Color.accentColor)
+              VStack(alignment: .leading) {
+                Text(f.url.path).fixedSize(horizontal: false, vertical: true)
+                Text(bytes(f.size) + " · " + f.stamp.date.formatted()).foregroundStyle(.secondary)
+              }
+              Spacer()
+            }.padding(12).card()
+          }.buttonStyle(.plain)
+        }
       }
       HStack {
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)

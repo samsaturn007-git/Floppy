@@ -32,85 +32,87 @@ struct BackupView: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("Layout preferences").font(.title2.bold())
-      Text(application.bundle).foregroundStyle(.secondary)
-      Text(
-        "Back up approved display and layout numbers and switches to your unlocked vault while this app is closed. Text, credentials and other settings are excluded. Older versions move to Recently Deleted."
-      ).fixedSize(horizontal: false, vertical: true)
-      if let vault = m.session,
-        let allowed = try? PreferencePlan(bundle: application.bundle, vault: vault.id)
-      {
-        if let plan {
-          Text(plan.message + " · " + (plan.last?.formatted() ?? "Never saved"))
-          Button("Stop daily backups") {
-            do {
-              try m.journal?.remove(plan.id)
-              try m.reload()
-            } catch { self.error = error.localizedDescription }
-          }
-        } else {
-          Text((try? allowed.values().keys.sorted().joined(separator: ", ")) ?? "").lineLimit(3)
-          Button("Enable Daily Backup") {
-            do {
-              try m.journal?.save(allowed)
-              try m.reload()
-              m.backupDue()
-            } catch { self.error = error.localizedDescription }
-          }.disabled((try? allowed.values().isEmpty) != false)
-        }
-        List(allowed.versions(vault)) { item in
-          HStack {
-            Text(item.created.formatted())
-            Spacer()
-            Button("Preview") {
+      SheetBody {
+        Text("Layout preferences").font(.title2.bold())
+        Text(application.bundle).foregroundStyle(.secondary)
+        Text(
+          "Back up approved display and layout numbers and switches to your unlocked vault while this app is closed. Text, credentials and other settings are excluded. Older versions move to Recently Deleted."
+        ).fixedSize(horizontal: false, vertical: true)
+        if let vault = m.session,
+          let allowed = try? PreferencePlan(bundle: application.bundle, vault: vault.id)
+        {
+          if let plan {
+            Text(plan.message + " · " + (plan.last?.formatted() ?? "Never saved"))
+            Button("Stop daily backups") {
               do {
-                current = try allowed.values()
-                incoming = try allowed.decode(item, in: vault)
-                selected = item
+                try m.journal?.remove(plan.id)
+                try m.reload()
               } catch { self.error = error.localizedDescription }
             }
+          } else {
+            Text((try? allowed.values().keys.sorted().joined(separator: ", ")) ?? "").lineLimit(3)
+            Button("Enable Daily Backup") {
+              do {
+                try m.journal?.save(allowed)
+                try m.reload()
+                m.backupDue()
+              } catch { self.error = error.localizedDescription }
+            }.disabled((try? allowed.values().isEmpty) != false)
           }
-        }.frame(height: 110)
-        if let previous = allowed.rollbackVersions(vault).first {
-          Button("Undo last settings change…") {
-            guard !application.running,
-              confirm(
-                "Return to the layout before the last change?",
-                "A new encrypted rollback copy will preserve the current values.", "Undo")
-            else { return }
-            do {
-              try check(application.eligible, "Quit the app before undoing settings.")
-              try allowed.rollback(previous, in: vault)
-              m.entries = vault.entries
-              dismiss()
-            } catch { self.error = error.localizedDescription }
-          }.disabled(application.running || m.busy != nil)
+          List(allowed.versions(vault)) { item in
+            HStack {
+              Text(item.created.formatted())
+              Spacer()
+              Button("Preview") {
+                do {
+                  current = try allowed.values()
+                  incoming = try allowed.decode(item, in: vault)
+                  selected = item
+                } catch { self.error = error.localizedDescription }
+              }
+            }
+          }.frame(height: 110)
+          if let previous = allowed.rollbackVersions(vault).first {
+            Button("Undo last settings change…") {
+              guard !application.running,
+                confirm(
+                  "Return to the layout before the last change?",
+                  "A new encrypted rollback copy will preserve the current values.", "Undo")
+              else { return }
+              do {
+                try check(application.eligible, "Quit the app before undoing settings.")
+                try allowed.rollback(previous, in: vault)
+                m.entries = vault.entries
+                dismiss()
+              } catch { self.error = error.localizedDescription }
+            }.disabled(application.running || m.busy != nil)
+          }
+          if let selected {
+            List(incoming.keys.sorted(), id: \.self) { key in
+              Text(
+                "\(key)   \(String(describing:current[key] ?? "unset")) → \(String(describing:incoming[key]!))"
+              )
+            }.frame(height: 95)
+            Button("Back Up Current & Apply…") {
+              guard !application.running,
+                confirm(
+                  "Apply these preferences?",
+                  "Only listed keys change. An encrypted rollback snapshot will be saved first.",
+                  "Apply")
+              else { return }
+              do {
+                try check(application.eligible, "Quit the app before changing settings.")
+                try allowed.apply(selected, in: vault, expected: current)
+                m.entries = vault.entries
+                dismiss()
+              } catch { self.error = error.localizedDescription }
+            }.disabled(application.running || m.busy != nil)
+          }
+        } else {
+          Text("Unlock a private vault first. System app settings are excluded.")
         }
-        if let selected {
-          List(incoming.keys.sorted(), id: \.self) { key in
-            Text(
-              "\(key)   \(String(describing:current[key] ?? "unset")) → \(String(describing:incoming[key]!))"
-            )
-          }.frame(height: 95)
-          Button("Back Up Current & Apply…") {
-            guard !application.running,
-              confirm(
-                "Apply these preferences?",
-                "Only listed keys change. An encrypted rollback snapshot will be saved first.",
-                "Apply")
-            else { return }
-            do {
-              try check(application.eligible, "Quit the app before changing settings.")
-              try allowed.apply(selected, in: vault, expected: current)
-              m.entries = vault.entries
-              dismiss()
-            } catch { self.error = error.localizedDescription }
-          }.disabled(application.running || m.busy != nil)
-        }
-      } else {
-        Text("Unlock a private vault first. System app settings are excluded.")
+        if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       }
-      if !error.isEmpty { Text(error).foregroundStyle(.orange) }
       HStack {
         Spacer()
         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
