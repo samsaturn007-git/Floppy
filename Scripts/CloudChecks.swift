@@ -417,13 +417,24 @@ func reveal(_ url: URL) {}
 
   static func checkFinderMetadata(_ root: URL) throws {
     let meta = root.child("vfsMeta/floppy")
+    let data = root.child("vfs/floppy")
     try fm.createDirectory(at: meta.child("My Drive"), withIntermediateDirectories: true)
+    try fm.createDirectory(at: data.child("My Drive"), withIntermediateDirectories: true)
+    let block = Data(repeating: 1, count: 4096)
     let dirty = Data(#"{"Dirty":true,"Size":4096}"#.utf8)
     for name in [".DS_Store", "._.DS_Store"] {
       try dirty.write(to: meta.child(name))
+      try block.write(to: data.child(name))
     }
-    try check(try DriveCache(root: root).pending == 0, "Virtual root Finder metadata blocked eject")
+    let rootOnly = try DriveCache(root: root)
+    try check(rootOnly.pending == 0 && rootOnly.pendingBytes == 0 && rootOnly.bytesUsed > 0,
+      "Virtual root Finder metadata should count only toward cache usage")
     try dirty.write(to: meta.child("My Drive/.DS_Store"))
+    try block.write(to: data.child("My Drive/.DS_Store"))
+    let account = try DriveCache(root: root)
+    try check(account.pending == 1 && account.pendingBytes > 0
+      && account.pendingBytes == account.bytesUsed - rootOnly.bytesUsed,
+      "Pending account metadata must count toward uploads")
     try dirty.write(to: meta.child("My Drive/Pending.txt"))
     try dirty.write(to: meta.child("My Drive/._Pending.txt"))
     try dirty.write(to: meta.child("Document.txt"))

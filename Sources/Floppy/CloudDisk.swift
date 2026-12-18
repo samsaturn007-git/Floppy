@@ -204,11 +204,12 @@ struct DriveCache {
       // Older builds allowed Finder to save window metadata at the virtual root.
       // Files inside an account, including its .DS_Store, still gate eject.
       let finderMetadata = relative == ".DS_Store" || relative == "._.DS_Store"
-      if item.Dirty && !finderMetadata { pending += 1 }
+      let pendingSave = item.Dirty && !finderMetadata
+      if pendingSave { pending += 1 }
       let file = root.child("vfs/floppy").child(relative)
       var s = stat()
       guard lstat(file.path, &s) == 0, s.st_mode & S_IFMT == S_IFREG else {
-        if beforeMount && item.Dirty && !finderMetadata {
+        if beforeMount && pendingSave {
           throw Problem(
             "A pending save is missing its cached data. Preserve the cache and check your backup before reconnecting."
           )
@@ -217,7 +218,7 @@ struct DriveCache {
       }
       let allocated = s.st_blocks * 512
       bytesUsed += allocated
-      if item.Dirty { pendingBytes += allocated }
+      if pendingSave { pendingBytes += allocated }
       guard s.st_size == item.Size,
         item.Size == 0
           || (item.Rs?.count == 1 && item.Rs?.first?.Pos == 0
