@@ -1,149 +1,92 @@
-<img src="Sources/Floppy/Resources/FloppyBird.png" width="108" alt="Floppy bird outline">
+<p align="center">
+  <img src="Docs/Media/floppy.jpg" width="100%" alt="Floppy. See what’s taking up space. Keep what matters.">
+</p>
 
-# Floppy for Mac · 1.0.0
+<p align="center">
+  <strong>Find large files, organize downloads, and verify your backups.</strong><br>
+  Work offline or bring your cloud accounts together in Finder and File Explorer.
+</p>
 
-Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable drive in Finder. Floppy fetches file data on demand, caches it locally and sends your saves back to the account you picked. Local tools for finding large files, making verified copies and restoring them work offline without an account.
+<p align="center">
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.0.0 for Mac · Universal DMG"></a>
+  &nbsp;&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.png" width="332" alt="Download Floppy for Windows · x64 EXE · Preview 1"></a>
+</p>
 
-**[Download Floppy 1.0.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg)** · Build 25 for Apple silicon and Intel, macOS 26.2 or later. Open the DMG and drag Floppy into Applications.
+<p align="center">
+  <a href="#see-floppy-in-action">Demo</a> &nbsp;·&nbsp;
+  <a href="#what-you-can-do">Features</a> &nbsp;·&nbsp;
+  <a href="#install">Install</a> &nbsp;·&nbsp;
+  <a href="Docs/Mac.md">Mac guide</a> &nbsp;·&nbsp;
+  <a href="Docs/Windows.md">Windows guide</a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases">Releases</a>
+</p>
 
-The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [release status and compatibility](Docs/Status.md) before using the app with important files.
+## See Floppy in action
 
-## Extend your Mac’s storage in Finder
+[![Animated Floppy tour showing disk usage, duplicate photos, invoice naming, restore, cloud accounts and encrypted sharing](Docs/Media/demo.webp)](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Demo.mp4)
 
-1. Choose **Overview → Cloud Drive → Add Account → Sign in with Google** or choose another provider. Apps running as you can access mounted files. Eject after uploads finish.
-2. In Finder, open **Floppy** and save a test document inside an account folder. Floppy checks for changes while mounted. File access uses your provider’s quota and a local cache. The capacity of your startup disk stays the same.
-3. Check **Cloud Drive** for space by account, queued saves and retries. Choose **Refresh Drive** to check folders on next access and retry failed uploads. A complete unsent edit can be copied out with **Unsent copies → Save As**. Wait for uploads before ejecting.
-4. To reconnect when you sign in, enable **Mount at launch and resume uploads** in Cloud Drive, then enable **Launch at login** just below it. Approve the login item if macOS asks. A provider can restart an interrupted upload from the beginning. Leave the cache and account in place until the queue clears.
-5. To search your cloud from Spotlight, enable **Find cloud filenames in Spotlight**. Use **Refresh Index** to pick up new names sooner. Names and account labels will be searchable on this Mac.
+**[Download the 48-second demo with sound](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Demo.mp4)** · 1080p MP4 · [Read the walkthrough](Docs/Tour.md)
 
-If two people save different edits to a Google Drive file, look for **Floppy conflict** in the same folder. Compare both versions before removing either one. See [how recovery works](Docs/CloudDrive.md#google-drive-conflicts-and-crash-recovery) for the limits of this protection.
+Follow along with sample files as Floppy compares two photos, names a scanned invoice, and restores a photo from a verified backup.
 
-Finder deletions sync too. Keep a separate backup. Provider limits and charges apply. Box sign-in uses Floppy’s hosted token service. Read the [Cloud Drive guide](Docs/CloudDrive.md) for setup, timing and recovery.
+## Install
 
-## Using the dashboard
+| Platform | Download | Before you start |
+| --- | --- | --- |
+| **Mac** · macOS 26.2+ | [1.0.0 DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg) · [SHA-256](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg.sha256) | Apple silicon and Intel. Drag Floppy into Applications. The app is ad hoc signed and lacks Apple notarization. |
+| **Windows** · x64 preview | [Preview 1 EXE](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe) · [SHA-256](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe.sha256) | The unsigned installer adds Floppy to Start. Install [WinFsp](https://winfsp.dev/rel/) for drive mounting. |
 
-Open **Space Map** in the sidebar or the center of the **Disk usage** chart. Each bubble’s area represents allocated bytes. Hover over a bubble or a row to see the byte count and percentage. Select a category, then open folders to inspect their contents. The list includes every measured item at the current level, even when the graph groups smaller items into one bubble. Use ⌘F to filter this level, ⌘[ to go back, or select a file to reveal it in Finder. Each folder opens with a fresh measurement, so changes to files or hard links shared across folders can affect totals.
+> [!IMPORTANT]
+> Start with disposable files and keep independent backups. Deletions on a mounted drive can sync to the provider. Wait for pending uploads before ejecting. Keep recovery kits and share keys separate from the files they unlock.
 
-**Overview** shows available disk space, the Mac’s processor, installed memory and macOS version. Open **Storage Settings** for a system-wide breakdown. **Disk usage** measures local folders and APFS system volumes in the background. Hover over a segment for its share, then click to explore the largest locations and reveal them in Finder. Sizes estimate allocated bytes. Hard links within the folder scan count once, while APFS clones can share space. Open **Scan coverage** to see additional locations, blocked paths and APFS volume sizes. Floppy discovers local folders on each Mac, including hidden home items, application containers and the Bin. **Unmeasured** is the difference between used space and measured allocations. Its size does not indicate reclaimable space. Floppy counts denied items without estimating their sizes. Full Disk Access is optional and grants broad access. Reopen Floppy after changing access. Some system files can remain restricted. Floppy skips other mounted volumes and known sync and vault folders. The Media category includes local Music, Movies and Pictures data. Readable Photos libraries appear as a single item each. macOS may ask for access to these locations. Turn off automatic measurement in **Settings → Files → Scanning**. **Scan details** shows the selected folder, installed apps and Cloud Drive status separately. **Suggestions** lists possible follow-up actions. Choose **Scan Folder** (⌘O) to find large files. Drag files into the window or choose **Copy Files** (⌘U) to review a copy. Use **Connect a drive** (⌘K) to add a destination. **Restore files** (⇧⌘R) searches file receipts and connected drives. For a vault, open the drive and unlock it to export files. Unfinished tasks appear in **Activity**.
+## What you can do
 
-## Suggestions and browsing
+| [![Space Map on Mac](Docs/Media/space-map.png)](Docs/Media/space-map.png) | [![Sharing on Windows](Docs/Media/sharing.png)](Docs/Media/sharing.png) |
+| :--- | :--- |
+| **Space Map · Mac**<br>Follow the largest bubbles into folders. | **Sharing · Windows**<br>Send an encrypted package or recover files offline. |
 
-**Applications** checks the shared and personal Applications folders in the background at launch. Browse names immediately, then sort by size or access time, filter by running state, related data or archive status, and group by size, folder, status or initial. Expand an app to measure related data. Access times can reflect background activity.
+### Find space and organize files
 
-**Free Up Space** and **Organize** share a metadata scan of Downloads, or the last eligible local folder you scanned under your home directory. If Overview shows **Waiting for macOS access**, respond to the macOS prompt or use **Choose…** in Storage details to pick a folder. After the folder opens, Floppy counts files and calculates their size on disk. To stop launch scans and forget that folder, turn off **Settings → Files → Scanning → Scan a local folder at launch**. The list stays in memory. The startup scan skips known sync locations, vaults and nested volumes. Use **Choose Folder** to check a different location. Connected drives load when opened. Locked vaults stay locked.
+- **Overview and Space Map** show disk usage by category. Explore a folder, filter the current view, and check what the scan could measure.
+- **Free Up Space** surfaces large folders, old installers, and duplicate candidates. Compare file contents and choose the keeper before removing a copy.
+- **Organize** suggests names and folders from text, PDFs, and images. Edit the plan, exclude individual files, or apply rules by kind, extension, or month.
+- **Automations** watches Downloads for stable new files, previews rule matches, and keeps selected folders offline. Automatic moves require a separate opt-in.
+- **Applications** inventories installed software and verifies archives. The Mac app can review matching support data. Windows opens system settings for removal.
 
-**Overview → Suggestions** uses local file details to identify large apps, older installers, files to archive and loose files to organize. Sizes describe the items under review. They do not guarantee free space. A size match only suggests a duplicate check. Comparing contents requires approval. Review a suggestion, narrow the results or use **Review All** for the visible files. Nothing is removed by scanning.
+### Copy, protect, and recover
 
-Use **Sort** and **Group** in the file browser, Applications, drive and vault views or Activity. Unfinished jobs stay visible above filtered receipts. **Settings → Desktop** offers **Dark Mode**, **Light Mode** and **System**. **Settings → Privacy & recovery → Vault previews** limits the in-memory cache of encrypted blocks. It clears on lock.
+- **Verified copies** use SHA-256 readback. Resume interrupted work, inspect receipts, and restore into another folder without overwriting an existing file.
+- **Activity and Recently Deleted** let you undo moves and put eligible items back while Trash or the Recycle Bin still holds them.
+- **Private vaults** keep encrypted versions and support previews, export, and recovery with a separate kit. Vault imports keep the original.
+- **Encrypted sharing** creates a package for one file. Send its key separately. The [offline reader](Docs/Recovery.md) and command-line recovery tool work without an account.
+- **Migration and layout backups** help move selected files and restore supported application preferences with a rollback copy.
 
-See the [feature comparison and verification notes](Docs/FeatureReview.md) for supported workflows and limitations.
+### Work across drives
 
-## New in 1.0.0
+- **Cloud Drive** brings Google Drive, Dropbox, OneDrive, Box, Nextcloud, WebDAV, and local folders into one volume. Open files on demand and save back to the chosen account.
+- **Verified offload** checks the destination before recycling an eligible original. A shortcut points to the mounted copy.
+- **Cache and offline copies** give you separate controls for temporary storage and read-only snapshots you can open after ejecting.
+- **Direct Cloud** includes transfers to S3-compatible storage and Google Cloud Storage. [Resume support varies by platform and provider.](Docs/Cloud.md)
+- **Movie playback and trimming** let you preview media and save a new clip. The Windows preview records WebM in real time.
+- **Desktop integration** includes Finder Services or Explorer’s Send to menu, a drop tray, keyboard shortcuts, launch at login, and light and dark appearances.
 
-- **Free Up Space → Move** verifies your cloud upload and leaves a Finder shortcut in the original folder. Open it while Cloud Drive is mounted. Use **Recently Deleted → Put Back** to undo the move before emptying Trash.
-- **Cloud Drive → Offline copies → Keep Offline** saves read-only snapshots with a separate storage budget. These files remain available after ejecting.
-- **Cloud Drive → Local cache** lets you stream new reads without keeping a disk copy. Eject first to change this setting. Pending uploads still need local space. [See test results and limits](Docs/CloudDrive.md#in-place-offload-and-offline-copies).
+### Optional local agents
 
-## New in 0.8.2
+Floppy includes six MCP tools for scanning, listing candidates, proposing organization, offload or removal, and requesting undo. Access starts off. Choose a folder, decide whether to share filenames, and review proposed changes inside Floppy. [Configure a local client or export a plugin](Docs/Mac.md#optional-local-agent-interface).
 
-- Build 24 uses a private connection between Finder and the Cloud Drive helper. Wait for saves to finish, eject any earlier mount and reconnect. [All six providers](Docs/CloudDrive.md#build-24-on-one-apple-silicon-mac) passed a combined read, write and remount test on one Mac using four hosted accounts and two local HTTPS servers.
+## Try your first restore
 
-- New Google connections use Floppy’s own desktop OAuth client. Google Drive sign-in is [in Production](Docs/CloudDrive.md#publisher-configuration). Google still limits new grants and may show an unverified-app warning until it approves full Drive access. You can also connect an existing Google Drive sync folder. The combined drive root is read-only. Save inside an account folder.
+1. **Scan** a disposable folder in Free Up Space. The [sample inbox](Samples/Inbox) includes a matching pair.
+2. **Copy** one file to a separate folder using Review Copy. Keep the original.
+3. **Restore** from its Activity receipt into an empty folder and open the result. For an encrypted example, try the [sample vault](Samples/RestoreDrill).
 
-- **Cloud Drive** mounts Google Drive, Dropbox, OneDrive, Box, Nextcloud, WebDAV and local folders together in Finder. Choose **Add Account → Sign in with Google**. Microsoft, Dropbox, Box and Nextcloud also support browser authorization. Choose **Sign in with Box** and approve file access in your browser. Floppy’s service handles authorization and renewal. Files go directly between Box and your Mac. Finder names are automatic. Read the [setup and security guide](Docs/CloudDrive.md) first. Build 24 connects to the helper through an owner-only Unix socket. Eject and remount any volume left open by an earlier build.
-- **Cloud Drive → Play Movie** starts playback as the player requests data. **Edit Movie** lets you trim to a new clip. In Cloud Drive, opt into Spotlight filename search, adjust the cache while ejected and use Quick Look or Save As on complete cached files. See the [measured results and limitations](Docs/FeatureReview.md).
-- **Automations → Watch Downloads** suggests names and folders for new files while Floppy is open. Review, edit or skip from the menu bar. In Finder, choose **Services → Organize with Floppy** and select **Suggest Names** to process a selection on this Mac.
-- **Activity** lets you undo individual moves and put recorded items back from Trash. Press **⌥⌘Z** for the latest eligible action. Keep Trash intact until you have checked the result.
-- **Free Up Space** can verify a cloud upload before sending eligible originals to Trash. You can also choose Trash directly without a backup. **Recently Deleted** can put items back before Trash is emptied.
-- **Applications → Uninstall & Review Data** measures eligible signed bundles and matching data. Select the parts to move to Trash. Folder names alone require individual review. Shared groups, protected components and other users’ files stay in place.
+## Testing and documentation
 
-## New in 0.7.1
+| | Evidence | Limits |
+| --- | --- | --- |
+| **Mac** | [Feature review](Docs/FeatureReview.md) · [Cloud Drive tests](Docs/CloudDrive.md) · [Release status](Docs/Status.md) | Tested on Apple silicon. Physical Intel hardware and additional Macs still need validation. Google verification and Dropbox production review are pending. |
+| **Windows** | [15 automated tests and 27 installed-app scenarios](Docs/Windows-QA.md) on Windows Server 2025 x64 | Windows 10 and 11 client editions and live hosted cloud accounts still need testing. [Platform differences](Docs/Windows.md#windows-differences) |
+| **Recovery** | [Recovery guide](Docs/Recovery.md) · [Transfer results](Docs/TransferTests.txt) | Tests used generated data. Losing the kit or key can make encrypted files unrecoverable. |
 
-- **Direct Cloud → Receive → Resumable** offers up to three automatic retries after a dropped transfer. This setting starts off. Each retry rechecks the file version and requested byte range. **Pause** cancels a pending retry.
-- The app includes an [optional public download diagnostic](Docs/Cloud.md#reproduce-the-checks). Run it only on a connection with no data charges. It transfers about 3.9 GB from a fixed public Google Cloud URL and discards the test data.
-- The temporary APFS disk test now fills the image during a copy and checks recovery. It also checks long names, case and Unicode collisions, timestamps, permissions and an extended attribute.
-
-## Cloud downloads
-
-- **Direct Cloud → Receive → Resumable** supports ordinary files and encrypted packages. After a pause or restart use the same file URL, provider, region, download mode and private destination folder. [Read the download guide](Docs/Cloud.md#pause-and-resume-a-download) before using it.
-- Use **Next Page** to browse additional S3 or Google Cloud Storage files. Each page requires a separate request.
-- [Transfer test results](Docs/TransferTests.txt) cover real public reads and disposable local HTTPS services. The [release status](Docs/Status.md) lists outstanding checks.
-
-## Resumable uploads
-
-- **Direct Cloud → Send → New resumable** prepares an encrypted package and a private resume file. Save the key separately. Choose **Resume** after a pause or restart. See [provider requirements and cleanup](Docs/Cloud.md#pause-and-resume-an-upload).
-- Run `Scripts/live-local.py --multi-gib` to test process interruption and restore with disposable HTTPS servers on this Mac. Allow at least 16 GiB free.
-
-## Sharing and Finder
-
-- Google Cloud Storage supports browser sign-in and accepts bucket URLs or `gs://` paths. Floppy requests read-only access for downloads and read/write for uploads. Bucket authorization is separate from Google Drive. See [sign-in and cost controls](Docs/Cloud.md).
-- The Mac app supports single-file transfers through 4 GiB. Leave space for an encrypted staging file and a readable copy during recovery. Single uploads start over after an interruption.
-- Choose **Connect Drive → Direct Cloud** to browse a folder, upload an encrypted copy, restore a package or download an ordinary file. See [provider setup, public samples and live test results](Docs/Cloud.md).
-- Use **Sharing → Encrypted Sharing** for one file up to 4 GiB. Save a local package or use your own WebDAV, S3-compatible or Google Cloud Storage folder with remote readback. Send the key separately. Recipients can use the Mac app or the offline browser reader for files up to 128 MiB.
-- Choose **Finder…** beside an unlocked vault file for a temporary read-only mount. Local users and applications may read or cache it. Stop closes the preview. Cached copies can remain.
-- Read the [setup, limits and second-Mac drill](Docs/Preview.md) before testing. The optional live checks use anonymous public cloud reads and isolated local HTTPS servers for writes.
-
-## First restore
-
-1. Open Floppy and select **Free Up Space**. Choose a file you can safely copy.
-2. Use **Choose Folder** to change the scan location. Use **Largest Folders** to see direct allocation with hard links counted once. Search names, dates, paths and kinds with ⌘F. Add `>100` or `<10` for size limits in decimal MB. Select a row and press Space for Quick Look.
-3. **Find Duplicates** reads contents, which can trigger provider downloads. Select two members of a match group and choose **Review Pair**. Review the keeper and cancel for a dry run.
-4. Select files and choose **Review Copy**. Connect an ordinary folder, mounted disk or existing sync folder. For cloud folders always choose sync mode. **Connect a server** hands an existing SMB or HTTPS WebDAV address to macOS for mounting and sign-in. Use a server you trust. Never put credentials in the URL.
-5. Choose **Copy & Verify**. Expand a receipt in **Activity** for its SHA-256 digest. Choose **Restore To** and select an empty folder. Existing names are numbered. Check the restored file in its usual app.
-
-## Day-to-day use
-
-- **Making room.** For an eligible verified copy on another volume, use **Activity → Trash Original**. After confirmation, Floppy temporarily restores the actual backup, checks its digest and rechecks both files. Allow temporary free space equal to the file size. A failed check keeps the original. Finder controls emptying Trash. Space can remain occupied by Trash, snapshots and clones. Sync deletions can propagate. Floppy cannot detect every sync folder. Always keep originals if unsure.
-- **Migration.** In Free Up Space choose **Plan a Migration** for Desktop, Documents or Downloads. Choose individual files. Activity can create a Finder alias to a verified ordinary copy, check the shortcut and make a new one if needed. The drive must remain available. Floppy leaves your system folders in place.
-- **Interrupted work.** Use **Activity → Resume** to compare saved bytes with the source and continue an ordinary copy. After publication Floppy reopens the final file and checks its identity and digest. **Forget** can send a matching partial file to Trash. If a source, staging file or target changed, preserve both versions and review again. Use **Reconcile** for an interrupted organization move. Check Finder and Trash before repeating a cleanup. Vault imports require a new review.
-- **Organize.** Check the files to include and choose **Suggest Names** to read supported PDFs, images and text on this Mac. Edit the name and folder for each file before moving it. On supported Macs, Apple Intelligence can suggest titles using words in the text. **Use Rules** previews moves by kind, date, extension or custom folder. In Automations, create a separate rule such as `Move PDF invoices to Accounts`, inspect its fields and select **Preview Matches**. Rules can include existing files. Automatic moves require explicit opt-in. Watch Downloads ignores existing files and always requires review. New files must be stable across two checks about a minute apart while Floppy is open and idle. Pause or remove jobs in Automations.
-- **Offline.** Keep a single file or pin a folder with **Automations → Pin Folder**. Supported files and future children get local snapshots. Changed source versions use distinct names. Edited or missing local copies require review. Pause a folder pin before removing downloads. **Remove Download** checks both versions and affects only the snapshot. Edits do not sync back.
-- **Applications.** Quit the app first. Archive Copy verifies a signed bundle. Restore into a separate folder for testing. The archive-only removal path tests a restore and keeps support data. The separate itemized uninstaller can also include app data for eligible apps in both Applications folders. Use the vendor uninstaller for complex apps.
-- **Layout backups.** Unlock a vault, then select a supported application. Enable daily backups of the listed numeric and Boolean preferences. Keep the target app closed. Missed checks retry while Floppy runs with that vault unlocked. Older snapshots move to Recently Deleted under a seven-day and four-week retention policy. Preview changes before applying. Floppy saves a rollback record in the vault first.
-- **Sharing and recovery.** The readable-copy option in Sharing hands files to your chosen system sharing app. Anyone with a downloaded copy can retain it. The offline reader and standalone recovery command work from local storage. Follow the [recovery guide](Docs/Recovery.md).
-- **Desktop.** Use Settings for menu bar and Dock visibility, launch at login, optional top-edge drag tray, transfer limits, expensive network pauses and local diagnostics. Dragging files starts a review. Closing the window leaves Floppy running. Quit ends the process.
-
-## Optional local agent interface
-
-Access starts disabled. In **Agents → New Client**, choose one ordinary folder and optionally a copy destination. Filenames are opt-in. Clients can forward metadata to their services.
-
-- **Claude, Cursor or other MCP client** shows a local configuration with a path to `floppy-agent` and a bearer token in `FLOPPY_GRANT`. Move the app to its final location first. Store the configuration privately. Revoke access if the token is exposed or you remove the client.
-- **ChatGPT Desktop or Codex** offers two exports. For Codex, put Floppy in its final location, choose **Save Local Plugin…** and select a local folder outside synced storage and vaults. Open the revealed `Setup.txt` and run its two installation commands from the new plugin folder. Export again if you move the app. The folder records the helper’s absolute path and contains no grant or key.
-- **Save Portable ZIP…** is for [desktop hosts](https://developers.openai.com/plugins/deploy/desktop-only) that accept a bundled helper and resolve its path. The ZIP contains no credentials. Use the local folder for Codex. ChatGPT Desktop support depends on the host and workspace and has not been verified here.
-
-On first use of a plugin, Floppy asks for access to the configured folder for up to 15 minutes. It cannot authenticate the host. Approve only a request you just initiated. Open **Review Agent Requests** in the menu bar or **Agents** in the app to inspect changes. Revoke the grant to stop access. Cloud chats cannot start this local helper.
-
-Test with `tools/list`. The helper uses JSON-RPC on standard input and output. Run `scan` for up to 500 IDs and sizes, then `list_candidates`. Submit a candidate ID with `propose_organization`, `propose_offload` or `propose_trash`. Offload proposals make copies and retain originals. Use a completed organization or Trash proposal ID with `request_undo`. Review exact paths in Agents within 15 minutes. An approval is single-use. Revocation blocks further tool calls. Metadata may be forwarded by your client. Floppy has no remote MCP listener. The grant limits this interface only. A local program may have its own operating system access.
-
-## Build and verify
-
-Use an Apple silicon Mac with matching Command Line Tools or Xcode selected. The default build targets the current architecture. Run `FLOPPY_UNIVERSAL=1 Scripts/build.sh` for both Apple silicon and Intel. The Intel build has not been tested on hardware. The tested toolchain was Swift 6.4.2 with the macOS 27.2 SDK and a 26.2 deployment target. Open Package.swift in Xcode to edit or debug. Use the scripts from the source root for the bundled app, icon, reader and helpers. Output defaults to `dist`. Set `FLOPPY_DIST` to an absolute directory to build and package a separate copy. Use that directory in the checksum and open commands below. Quit the previous build before replacing it. Keep macOS security checks enabled.
-
-```sh
-Scripts/build.sh
-Scripts/test.sh --app --finder
-Scripts/test-layout.sh
-Scripts/test-cloud-drive.sh
-Scripts/test-google-drive.py
-Scripts/test-release-wrapper.py
-Scripts/verify-clean.sh
-Scripts/volume-test.sh
-"$(swift build -c release --show-bin-path)/Checks" --cli --large --benchmark --app
-Scripts/package.sh
-Scripts/verify-artifacts.sh
-open dist/Floppy.app
-```
-
-The layout test switches between sidebar pages in light and dark mode, resizes a single window, and checks the rendered selection and detail pane. It also checks sheet sizing and visible actions with temporary files, a test vault, and expanded forms. To save the screenshots for visual inspection, run `FLOPPY_LAYOUT_OUTPUT="$PWD/.build/layout-output" Scripts/test-layout.sh`.
-
-SwiftPM uses Swift 5 language mode and Apple system frameworks with SQLite. SwiftPM has no external dependencies. Building the app and running Cloud Drive checks require Go 1.26 or newer. The build verifies the pinned rclone v1.76.1 source archive and compiles only the commands and providers used by Floppy, with PKCE enabled for dedicated Dropbox, OneDrive and hosted Box clients. End users do not need Go. The [design notes](Docs/Artwork.md) describe the native UI adaptations and their licenses. The optional `Scripts/test.sh --web --app` cross-check needs a recent Node with Web Crypto, tested with Node 26. The app and standalone HTML reader work without Node. The app-model harness runs with the SwiftPM layout that emits Core.o. The optional --finder test mounts and ejects a temporary loopback WebDAV volume. The volume test creates and ejects a temporary APFS disk image. The large and timing checks create 10,000 and 100,000 generated files respectively. The packaging script uses Python 3's standard library for Unicode filenames and writes three ZIP files with a separate checksum manifest in `dist`.
-
-The wrapper regression tests use a disposable executable and run offline. After packaging, `Scripts/verify-artifacts.sh` checks both complete checksum manifests, extracts all three archives, verifies the app signature, compares the packaged source with this checkout and restores the supplied sample with the packaged recovery utility. Run it before editing the checkout. The [public internet test](Docs/Cloud.md#verify-the-packaged-mac-app-over-the-internet) is a separate opt-in download of about 3.9 GB.
-
-## Privacy, upgrades and removal
-
-This local build is unsandboxed. It uses your account's file permissions. Select only trusted folders. If access fails, check Files and Folders in Privacy & Security. Avoid shared writable directories or modifying paths during transfers. Hidden files, packages, protected library areas and placeholders may be skipped. Local verification of a sync folder proves only local staging. Finder, Quick Look, macOS, network mounts, clients and sharing apps have their own caches and privacy behavior.
-
-The activity database in `~/Library/Application Support/Floppy` contains ordinary paths, identifiers, hashes, job and agent metadata. File permissions protect it. The database is unencrypted. Version 1 upgrades create a private `before-v2-*.sqlite` snapshot before applying schema version 2. Keep it for recovery. Stop Floppy and any configured helpers before backing up or restoring the whole directory. Rolling back the journal cannot reverse file changes and may restore old grants.
-
-Before uninstalling, disable launch at login, revoke clients, finish pending copies, verify exports and review edited snapshots under Offline. Removing the app leaves the support directory, storage folders, archives and kits in place. Never send private files, activity databases, tokens or recovery kits with bug reports. Settings offers a local diagnostics preview. No tracking, public release channel or automatic updates are configured. The owner has yet to select a distribution license.
+The source in this repository builds the Swift Mac app. The Windows preview is distributed as an installer. See the [Mac build instructions](Docs/Mac.md#build-and-verify), [cloud setup](Docs/CloudDrive.md), [Mac privacy notes](Docs/Mac.md#privacy-upgrades-and-removal), and [artwork credits](Docs/Artwork.md).

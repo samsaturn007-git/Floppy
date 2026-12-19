@@ -97,7 +97,7 @@ After packaging, run `Scripts/verify-artifacts.sh` with the same `FLOPPY_DIST`. 
 
 ### Verify the packaged Mac app over the internet
 
-Run the following command only after [building and packaging](../README.md#build-and-verify) the release in this checkout. If using a versioned output directory, set `FLOPPY_DIST` to its absolute path. For example, use `export FLOPPY_DIST="$PWD/dist/0.7.1"` for this version.
+Run the following command only after [building and packaging](Mac.md#build-and-verify) the release in this checkout. If using a versioned output directory, set `FLOPPY_DIST` to its absolute path. For example, use `export FLOPPY_DIST="$PWD/dist/0.7.1"` for this version.
 
 ```sh
 Scripts/release-internet.sh
