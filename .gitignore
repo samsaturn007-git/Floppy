@@ -14,5 +14,5 @@ BoxService/.env*
 Windows/node_modules/
 Windows/build/
 Windows/app/assets/
-# Local run links. The public report lives in Docs/Windows-QA.md.
+# Local test report with private run links
 Windows/TEST-RESULTS.md

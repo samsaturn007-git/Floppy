@@ -41,21 +41,9 @@ you intend to ship. Its client details will be present in the application.
 - npm run verify checks the ZIP against the embedded installer payload, PE
   machine type and subsystems, assets, sources and SHA-256 manifests.
 
-## Windows QA
+## Test on Windows
 
-The workflow template in `tests/runner.yml` expects the JS and PowerShell
-tests, npm manifests, synthetic sample files and the independent reader.
-Copy the template into the private QA repository under .github/workflows.
-The job takes a private release asset ID and the installer SHA-256. For
-the recorded runs, the private workflow also reconstructs updated installers
-from a checked base asset and binary differences before checking the
-installer SHA-256. Use the unmodified template with a complete installer.
-It extracts the application code from the installer for the tests. It also
-installs WinFsp on the disposable runner, invokes the actual setup dialog and
-runs the installed executable using a temporary profile. The desktop checks
-use a mix of visible controls and the application's renderer bridge. If setup
-fails the workflow also tries the portable executable for diagnostic coverage.
-The job fails if any required step fails.
+See the [preview test results](../Docs/Windows.md#test-results) for coverage and limitations.
 
 On a disposable Windows x64 account with the portable ZIP extracted, run
 the following from the Windows source folder to test without installing.
@@ -76,7 +64,8 @@ node tests/installed.js "C:\Test\Floppy"
 For cross-platform checks on macOS, use the original Mac project with
 its release build of Core. Run `node tests/interop.js` from Windows for
 local Swift and Node interoperability. To validate actual Windows exports,
-download the synthetic QA artifact and run
+run `node tests/export-fixture.js` from the Windows project on a test PC. Copy
+the generated `build/QA/Interop` directory to the Mac and run
 `bash tests/verify-export.sh /path/to/Interop`. The fixtures include keys for
 generated data only. Never substitute a personal vault or account.
 

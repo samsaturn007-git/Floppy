@@ -6,7 +6,7 @@ Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable dri
 
 **[Download Floppy 1.0.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg)** · Build 25 for Apple silicon and Intel, macOS 26.2 or later. Open the DMG and drag Floppy into Applications.
 
-The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [release status and compatibility](Status.md) before using the app with important files.
+The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [compatibility and testing](#compatibility-and-testing) before using the app with important files.
 
 ## Extend your Mac’s storage in Finder
 
@@ -36,8 +36,6 @@ Open **Space Map** in the sidebar or the center of the **Disk usage** chart. Eac
 
 Use **Sort** and **Group** in the file browser, Applications, drive and vault views or Activity. Unfinished jobs stay visible above filtered receipts. **Settings → Desktop** offers **Dark Mode**, **Light Mode** and **System**. **Settings → Privacy & recovery → Vault previews** limits the in-memory cache of encrypted blocks. It clears on lock.
 
-See the [feature review and verification notes](FeatureReview.md) for supported workflows and limitations.
-
 ## New in 1.0.0
 
 - **Free Up Space → Move** verifies your cloud upload and leaves a Finder shortcut in the original folder. Open it while Cloud Drive is mounted. Use **Recently Deleted → Put Back** to undo the move before emptying Trash.
@@ -51,7 +49,7 @@ See the [feature review and verification notes](FeatureReview.md) for supported 
 - New Google connections use Floppy’s own desktop OAuth client. Google Drive sign-in is [in Production](CloudDrive.md#publisher-configuration). Google still limits new grants and may show an unverified-app warning until it approves full Drive access. You can also connect an existing Google Drive sync folder. The combined drive root is read-only. Save inside an account folder.
 
 - **Cloud Drive** mounts Google Drive, Dropbox, OneDrive, Box, Nextcloud, WebDAV and local folders together in Finder. Choose **Add Account → Sign in with Google**. Microsoft, Dropbox, Box and Nextcloud also support browser authorization. Choose **Sign in with Box** and approve file access in your browser. Floppy’s service handles authorization and renewal. Files go directly between Box and your Mac. Finder names are automatic. Read the [setup and security guide](CloudDrive.md) first. Build 24 connects to the helper through an owner-only Unix socket. Eject and remount any volume left open by an earlier build.
-- **Cloud Drive → Play Movie** starts playback as the player requests data. **Edit Movie** lets you trim to a new clip. In Cloud Drive, opt into Spotlight filename search, adjust the cache while ejected and use Quick Look or Save As on complete cached files. See the [measured results and limitations](FeatureReview.md).
+- **Cloud Drive → Play Movie** starts playback as the player requests data. **Edit Movie** lets you trim to a new clip. In Cloud Drive, opt into Spotlight filename search, adjust the cache while ejected and use Quick Look or Save As on complete cached files. See the [measured results and limitations](CloudDrive.md#streaming-and-cache-tests).
 - **Automations → Watch Downloads** suggests names and folders for new files while Floppy is open. Review, edit or skip from the menu bar. In Finder, choose **Services → Organize with Floppy** and select **Suggest Names** to process a selection on this Mac.
 - **Activity** lets you undo individual moves and put recorded items back from Trash. Press **⌥⌘Z** for the latest eligible action. Keep Trash intact until you have checked the result.
 - **Free Up Space** can verify a cloud upload before sending eligible originals to Trash. You can also choose Trash directly without a backup. **Recently Deleted** can put items back before Trash is emptied.
@@ -67,7 +65,7 @@ See the [feature review and verification notes](FeatureReview.md) for supported 
 
 - **Direct Cloud → Receive → Resumable** supports ordinary files and encrypted packages. After a pause or restart use the same file URL, provider, region, download mode and private destination folder. [Read the download guide](Cloud.md#pause-and-resume-a-download) before using it.
 - Use **Next Page** to browse additional S3 or Google Cloud Storage files. Each page requires a separate request.
-- [Transfer test results](Cloud.md#observed-on-18-december-2026) cover real public reads and disposable local HTTPS services. The [release status](Status.md) lists outstanding checks.
+- [Transfer test results](Cloud.md#observed-on-18-december-2026) cover real public reads and disposable local HTTPS services.
 
 ## Resumable uploads
 
@@ -115,6 +113,15 @@ On first use of a plugin, Floppy asks for access to the configured folder for up
 
 Test with `tools/list`. The helper uses JSON-RPC on standard input and output. Run `scan` for up to 500 IDs and sizes, then `list_candidates`. Submit a candidate ID with `propose_organization`, `propose_offload` or `propose_trash`. Offload proposals make copies and retain originals. Use a completed organization or Trash proposal ID with `request_undo`. Review exact paths in Agents within 15 minutes. An approval is single-use. Revocation blocks further tool calls. Metadata may be forwarded by your client. Floppy has no remote MCP listener. The grant limits this interface only. A local program may have its own operating system access.
 
+## Compatibility and testing
+
+Floppy 1.0.0 targets macOS 26.2 and later. Testing used one Apple silicon Mac running macOS 27.2.1. Selected Intel checks ran under Rosetta. The minimum macOS version, a second physical Mac, and Intel hardware still need testing.
+
+- **Files and recovery** — Tests covered 10,000 small files, interrupted copies, name collisions, restoring from Trash, and recovery with the standalone reader. Keep an independent backup. Emptying Trash or changing a file outside Floppy can prevent undo.
+- **Cloud Drive** — [Provider checks](CloudDrive.md#verification) covered mounted reads, edits, remounting, and recovery of pending writes. Test your own setup with disposable files before relying on it. A physical reboot during an upload and prolonged professional editing sessions still need validation.
+- **Organization** — Local OCR and PDF extraction worked with sample documents. Apple Intelligence was unavailable during testing.
+- **Distribution** — The app is ad hoc signed. The test Mac could not establish the first-launch experience under standard Gatekeeper settings. An independent security review remains outstanding.
+
 ## Build and verify
 
 Use an Apple silicon Mac with matching Command Line Tools or Xcode selected. The default build targets the current architecture. Run `FLOPPY_UNIVERSAL=1 Scripts/build.sh` for both Apple silicon and Intel. The Intel build has not been tested on hardware. The tested toolchain was Swift 6.4.2 with the macOS 27.2 SDK and a 26.2 deployment target. Open Package.swift in Xcode to edit or debug. Use the scripts from the source root for the bundled app, icon, reader and helpers. Output defaults to `dist`. Set `FLOPPY_DIST` to an absolute directory to build and package a separate copy. Use that directory in the checksum and open commands below. Quit the previous build before replacing it. Keep macOS security checks enabled.
@@ -136,7 +143,7 @@ open dist/Floppy.app
 
 The layout test switches between sidebar pages in light and dark mode, resizes a single window, and checks the rendered selection and detail pane. It also checks sheet sizing and visible actions with temporary files, a test vault, and expanded forms. To save the screenshots for visual inspection, run `FLOPPY_LAYOUT_OUTPUT="$PWD/.build/layout-output" Scripts/test-layout.sh`.
 
-SwiftPM uses Swift 5 language mode and Apple system frameworks with SQLite. SwiftPM has no external dependencies. Building the app and running Cloud Drive checks require Go 1.26 or newer. The build verifies the pinned rclone v1.76.1 source archive and compiles only the commands and providers used by Floppy, with PKCE enabled for dedicated Dropbox, OneDrive and hosted Box clients. End users do not need Go. The [design notes](Artwork.md) describe the native UI adaptations and their licenses. The optional `Scripts/test.sh --web --app` cross-check needs a recent Node with Web Crypto, tested with Node 26. The app and standalone HTML reader work without Node. The app-model harness runs with the SwiftPM layout that emits Core.o. The optional --finder test mounts and ejects a temporary loopback WebDAV volume. The volume test creates and ejects a temporary APFS disk image. The large and timing checks create 10,000 and 100,000 generated files respectively. The packaging script uses Python 3's standard library for Unicode filenames and writes three ZIP files with a separate checksum manifest in `dist`.
+SwiftPM uses Swift 5 language mode and Apple system frameworks with SQLite. SwiftPM has no external dependencies. Building the app and running Cloud Drive checks require Go 1.26 or newer. The build verifies the pinned rclone v1.76.1 source archive and compiles only the commands and providers used by Floppy, with PKCE enabled for dedicated Dropbox, OneDrive and hosted Box clients. End users do not need Go. The optional `Scripts/test.sh --web --app` cross-check needs a recent Node with Web Crypto, tested with Node 26. The app and standalone HTML reader work without Node. The app-model harness runs with the SwiftPM layout that emits Core.o. The optional --finder test mounts and ejects a temporary loopback WebDAV volume. The volume test creates and ejects a temporary APFS disk image. The large and timing checks create 10,000 and 100,000 generated files respectively. The packaging script uses Python 3's standard library for Unicode filenames and writes three ZIP files with a separate checksum manifest in `dist`.
 
 The wrapper regression tests use a disposable executable and run offline. After packaging, `Scripts/verify-artifacts.sh` checks both complete checksum manifests, extracts all three archives, verifies the app signature, compares the packaged source with this checkout and restores the supplied sample with the packaged recovery utility. Run it before editing the checkout. The [public internet test](Cloud.md#verify-the-packaged-mac-app-over-the-internet) is a separate opt-in download of about 3.9 GB.
 
@@ -147,3 +154,9 @@ This local build is unsandboxed. It uses your account's file permissions. Select
 The activity database in `~/Library/Application Support/Floppy` contains ordinary paths, identifiers, hashes, job and agent metadata. File permissions protect it. The database is unencrypted. Version 1 upgrades create a private `before-v2-*.sqlite` snapshot before applying schema version 2. Keep it for recovery. Stop Floppy and any configured helpers before backing up or restoring the whole directory. Rolling back the journal cannot reverse file changes and may restore old grants.
 
 Before uninstalling, disable launch at login, revoke clients, finish pending copies, verify exports and review edited snapshots under Offline. Removing the app leaves the support directory, storage folders, archives and kits in place. Never send private files, activity databases, tokens or recovery kits with bug reports. Settings offers a local diagnostics preview. No tracking or automatic updates are configured. The owner has yet to select a distribution license.
+
+## Artwork and credits
+
+The [bird drawing](../Scripts/Artwork.swift) supplies the icon for the Mac app and offline reader. [CanvasArtwork.swift](../Sources/Floppy/CanvasArtwork.swift) draws the planet, clouds, prism, and ribbons. The other [workspace illustrations](../Sources/Floppy/Scenery.swift) are locally bundled, AI-generated landscapes.
+
+The tab controls adapt [Liquid Glass UI](https://liquidglass.onemorethink.dev/). Search highlighting and relative times adapt [SwiftPieces](https://swiftpieces.com/). See the [third-party notices](../Sources/Floppy/Resources/Notices.txt) included in the app.

@@ -32,7 +32,13 @@ revoke grants, finish uploads, eject and quit. Then remove the folder
 and its Floppy Start menu shortcut. Keep the separate data directory,
 vaults, recovery kits and backups.
 
-[Windows test results](Windows-QA.md) · [All releases](https://github.com/samsaturn007-git/Floppy/releases)
+## Test results
+
+The x64 preview passed 15 automated tests and 27 installed-app scenarios on Windows Server 2025. The tests covered setup, Explorer integration, interrupted transfers, a WinFsp drive with local accounts, Recycle Bin recovery, and encrypted sharing. The Mac reader restored a Windows vault and three shares byte for byte.
+
+The checks used generated files and a mix of UI interactions and calls to the app’s renderer. Windows 10 and 11 desktops, ARM devices, live provider sign-in, and physical reboots still need testing.
+
+[Download the full test report](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Windows-QA.md) · [All releases](https://github.com/samsaturn007-git/Floppy/releases)
 
 ## Windows differences
 

@@ -26,9 +26,27 @@
 
 [![Animated Floppy tour showing disk usage, duplicate photos, invoice naming, restore, cloud accounts and encrypted sharing](Docs/Media/demo.webp)](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Demo.mp4)
 
-**[Download the 48-second demo with sound](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Demo.mp4)** · 1080p MP4 · [Read the walkthrough](Docs/Tour.md)
+**[Download the 48-second demo with sound](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Demo.mp4)** · 1080p MP4
 
 Follow along with sample files as Floppy compares two photos, names a scanned invoice, and restores a photo from a verified backup.
+
+<details>
+<summary>Read the 48-second walkthrough</summary>
+
+The film combines app captures, animated pointers, and a music track. All file and account examples are demonstration data. The Windows interface was captured from the desktop project running on macOS. The [Windows test report](Docs/Windows.md#test-results) covers the installed executable.
+
+| Time | What happens |
+| --- | --- |
+| 0:00 | The Floppy bird appears over an illustrated lake at sunrise. |
+| 0:04 | Overview opens on Mac. Space Map groups disk usage into bubbles. Larger bubbles represent more space. |
+| 0:10 | In Free Up Space, the user chooses Find Duplicates. Two mountain photographs have matching contents. The review identifies the keeper and the candidate for recycling. Neither is deleted. |
+| 0:17 | In Organize, the user selects `Scan 001.pdf`. Suggest Names reads its first page, proposes the Invoices folder and the name `Invoice September 2026.pdf`. The user approves the move. Activity offers Undo. |
+| 0:26 | The user copies `Pacific coast.jpg` to an archive and restores it through Activity. The restored file matched the original byte for byte. |
+| 0:34 | Cloud Drive shows a sample Dropbox account in Finder. Add Account shows the available sign-in methods. |
+| 0:40 | Sharing offers an encrypted file, a readable copy, and an offline recovery reader. Send any encryption key separately. |
+| 0:44 | The closing card shows Floppy for Mac and Windows and the GitHub project address. |
+
+</details>
 
 ## Install
 
@@ -85,8 +103,8 @@ Floppy includes six MCP tools for scanning, listing candidates, proposing organi
 
 | | Evidence | Limits |
 | --- | --- | --- |
-| **Mac** | [Feature review](Docs/FeatureReview.md) · [Cloud Drive tests](Docs/CloudDrive.md) · [Release status](Docs/Status.md) | Tested on Apple silicon. Physical Intel hardware and additional Macs still need validation. Google verification and Dropbox production review are pending. |
-| **Windows** | [15 automated tests and 27 installed-app scenarios](Docs/Windows-QA.md) on Windows Server 2025 x64 | Windows 10 and 11 client editions and live hosted cloud accounts still need testing. [Platform differences](Docs/Windows.md#windows-differences) |
+| **Mac** | [Compatibility and testing](Docs/Mac.md#compatibility-and-testing) · [Cloud Drive tests](Docs/CloudDrive.md#verification) | Tested on Apple silicon. Physical Intel hardware and additional Macs still need validation. Google verification and Dropbox production review are pending. |
+| **Windows** | [15 automated tests and 27 installed-app scenarios](Docs/Windows.md#test-results) on Windows Server 2025 x64 | Windows 10 and 11 client editions and live hosted cloud accounts still need testing. [Platform differences](Docs/Windows.md#windows-differences) |
 | **Recovery** | [Recovery guide](Docs/Recovery.md) · [Transfer results](Docs/Cloud.md#observed-on-18-december-2026) | Tests used generated data. Losing the kit or key can make encrypted files unrecoverable. |
 
 ## Build from source
@@ -96,4 +114,4 @@ Floppy includes six MCP tools for scanning, listing candidates, proposing organi
 | macOS | [Swift app and tools](Sources/) | [Mac build instructions](Docs/Mac.md#build-and-verify) |
 | Windows x64 | [Electron app, Go helpers and installer](Windows/) | [Build and verify the Windows preview on macOS](Windows/BUILD.md) |
 
-See also [cloud setup](Docs/CloudDrive.md), [Mac privacy notes](Docs/Mac.md#privacy-upgrades-and-removal), and [artwork credits](Docs/Artwork.md).
+See also [cloud setup](Docs/CloudDrive.md), [Mac privacy notes](Docs/Mac.md#privacy-upgrades-and-removal), and [artwork credits](Docs/Mac.md#artwork-and-credits).

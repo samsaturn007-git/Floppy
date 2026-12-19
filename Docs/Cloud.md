@@ -135,4 +135,4 @@ The [packaged release test](../Scripts/release-internet.sh) ran the extracted Fl
 
 The local TLS write tests used the debug harness so only the test process could trust the temporary loopback certificate. The release app contains no test certificate override. The test verified the signatures and hashes of the Mac ZIP and executable again after the download.
 
-Hashes identify the observed public samples. Providers may update them. The public checks additionally inspect the filenames and expected text markers. No hosted private storage writes were tested. Multi-gigabyte internet uploads, separate-machine LAN tests, background sync, live account consent and the [other release gates](Status.md) remain open.
+Hashes identify the observed public samples. Providers may update them. The public checks additionally inspect the filenames and expected text markers. No hosted private storage writes were tested. Multi-gigabyte internet uploads, separate-machine LAN tests, background sync, and live account consent remain outside the scope of these tests. See [Mac compatibility and testing](Mac.md#compatibility-and-testing).
