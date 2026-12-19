@@ -36,7 +36,7 @@ Open **Space Map** in the sidebar or the center of the **Disk usage** chart. Eac
 
 Use **Sort** and **Group** in the file browser, Applications, drive and vault views or Activity. Unfinished jobs stay visible above filtered receipts. **Settings → Desktop** offers **Dark Mode**, **Light Mode** and **System**. **Settings → Privacy & recovery → Vault previews** limits the in-memory cache of encrypted blocks. It clears on lock.
 
-See the [feature comparison and verification notes](FeatureReview.md) for supported workflows and limitations.
+See the [feature review and verification notes](FeatureReview.md) for supported workflows and limitations.
 
 ## New in 1.0.0
 
@@ -67,7 +67,7 @@ See the [feature comparison and verification notes](FeatureReview.md) for suppor
 
 - **Direct Cloud → Receive → Resumable** supports ordinary files and encrypted packages. After a pause or restart use the same file URL, provider, region, download mode and private destination folder. [Read the download guide](Cloud.md#pause-and-resume-a-download) before using it.
 - Use **Next Page** to browse additional S3 or Google Cloud Storage files. Each page requires a separate request.
-- [Transfer test results](TransferTests.txt) cover real public reads and disposable local HTTPS services. The [release status](Status.md) lists outstanding checks.
+- [Transfer test results](Cloud.md#observed-on-18-december-2026) cover real public reads and disposable local HTTPS services. The [release status](Status.md) lists outstanding checks.
 
 ## Resumable uploads
 

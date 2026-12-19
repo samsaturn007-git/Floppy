@@ -2,7 +2,7 @@
 
 **19 December 2026 · 0.8.2 builds 16–24 · Apple silicon**
 
-This review compares Floppy with the [MacBlaze features and FAQ](https://macblaze.space/?utm_source=macnative.io#features). See the [Cloud Drive setup and safety notes](CloudDrive.md) before mounting accounts. All results are from one Mac. Use this build for supervised testing with disposable files. Apps running under your Mac account can access the mounted drive. Eject old mounts before using the private connection in build 24. Keep independent backups. No head-to-head usability study has been run.
+See the [Cloud Drive setup and safety notes](CloudDrive.md) before mounting accounts. All results are from one Mac. Use this build for supervised testing with disposable files. Apps running under your Mac account can access the mounted drive. Eject old mounts before using the private connection in build 24. Keep independent backups.
 
 ## What works and where the limits are
 
@@ -51,12 +51,11 @@ Tests ran with disposable files, separate journals and temporary accounts on mac
 - **Interface and naming.** The light and dark checks passed 182 window renders and 100 panels. The app tests covered stable arrivals, skipped files, editing names, conflicts and undo after relaunch. PDF text and Vision OCR worked. Apple Intelligence reported that the model was not ready. The user’s login items and Downloads were unchanged.
 - **Transfers.** Local Apache WebDAV and MinIO both resumed a 2,147,483,703-byte transfer after process exit at 32 MiB and matched the source SHA-256. Each encrypted download resumed at the last complete 16 MiB checkpoint after exit at 21 MiB. The Drive simulator preserved two simultaneous creates and accepted a new save during a stalled listing. A clean build passed the 10,000-file copy and verification check.
 
-### Before public release
+### Remaining checks
 
 - Use a second physical Mac and a clean profile. Test installation, login item approval, a restart with a pending upload, Finder Services, Spotlight result clicks and recovery without the original Mac. Repeat the six-provider test on independent devices with hosted Nextcloud and WebDAV. Include provider quota, revoked access, simultaneous edits and cleanup.
 - Test approved third-party accounts, ChatGPT Desktop, Cursor, an available Apple Intelligence model and long editing sessions in Resolve, Premiere Pro and CapCut. Verify what each client shares. Confirm offline copies, recently changed files and the scope of undo.
 - Confirm isolation from another local account, including during upgrades. Complete independent review and obtain Google verification and Dropbox production access. Test downloaded first launch on a Mac with normal security settings. The current ad hoc build does not provide Developer ID signing or notarization.
-- Compare with MacBlaze using the same disposable files and test accounts. Alternate which app people try first. Ask new users to connect storage, locate a file via Spotlight, trim a clip, move a file off the Mac, restore the original and review a proposed rename. Record task completion without help, time, errors, and whether people can explain which copies remain. Treat accidental loss and unexpected disclosure as failures regardless of speed.
 
 ### Earlier results
 

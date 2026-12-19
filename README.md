@@ -87,7 +87,7 @@ Floppy includes six MCP tools for scanning, listing candidates, proposing organi
 | --- | --- | --- |
 | **Mac** | [Feature review](Docs/FeatureReview.md) · [Cloud Drive tests](Docs/CloudDrive.md) · [Release status](Docs/Status.md) | Tested on Apple silicon. Physical Intel hardware and additional Macs still need validation. Google verification and Dropbox production review are pending. |
 | **Windows** | [15 automated tests and 27 installed-app scenarios](Docs/Windows-QA.md) on Windows Server 2025 x64 | Windows 10 and 11 client editions and live hosted cloud accounts still need testing. [Platform differences](Docs/Windows.md#windows-differences) |
-| **Recovery** | [Recovery guide](Docs/Recovery.md) · [Transfer results](Docs/TransferTests.txt) | Tests used generated data. Losing the kit or key can make encrypted files unrecoverable. |
+| **Recovery** | [Recovery guide](Docs/Recovery.md) · [Transfer results](Docs/Cloud.md#observed-on-18-december-2026) | Tests used generated data. Losing the kit or key can make encrypted files unrecoverable. |
 
 ## Build from source
 

@@ -3,6 +3,10 @@
 .DS_Store
 dist/
 
+# Local assistant skills and their installation metadata
+/.agents/skills/
+/skills-lock.json
+
 BoxService/.wrangler/
 BoxService/.dev.vars*
 BoxService/.env*
