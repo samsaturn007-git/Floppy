@@ -1,0 +1,82 @@
+name: Floppy Windows QA
+on:
+  workflow_dispatch:
+    inputs:
+      asset:
+        description: Private installer asset ID
+        required: true
+      sha256:
+        description: Installer SHA-256
+        required: true
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: Windows
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify private Windows build
+        id: verified
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASSET: ${{ inputs.asset }}
+          HASH: ${{ inputs.sha256 }}
+        run: |
+          if ($env:ASSET -notmatch '^\d+$' -or $env:HASH -notmatch '^[a-f0-9]{64}$') { throw "Invalid input" }
+          New-Item build -ItemType Directory -Force | Out-Null
+          gh api "repos/$env:GITHUB_REPOSITORY/releases/assets/$env:ASSET" -H "Accept: application/octet-stream" > build/Setup.exe
+          if ((Get-FileHash build/Setup.exe).Hash -ne $env:HASH) { throw 'Unexpected installer hash' }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,OSArchitecture
+      - name: Extract embedded portable package
+        run: |
+          python tests/unpack.py build/Setup.exe build
+          if ($LASTEXITCODE) {throw 'Archive verification failed'}
+          Copy-Item build/Floppy/floppy-drive.exe build/
+          Copy-Item -Recurse build/Floppy/resources/app/app app
+          npm ci --ignore-scripts --no-audit
+      - name: Recovery CLI, agent discovery, file transfer helper
+        shell: powershell
+        run: .\tests\windows.ps1 -Folder .\build\Floppy
+      - name: Windows unit and integration tests
+        if: always() && steps.verified.outcome == 'success'
+        run: npm test
+      - name: Create synthetic vault and shares for Swift
+        if: always() && steps.verified.outcome == 'success'
+        run: node tests/export-fixture.js
+      - name: Install WinFsp in this disposable VM
+        if: always() && steps.verified.outcome == 'success'
+        run: |
+          Invoke-WebRequest https://github.com/winfsp/winfsp/releases/download/v2.2/winfsp-2.2.26323.msi -OutFile build/winfsp.msi
+          if ((Get-FileHash build/winfsp.msi).Hash -ne '36ce01f9eedbbe6842b7fb4bedc79d7d4f71983e8aceb6877b46a07b331c7e19') {throw 'WinFsp checksum mismatch'}
+          $result = Start-Process msiexec.exe -ArgumentList '/i build\winfsp.msi /qn /norestart' -PassThru -Wait
+          if ($result.ExitCode -ne 0) {throw "WinFsp exit code $($result.ExitCode)"}
+          "FLOPPY_MOUNT_TEST=1" >> $env:GITHUB_ENV
+      - name: Clean install and first launch
+        id: install
+        if: always() && steps.verified.outcome == 'success'
+        shell: powershell
+        run: .\tests\installer.ps1 -Setup .\build\Setup.exe
+      - name: Packaged Electron desktop and Windows integration
+        if: always() && steps.verified.outcome == 'success'
+        env:
+          INSTALL_RESULT: ${{ steps.install.outcome }}
+        run: |
+          if ($env:INSTALL_RESULT -eq 'success') { $folder = "$env:LOCALAPPDATA\Programs\Floppy" } else { $folder = 'build\Floppy' }
+          node tests/installed.js $folder
+      - name: Collect synthetic test screenshots and recovery fixtures
+        if: always() && steps.verified.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-qa
+          path: Windows/build/QA/
+          retention-days: 2

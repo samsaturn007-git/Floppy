@@ -89,4 +89,11 @@ Floppy includes six MCP tools for scanning, listing candidates, proposing organi
 | **Windows** | [15 automated tests and 27 installed-app scenarios](Docs/Windows-QA.md) on Windows Server 2025 x64 | Windows 10 and 11 client editions and live hosted cloud accounts still need testing. [Platform differences](Docs/Windows.md#windows-differences) |
 | **Recovery** | [Recovery guide](Docs/Recovery.md) · [Transfer results](Docs/TransferTests.txt) | Tests used generated data. Losing the kit or key can make encrypted files unrecoverable. |
 
-The source in this repository builds the Swift Mac app. The Windows preview is distributed as an installer. See the [Mac build instructions](Docs/Mac.md#build-and-verify), [cloud setup](Docs/CloudDrive.md), [Mac privacy notes](Docs/Mac.md#privacy-upgrades-and-removal), and [artwork credits](Docs/Artwork.md).
+## Build from source
+
+| Platform | Source | Build and test |
+| --- | --- | --- |
+| macOS | [Swift app and tools](Sources/) | [Mac build instructions](Docs/Mac.md#build-and-verify) |
+| Windows x64 | [Electron app, Go helpers and installer](Windows/) | [Build and verify the Windows preview on macOS](Windows/BUILD.md) |
+
+See also [cloud setup](Docs/CloudDrive.md), [Mac privacy notes](Docs/Mac.md#privacy-upgrades-and-removal), and [artwork credits](Docs/Artwork.md).

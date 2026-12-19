@@ -6,3 +6,9 @@ dist/
 BoxService/.wrangler/
 BoxService/.dev.vars*
 BoxService/.env*
+
+Windows/node_modules/
+Windows/build/
+Windows/app/assets/
+# Local run links. The public report lives in Docs/Windows-QA.md.
+Windows/TEST-RESULTS.md
