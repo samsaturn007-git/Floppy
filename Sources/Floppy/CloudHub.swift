@@ -7,6 +7,20 @@ import SwiftUI
   static let shared = CloudHub()
   let disk = CloudDisk.standard
   @Published private(set) var accounts = [DriveAccount]()
+  @Published private(set) var volume =
+    (try? FinderVolume(UserDefaults.standard.string(forKey: "cloudVolume") ?? "")) ?? .standard
+  @Published var openAfterMount = UserDefaults.standard.object(forKey: "cloudOpen") as? Bool ?? true {
+    didSet { UserDefaults.standard.set(openAfterMount, forKey: "cloudOpen") }
+  }
+  @Published var preferredAccount = UserDefaults.standard.string(forKey: "cloudHome") ?? "" {
+    didSet { UserDefaults.standard.set(preferredAccount, forKey: "cloudHome") }
+  }
+  @Published var cacheDays: Int = {
+    let days = UserDefaults.standard.integer(forKey: "cloudCacheDays")
+    return CloudDisk.cacheDurations.contains(days) ? days : 7
+  }() {
+    didSet { UserDefaults.standard.set(cacheDays, forKey: "cloudCacheDays") }
+  }
   @Published private(set) var connected = false {
     didSet {
       if !connected {
@@ -81,6 +95,28 @@ import SwiftUI
     return "No uploads queued"
   }
 
+  var homeAccount: DriveAccount? {
+    accounts.first { $0.id.uuidString == preferredAccount }
+  }
+
+  func openInFinder(root: Bool = false) {
+    guard connected else { return }
+    let target = root ? disk.mount : homeAccount.map { disk.mount.child($0.name) } ?? disk.mount
+    if !NSWorkspace.shared.open(target) { error = "Couldn’t open this folder in Finder." }
+  }
+
+  func rename(_ newVolume: FinderVolume) {
+    guard newVolume != volume, busy == nil, !indexing else { return }
+    perform("Renaming Cloud Drive…") { [self] in
+      let remount = connected
+      // A refused eject (open file, pending upload) leaves both names unchanged.
+      if remount { try await stop() }
+      volume = newVolume
+      UserDefaults.standard.set(newVolume.name, forKey: "cloudVolume")
+      if remount { try await start(show: false) }
+    }
+  }
+
   func networkChanged(online: Bool) {
     let restored = !self.online && online
     self.online = online
@@ -113,10 +149,13 @@ import SwiftUI
       do { offlineCopies = try disk.recoverOfflineCopies() }
       catch { self.error = error.localizedDescription }
       connected = disk.mounted
+      if homeAccount == nil { preferredAccount = "" }
       guard !accounts.isEmpty else { return }
       monitor()
       if connected && disk.legacyMount {
         error = "This older mount can be accessed by other Mac users. After uploads finish, eject and remount to use a private connection."
+      } else if connected && disk.showsRawServer {
+        error = "Finder is showing an older connection. After uploads finish, eject and remount to use your drive name."
       }
       if !connected && UserDefaults.standard.bool(forKey: "cloudReconnect") {
         connect(show: false)
@@ -239,11 +278,15 @@ import SwiftUI
     let drive = disk
     let size = limit
     let streaming = streamReads
-    worker = try await Task.detached { try drive.start(limit: size, streamReads: streaming) }.value
+    let label = volume
+    let days = cacheDays
+    worker = try await Task.detached {
+      try drive.start(limit: size, streamReads: streaming, volume: label, cacheDays: days)
+    }.value
     retryLaunch = false
     connected = true
     nextRefresh = .distantPast
-    if show { NSWorkspace.shared.open(disk.mount) }
+    if show && openAfterMount && pendingID == nil { openInFinder() }
   }
 
   func eject() {
@@ -364,7 +407,7 @@ import SwiftUI
     }
     signInURL = nil
     finishingSignIn = true
-    busy = "Opening \(item.name) in Finder…"
+    busy = "Mounting \(volume.name)…"
     do { try await start(show: true) } catch {
       // The account was saved and verified. A mount retry must not register it twice.
       self.error =
@@ -388,6 +431,7 @@ import SwiftUI
         fileCount = 0
       }
       accounts = try await Task.detached { try drive.remove(item) }.value
+      if homeAccount == nil { preferredAccount = "" }
       retryLaunch = false
       if accounts.isEmpty {
         UserDefaults.standard.set(false, forKey: "cloudReconnect")
@@ -575,6 +619,8 @@ import SwiftUI
     let sync = model.drives.filter(\.sync).map(\.url)
     let size = limit
     let streaming = streamReads
+    let label = volume
+    let days = cacheDays
     busy = "Moving files to \(account.name)…"
     model.run("Verifying cloud copies") { control, db in
       var started: Process?
@@ -593,7 +639,7 @@ import SwiftUI
       try check(names.count == items.count, "Select files with different names for this upload.")
       if !drive.mounted {
         try control.tick(0, "Mounting Cloud Drive")
-        started = try drive.start(limit: size, streamReads: streaming)
+        started = try drive.start(limit: size, streamReads: streaming, volume: label, cacheDays: days)
       }
       for (part, file) in zip(parts, items) {
         let cloud = try drive.upload(file, to: account, batch: batch, progress: control.tick)

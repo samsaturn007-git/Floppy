@@ -283,6 +283,23 @@ final class DriveRead {
   }
 }
 
+struct FinderVolume: Equatable {
+  let name: String
+  static let standard = FinderVolume()
+  private init() { name = "Floppy" }
+
+  init(_ input: String) throws {
+    let value = input.trimmingCharacters(in: .whitespaces).precomposedStringWithCanonicalMapping
+    try check(!value.isEmpty && value.utf8.count <= 64 &&
+      value.allSatisfy { $0.isLetter || $0.isNumber || " -_".contains($0) } &&
+      value.contains { $0.isLetter || $0.isNumber },
+      "Use letters, numbers, spaces, hyphens or underscores. Include a letter or number and keep the name within 64 bytes.")
+    name = value
+  }
+
+  var export: String { "/" + name }
+}
+
 struct CloudDisk {
   let root: URL
   let binary: URL
@@ -690,6 +707,10 @@ struct CloudDisk {
 
   // Avoid stat() on a busy or disconnected network volume.
   var mounted: Bool { mountedVolume != nil }
+  var showsRawServer: Bool {
+    guard let volume = mountedVolume else { return false }
+    return volume.f_flags & UInt32(MNT_DONTBROWSE) == 0
+  }
   var legacyMount: Bool {
     guard var volume = mountedVolume else { return false }
     return withUnsafeBytes(of: &volume.f_mntfromname) {
@@ -732,6 +753,7 @@ struct CloudDisk {
     let device: Int32
     let kind: Int32
     var socket: UUID?
+    var volumeName: String?
   }
 
   // Keep the address short enough for sockaddr_un. Use a new private directory
@@ -777,7 +799,10 @@ struct CloudDisk {
     let type = withUnsafeBytes(of: &volume.f_fstypename) {
       String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
     }
-    let expected = owner.socket.map { "<" + Self.socketURL($0).path + ">:/" } ?? "localhost:/"
+    // Older private mounts exported "/" without a label.
+    let expected = owner.socket.map {
+      "<" + Self.socketURL($0).path + ">:/" + (owner.volumeName ?? "")
+    } ?? "localhost:/"
     return type == "nfs" && source == expected
   }
 
@@ -790,7 +815,11 @@ struct CloudDisk {
     clearOwner()
   }
 
-  func start(limit: Int, streamReads: Bool = false) throws -> Process {
+  static let cacheDurations = [1, 3, 7, 14, 30]
+
+  func start(limit: Int, streamReads: Bool = false, volume: FinderVolume = .standard,
+             cacheDays: Int = 7) throws -> Process {
+    try check(Self.cacheDurations.contains(cacheDays), "Choose a supported cache duration.")
     try detachStoppedMount()
     try check(!mounted, "Cloud Drive is already mounted. Eject it in Finder before reconnecting.")
     try prepare()
@@ -820,34 +849,37 @@ struct CloudDisk {
     var started = false
     defer { if !started { Self.removeSocket(socketID) } }
     try Self.secureDirectory(socket.parent)
+    // Finder would otherwise group the volume under the raw "<" socket server.
+    // The export name supplies the volume label without changing the mount path.
     var mountOptions =
-      "noexec,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache"
+      "nobrowse,noexec,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache"
     // NFS opens a fresh handle for each read. In streaming mode, larger reads
     // reduce provider round trips without creating a persistent cache file.
     if streamReads { mountOptions += ",rsize=1048576" }
     let p = try task(
       [
         "nfsmount", "floppy:", mount.path, "--addr", socket.path,
-        "-o", mountOptions,
+        "--nfs-mount-path", volume.export, "-o", mountOptions,
         "--vfs-cache-mode", streamReads ? "writes" : "full",
         "--vfs-cache-max-size", "\(limit)Gi", "--vfs-cache-max-age",
-        "168h",
+        "\(cacheDays * 24)h",
         "--vfs-cache-min-free-space", "1Gi", "--vfs-cache-poll-interval", "10s",
         "--vfs-write-back", "2s", "--buffer-size", "0", "--vfs-fast-fingerprint",
         "--vfs-read-chunk-size", "1Mi", "--vfs-read-chunk-size-limit", "1Mi", "--vfs-read-ahead",
         "0",
         "--poll-interval", "5s", "--dir-cache-time", "10s", "--umask", "077",
       ], using: items)
+    p.environment?["FLOPPY_EXPORT"] = volume.export
     p.environment?["FLOPPY_STATUS_DIR"] = root.path
     p.environment?["FLOPPY_REMOTES"] = items.map(\.remote).joined(separator: " ")
     p.terminationHandler = { _ in Self.removeSocket(socketID) }
     try p.run()
     for _ in 0..<300 {
       if !p.isRunning { break }
-      if let volume = mountedVolume {
+      if let mounted = mountedVolume {
         let owner = MountOwner(
-          pid: p.processIdentifier, device: volume.f_fsid.val.0, kind: volume.f_fsid.val.1,
-          socket: socketID)
+          pid: p.processIdentifier, device: mounted.f_fsid.val.0, kind: mounted.f_fsid.val.1,
+          socket: socketID, volumeName: volume.name)
         started = true
         // Recording a recovery hint must never interrupt a newly mounted writer.
         try? JSONEncoder().encode(owner).write(to: ownerFile, options: .atomic)

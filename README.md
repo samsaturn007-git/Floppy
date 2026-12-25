@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0/Floppy-1.1.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><strong>Download EXE</strong></a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#mac-demo">Watch demo</a> &nbsp;·&nbsp;
@@ -92,7 +92,9 @@ The film uses Floppy’s Mac interface with sample files, storage figures, and a
 
 ## From the menu bar
 
-Click the bird on your Mac to scan a folder, check a transfer, or restore a file. Open **Sharing** to send a readable copy or create an encrypted package. Send the key separately and keep a copy somewhere safe.
+Right-click Floppy in the Dock and choose **Move to Menu Bar**. Floppy hides its window and Dock icon while transfers, automations and mounted drives keep running. Click the bird to reopen Floppy, check uploads, mount or eject your drive, or choose **Show in Dock**. **Quit Floppy** exits the app.
+
+Choose **Cloud Drive → Rename** to name the Finder volume. Drag the named drive from **Finder & Spotlight** to Finder Favorites. Choose which account opens first and how long to keep unused cache files. [Mac setup guide](Docs/Mac.md#new-in-110)
 
 <img src="Docs/Media/desktop.webp" width="100%" alt="Floppy in Mac dark mode. The Sharing workspace offers encrypted files, readable copies, and offline recovery. The menu bar panel shows free space, mounted drives, and quick actions.">
 
@@ -108,12 +110,12 @@ Click the bird on your Mac to scan a folder, check a transfer, or restore a file
 ## Install
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.0.0 for Mac · Universal DMG"></a>
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0/Floppy-1.1.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.1.0 for Mac · Universal DMG"></a>
   &nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.png" width="332" alt="Download Floppy for Windows · x64 EXE · Preview 1"></a>
 </p>
 
-**[Mac 1.0.0](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.0.0)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg.sha256).
+**[Mac 1.1.0](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0/Floppy-1.1.0.dmg.sha256).
 
 **[Windows x64 Preview 1](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.0.0-windows-preview.1)** · Run the unsigned installer and open Floppy from Start. Install [WinFsp](https://winfsp.dev/rel/) for drive mounting. [Verify the EXE](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe.sha256).
 

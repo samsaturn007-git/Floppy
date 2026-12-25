@@ -110,7 +110,6 @@ struct Preferences: View {
   @AppStorage("pauseCostly") var pauseCostly = false
   @AppStorage("speed") var speed = 0
   @AppStorage("previewMiB") var previewMiB = 32
-  @AppStorage("showMenu") var show = true
   @AppStorage("autoMeasureStorage") var autoMeasureStorage = true
   @AppStorage("autoScanFolder") var autoScan = true
   @AppStorage("watchRoot") var watch = ""
@@ -132,7 +131,6 @@ struct Preferences: View {
             } label: {
               Label("Appearance", systemImage: "circle.lefthalf.filled")
             }
-            Toggle("Show in menu bar", systemImage: "menubar.rectangle", isOn: $show)
             DesktopOptions()
           }
         case .files:
@@ -207,14 +205,13 @@ struct Preferences: View {
                   "Reset Preferences")
               else { return }
               UserDefaults.standard.set(false, forKey: "tray")
-              UserDefaults.standard.set(true, forKey: "dock")
+              DesktopPresence.shared.select(.both)
               appearance = .dark
               autoMeasureStorage = true
               autoScan = true
               pauseCostly = false
               speed = 0
               previewMiB = 32
-              show = true
               watch = ""
             }
           }
@@ -223,12 +220,6 @@ struct Preferences: View {
         .scrollContentBackground(.hidden).id(tab)
     }.background(WorkspaceBackground(scene: .ribbons)).frame(width: 520, height: 520)
       .onChange(of: appearance) { appearance.apply() }
-      .onChange(of: show) {
-        if !show {
-          UserDefaults.standard.set(true, forKey: "dock")
-          FloppyDock.setVisible(true)
-        }
-      }
       .onChange(of: autoMeasureStorage) {
         if autoMeasureStorage { m.measureStorage() }
         else if m.diskTask != nil { m.stopStorage() }
@@ -253,6 +244,8 @@ struct Help: View {
     "Navigation — Use View to open any page or connected location. Press ⌃⌘S to show or hide the sidebar. In Edit, use ⌥⌘Z to undo the last file move. Use ⌘Z to undo typing.",
     "Find a file — Choose Scan Folder in Overview. Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
     "Cloud Drive — Choose Add Account to mount Google Drive or another provider in Finder. Save inside an account folder. Apps running as you can access mounted files. Edits and deletions affect your provider.",
+    "Menu bar — Right-click the Dock icon and choose Move to Menu Bar. Click the bird to reopen Floppy, restore the Dock icon or quit.",
+    "Finder drive — Choose Cloud Drive → Rename to name the volume. Drag its name under Finder & Spotlight to Finder Favorites. Choose an account to open by default.",
     "Cloud saves — Check the upload queue in Overview or the menu bar. Refresh Drive checks for changes and retries failed uploads. Use Unsent copies → Save As to keep a complete cached edit. Wait for pending saves before ejecting.",
     "Video and Spotlight — In Cloud Drive, choose Play Movie to stream or Edit Movie to trim a new clip. Enable Spotlight for filename search and updates every three hours.",
     "Offline copies — Choose Keep Offline in Cloud Drive to save a read-only snapshot within your budget. Open it from Saved files after ejecting. To reduce local disk use while online, eject the drive and enable streaming under Local cache.",

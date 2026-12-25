@@ -516,6 +516,20 @@ typealias Local<T> = SwiftUI.State<T>
   }
 
   @MainActor static func main() async throws {
+    let suite = "local.floppy.checks." + UUID().uuidString
+    let defaults = UserDefaults(suiteName: suite)!
+    defer { defaults.removePersistentDomain(forName: suite) }
+    try check(DesktopMode(defaults: defaults) == .both, "Unexpected initial desktop mode")
+    defaults.set(false, forKey: "showMenu")
+    defaults.set(false, forKey: "dock")
+    try check(DesktopMode(defaults: defaults) == .menu, "Lost both Floppy controls")
+    for mode in DesktopMode.allCases {
+      mode.save(to: defaults)
+      try check(DesktopMode(defaults: defaults) == mode &&
+        (defaults.bool(forKey: "dock") || defaults.bool(forKey: "showMenu")),
+        "Desktop mode failed to persist")
+    }
+    print("PASS desktop mode migration, persistence and reachable controls")
     var cloud = CloudForm(
       provider: .s3, address: "https://example.invalid/bucket/", username: "demo",
       password: "generated", token: "temporary")

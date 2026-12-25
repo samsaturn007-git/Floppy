@@ -5,6 +5,7 @@ import SwiftUI
 struct CloudDrivePage: View {
   @ObservedObject private var hub = CloudHub.shared
   @Local private var adding = false
+  @Local private var renaming = false
   @AppStorage("cloudReconnect") private var reconnect = false
   private var locked: Bool { hub.busy != nil || hub.indexing }
 
@@ -13,7 +14,8 @@ struct CloudDrivePage: View {
       WorkspaceBanner(
         identity: .page(.cloudDrive),
         title: hub.accounts.isEmpty
-          ? "Your files in Finder" : hub.connected ? "Mounted in Finder" : "Drive not mounted",
+          ? "Your files in Finder" : hub.volume.name,
+        detail: hub.accounts.isEmpty ? "" : hub.connected ? "Mounted in Finder" : "Drive not mounted",
         roomy: hub.accounts.isEmpty)
       if !hub.accounts.isEmpty {
         HStack {
@@ -22,11 +24,10 @@ struct CloudDrivePage: View {
             .foregroundStyle(hub.needsAttention ? FloppyStyle.amber : FloppyStyle.link)
             .fixedSize(horizontal: false, vertical: true)
           Spacer()
+          Button("Rename…", systemImage: "pencil") { renaming = true }.disabled(locked)
           if hub.connected {
-            Button("Open in Finder", systemImage: "folder") {
-              NSWorkspace.shared.open(hub.disk.mount)
-            }
-            .buttonStyle(WorkspaceAction()).disabled(hub.busy != nil)
+            Button("Open in Finder", systemImage: "folder") { hub.openInFinder() }
+              .buttonStyle(WorkspaceAction()).disabled(hub.busy != nil)
             Button("Eject", systemImage: "eject") { hub.eject() }.disabled(locked)
           } else {
             Button("Mount in Finder", systemImage: "externaldrive") { hub.connect() }
@@ -52,6 +53,14 @@ struct CloudDrivePage: View {
         }
       }
       accounts
+      if hub.accounts.isEmpty {
+        HStack {
+          Label(hub.volume.name, systemImage: "externaldrive.badge.icloud")
+            .lineLimit(1).truncationMode(.middle)
+          Spacer()
+          Button("Rename…", systemImage: "pencil") { renaming = true }.disabled(locked)
+        }.padding(16).card()
+      }
       if !hub.accounts.isEmpty {
         ResponsiveColumns {
           VStack(alignment: .leading, spacing: 14) {
@@ -79,6 +88,9 @@ struct CloudDrivePage: View {
       }
     }
     .onAppear { if !hub.accounts.isEmpty { hub.poll() } }
+    .sheet(isPresented: $renaming) {
+      RenameVolume(hub: hub, name: hub.volume.name).sheetStyle()
+    }
     .sheet(isPresented: $adding) { AddCloudAccount(hub: hub).sheetStyle() }
     .sheet(item: $hub.editing) { ClipEditor(url: $0.id, autoplay: $0.autoplay).sheetStyle() }
     .sheet(item: $hub.preview) { copy in
@@ -216,6 +228,29 @@ struct CloudDrivePage: View {
   private var options: some View {
     VStack(alignment: .leading, spacing: 12) {
       Label("Finder & Spotlight", systemImage: "magnifyingglass").font(.headline)
+      if hub.connected {
+        Label(hub.volume.name, systemImage: "externaldrive.fill")
+          .lineLimit(1).truncationMode(.middle).font(.headline)
+          .foregroundStyle(FloppyStyle.link)
+          .padding(.horizontal, 12).padding(.vertical, 8)
+          .background(FloppyStyle.link.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
+          .onDrag { NSItemProvider(object: hub.disk.mount as NSURL) }
+          .accessibilityHint("Drag to Favorites in the Finder sidebar")
+        Text("Drag the drive above to Favorites in the Finder sidebar for quick access.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if hub.homeAccount != nil {
+          Button("Open Drive Root", systemImage: "folder") { hub.openInFinder(root: true) }
+            .disabled(hub.busy != nil)
+        }
+      }
+      Picker("Open in Finder", selection: $hub.preferredAccount) {
+        Text("Drive root").tag("")
+        ForEach(hub.accounts) { account in
+          Text(account.name).tag(account.id.uuidString)
+        }
+      }.disabled(locked)
+      Toggle("Open Finder after a manual mount", isOn: $hub.openAfterMount)
+      Divider()
       Toggle("Mount at launch and resume uploads", isOn: $reconnect)
       if reconnect {
         LoginOption()
@@ -282,10 +317,15 @@ struct CloudDrivePage: View {
           }.tint(FloppyStyle.amber)
         }
       }
+      Picker("Keep unused cache for", selection: $hub.cacheDays) {
+        ForEach(CloudDisk.cacheDurations, id: \.self) { days in
+          Text(days == 1 ? "1 day" : "\(days) days").tag(days)
+        }
+      }.disabled(hub.connected || locked)
       Toggle("Stream reads without keeping new cache copies", isOn: $hub.streamReads)
         .toggleStyle(.switch).controlSize(.small).disabled(hub.connected || locked)
       Text(
-        "Streaming saves local space when reading online. Saves still use disk space until uploaded and can exceed the cache target. Eject to change cache settings."
+        "Unused copies can expire sooner if space runs low. Streaming saves space on new reads. Pending saves can exceed the target and stay until uploaded. Eject to change cache settings."
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       if let c = hub.cache, !c.recent.isEmpty {
@@ -517,7 +557,7 @@ struct AddCloudAccount: View {
         .help("Floppy uses the provider or folder name and numbers extra accounts automatically.")
         Divider()
         Text(
-          "Connecting opens the drive in Finder. Apps running as you can access mounted files. Edits and deletions sync to the cloud. Cached files stay on this Mac."
+          "Connecting mounts the drive in Finder. Apps running as you can access mounted files. Edits and deletions sync to the cloud. Cached files stay on this Mac."
         )
         .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
         if let error {
@@ -567,5 +607,43 @@ private extension DriveProvider {
     case .webDAV: FloppyStyle.slate
     case .dropbox, .box: Scenery.prism.palette.accent
     }
+  }
+}
+
+private struct RenameVolume: View {
+  @ObservedObject var hub: CloudHub
+  @Local var name: String
+  @Environment(\.dismiss) private var dismiss
+
+  private var candidate: FinderVolume? { try? FinderVolume(name) }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 14) {
+      Label("Rename Cloud Drive", systemImage: "externaldrive.badge.icloud").font(.title2.bold())
+      TextField("Finder volume name", text: $name)
+        .textFieldStyle(.roundedBorder).controlSize(.large)
+      if candidate == nil {
+        Text("Include a letter or number. Spaces, hyphens and underscores are allowed. Limit the name to 64 bytes.")
+          .foregroundStyle(FloppyStyle.amber)
+      } else {
+        Text("This changes the name in Finder. Account folders, cloud files and existing shortcuts stay in place.")
+          .foregroundStyle(.secondary)
+      }
+      if hub.connected {
+        Text("Close open files first. Floppy will eject and reconnect the drive. Pending uploads prevent ejection.")
+          .foregroundStyle(.secondary)
+      }
+      HStack {
+        Button("Use Default") { name = FinderVolume.standard.name }
+        Spacer()
+        Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button(hub.connected ? "Rename & Remount" : "Rename") {
+          guard let candidate else { return }
+          hub.rename(candidate)
+          dismiss()
+        }.keyboardShortcut(.defaultAction)
+          .disabled(candidate == nil || candidate == hub.volume || hub.busy != nil || hub.indexing)
+      }
+    }.padding(22).frame(width: 440)
   }
 }

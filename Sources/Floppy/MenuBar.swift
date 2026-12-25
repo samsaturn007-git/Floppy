@@ -42,6 +42,7 @@ private struct MenuStorageBar: ProgressViewStyle {
 struct Tray: View {
   @EnvironmentObject var m: Model
   @ObservedObject private var hub = CloudHub.shared
+  @ObservedObject private var presence = DesktopPresence.shared
   @Environment(\.openWindow) var open
   @Local private var targeted = false
   @Local var reviewingDownloads = false
@@ -53,6 +54,7 @@ struct Tray: View {
     // Wait for the window to become key before presenting a file picker.
     DispatchQueue.main.async {
       let window = NSApp.windows.first { $0.identifier?.rawValue == "main" }
+      if window?.isMiniaturized == true { window?.deminiaturize(nil) }
       window?.makeKeyAndOrderFront(nil)
       guard window?.attachedSheet == nil else { return }
       action()
@@ -189,15 +191,37 @@ struct Tray: View {
           Button {
             show { m.route = .page(.cloudDrive) }
           } label: {
-            row("Cloud Drive", Page.cloudDrive.icon, shortcut: hub.shortStatus)
+            row(hub.accounts.isEmpty ? "Cloud Drive" : hub.volume.name, Page.cloudDrive.icon,
+                shortcut: hub.busy == nil ? hub.shortStatus : "Working…")
           }.buttonStyle(RowButton()).help(hub.status)
           if hub.connected {
             Button {
-              NSWorkspace.shared.open(hub.disk.mount)
+              hub.openInFinder()
             } label: {
               Image(systemName: "folder").frame(width: 32, height: 32)
             }.buttonStyle(RowButton()).disabled(hub.busy != nil)
               .accessibilityLabel("Open Cloud Drive in Finder").help("Open Cloud Drive in Finder")
+            Button {
+              hub.eject()
+            } label: {
+              Image(systemName: "eject").frame(width: 28, height: 32)
+            }.buttonStyle(RowButton()).disabled(hub.busy != nil || hub.indexing)
+              .accessibilityLabel("Eject Cloud Drive").help("Eject Cloud Drive")
+          } else if !hub.accounts.isEmpty {
+            Button {
+              show {
+              m.route = .page(.cloudDrive)
+              hub.connect()
+            }
+            } label: {
+              Image(systemName: "power").frame(width: 32, height: 32)
+            }.buttonStyle(RowButton()).disabled(hub.busy != nil)
+              .accessibilityLabel("Mount Cloud Drive").help("Mount Cloud Drive")
+          }
+        }
+        if hub.error != nil {
+          item("Review Cloud Drive Issue", "exclamationmark.triangle") {
+            show { m.route = .page(.cloudDrive) }
           }
         }
         if m.busy == nil {
@@ -242,6 +266,14 @@ struct Tray: View {
         item("Activity", Page.activity.icon) { show { m.route = .page(.activity) } }
       }.disabled(m.panel != nil)
       Divider().padding(.vertical, 4)
+      if presence.mode == .menu {
+        item("Show in Dock", "dock.rectangle") {
+          presence.select(.both)
+          show()
+        }
+      } else {
+        item("Move to Menu Bar", "menubar.rectangle") { presence.moveToMenuBar() }
+      }
       SettingsLink { row("Settings…", "gearshape", shortcut: "⌘,") }.buttonStyle(RowButton())
       item("Quit Floppy", "power", shortcut: "⌘Q") { NSApp.terminate(nil) }
     }

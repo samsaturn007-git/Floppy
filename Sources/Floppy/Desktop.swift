@@ -97,24 +97,58 @@ struct KeyControls: View {
   }
 }
 
-@MainActor
-enum FloppyDock {
-  static func setVisible(_ visible: Bool) {
-    // Leave the Dock tile to macOS so the running icon follows the system icon style.
-    let policy: NSApplication.ActivationPolicy = visible ? .regular : .accessory
-    if NSApp.activationPolicy() != policy { NSApp.setActivationPolicy(policy) }
+enum DesktopMode: String, CaseIterable {
+  case both = "Dock and Menu Bar"
+  case menu = "Menu Bar Only"
+  case dock = "Dock Only"
+
+  init(defaults: UserDefaults) {
+    let dock = defaults.object(forKey: "dock") as? Bool ?? true
+    let menu = defaults.object(forKey: "showMenu") as? Bool ?? true
+    // Repair old preferences that left both entry points disabled.
+    self = !dock ? .menu : menu ? .both : .dock
+  }
+
+  func save(to defaults: UserDefaults) {
+    defaults.set(self != .dock, forKey: "showMenu")
+    defaults.set(self != .menu, forKey: "dock")
+  }
+}
+
+@MainActor final class DesktopPresence: ObservableObject {
+  static let shared = DesktopPresence()
+  @Published private(set) var mode = DesktopMode(defaults: .standard)
+
+  func select(_ value: DesktopMode) {
+    let policy: NSApplication.ActivationPolicy = value == .menu ? .accessory : .regular
+    guard NSApp.activationPolicy() == policy || NSApp.setActivationPolicy(policy) else { return }
+    value.save(to: .standard)
+    mode = value
+  }
+
+  func moveToMenuBar() {
+    select(.menu)
+    guard mode == .menu else { return }
+    // Keep any review or sheet intact, including unsaved changes.
+    for window in NSApp.windows where window.isVisible && window.canBecomeMain {
+      window.orderOut(nil)
+    }
   }
 }
 
 struct DesktopOptions: View {
   @AppStorage("tray") var tray = false
-  @AppStorage("dock") var dock = true
-  @AppStorage("showMenu") var showMenu = true
+  @ObservedObject private var presence = DesktopPresence.shared
   var body: some View {
-    Toggle("Show Dock icon", systemImage: "dock.rectangle", isOn: $dock).onChange(of: dock) {
-      if !dock { showMenu = true }
-      FloppyDock.setVisible(dock)
+    Picker(selection: Binding(get: { presence.mode }, set: presence.select)) {
+      ForEach(DesktopMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+    } label: {
+      Label("Show Floppy in", systemImage: "menubar.rectangle")
     }
+    Text(presence.mode == .menu
+         ? "Floppy starts in the menu bar. Click the bird to reopen the window or quit."
+         : "Closing the window keeps Floppy running. Choose Move to Menu Bar from the Dock to hide both the window and Dock icon.")
+      .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     Toggle(
       "Show drop tray at the top of the screen", systemImage: "tray.and.arrow.down", isOn: $tray)
     LoginOption()

@@ -1,10 +1,10 @@
 <img src="../Sources/Floppy/Resources/FloppyBird.png" width="108" alt="Floppy bird outline">
 
-# Floppy for Mac · 1.0.0
+# Floppy for Mac · 1.1.0
 
 Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable drive in Finder. Floppy fetches file data on demand, caches it locally and sends your saves back to the account you picked. Local tools for finding large files, making verified copies and restoring them work offline without an account.
 
-**[Download Floppy 1.0.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-1.0.0.dmg)** · Build 25 for Apple silicon and Intel, macOS 26.2 or later. Open the DMG and drag Floppy into Applications.
+**[Download Floppy 1.1.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0/Floppy-1.1.0.dmg)** · Build 26 for Apple silicon and Intel, macOS 26.2 or later. To upgrade, finish uploads, eject the old drive and quit Floppy. Open the DMG and drag Floppy into Applications.
 
 The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [compatibility and testing](#compatibility-and-testing) before using the app with important files.
 
@@ -35,6 +35,13 @@ Open **Space Map** in the sidebar or the center of the **Disk usage** chart. Eac
 **Overview → Suggestions** uses local file details to identify large apps, older installers, files to archive and loose files to organize. Sizes describe the items under review. They do not guarantee free space. A size match only suggests a duplicate check. Comparing contents requires approval. Review a suggestion, narrow the results or use **Review All** for the visible files. Nothing is removed by scanning.
 
 Use **Sort** and **Group** in the file browser, Applications, drive and vault views or Activity. Unfinished jobs stay visible above filtered receipts. **Settings → Desktop** offers **Dark Mode**, **Light Mode** and **System**. **Settings → Privacy & recovery → Vault previews** limits the in-memory cache of encrypted blocks. It clears on lock.
+
+## New in 1.1.0
+
+- Right-click the Dock icon and choose **Move to Menu Bar**. The window and Dock icon disappear. Transfers, scheduled work and Cloud Drive stay active. Click the bird, then click the Floppy heading to reopen the window. **Show in Dock** restores the icon. **Quit Floppy** checks for active work and exits.
+- **Settings → Desktop → Show Floppy in** offers **Dock and Menu Bar**, **Menu Bar Only** and **Dock Only**. Menu Bar Only starts without opening the workspace. Turn on **Launch at login** to start this way each time you sign in.
+- **Cloud Drive → Rename** sets the Finder volume name. Close open files and wait for pending uploads before renaming a mounted drive. Choose **Use Default** to return to Floppy. The old `<` server entry disappears after ejecting the previous version’s mount. Drag the named drive under **Finder & Spotlight** into Finder Favorites to pin it.
+- **Finder & Spotlight** lets you open a preferred account or the drive root, and choose whether a manual mount opens Finder. **Local cache** offers 1, 3, 7, 14 or 30 days of retention for unused copies. Eject before adjusting it. [Cloud Drive details](CloudDrive.md#everyday-use)
 
 ## New in 1.0.0
 
@@ -115,7 +122,7 @@ Test with `tools/list`. The helper uses JSON-RPC on standard input and output. R
 
 ## Compatibility and testing
 
-Floppy 1.0.0 targets macOS 26.2 and later. Testing used one Apple silicon Mac running macOS 27.2.1. Selected Intel checks ran under Rosetta. The minimum macOS version, a second physical Mac, and Intel hardware still need testing.
+Floppy 1.1.0 targets macOS 26.2 and later. Testing used one Apple silicon Mac running macOS 27.3.1. Selected Intel checks ran under Rosetta. The minimum macOS version, a second physical Mac, and Intel hardware still need testing.
 
 - **Files and recovery** — Tests covered 10,000 small files, interrupted copies, name collisions, restoring from Trash, and recovery with the standalone reader. Keep an independent backup. Emptying Trash or changing a file outside Floppy can prevent undo.
 - **Cloud Drive** — [Provider checks](CloudDrive.md#verification) covered mounted reads, edits, remounting, and recovery of pending writes. Test your own setup with disposable files before relying on it. A physical reboot during an upload and prolonged professional editing sessions still need validation.
@@ -124,7 +131,7 @@ Floppy 1.0.0 targets macOS 26.2 and later. Testing used one Apple silicon Mac ru
 
 ## Build and verify
 
-Use an Apple silicon Mac with matching Command Line Tools or Xcode selected. The default build targets the current architecture. Run `FLOPPY_UNIVERSAL=1 Scripts/build.sh` for both Apple silicon and Intel. The Intel build has not been tested on hardware. The tested toolchain was Swift 6.4.2 with the macOS 27.2 SDK and a 26.2 deployment target. Open Package.swift in Xcode to edit or debug. Use the scripts from the source root for the bundled app, icon, reader and helpers. Output defaults to `dist`. Set `FLOPPY_DIST` to an absolute directory to build and package a separate copy. Use that directory in the checksum and open commands below. Quit the previous build before replacing it. Keep macOS security checks enabled.
+Use an Apple silicon Mac with matching Command Line Tools or Xcode selected. The default build targets the current architecture. Run `FLOPPY_UNIVERSAL=1 Scripts/build.sh` for both Apple silicon and Intel. After testing the universal build, run `Scripts/package-dmg.sh` to create and verify the versioned DMG and its SHA-256 file. The Intel build has not been tested on hardware. The tested toolchain was Swift 6.4.4 with the macOS 27.3 SDK and a 26.2 deployment target. Open Package.swift in Xcode to edit or debug. Use the scripts from the source root for the bundled app, icon, reader and helpers. Output defaults to `dist`. Set `FLOPPY_DIST` to an absolute directory to build and package a separate copy. Use that directory in the checksum and open commands below. Quit the previous build before replacing it. Keep macOS security checks enabled.
 
 ```sh
 Scripts/build.sh

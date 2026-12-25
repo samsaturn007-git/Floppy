@@ -111,3 +111,11 @@
  		out = bytes.TrimSpace(out)
  		err = fmt.Errorf("%s: failed to mount NFS volume: %v", out, err)
  		return
+--- a/cmd/serve/nfs/handler.go
++++ b/cmd/serve/nfs/handler.go
+@@ -75,1 +75,4 @@
+-	if cleaned == "/" {
++	// The named export is an alias for the combined root. Never select
++	// an account subdirectory just because it shares the volume name.
++	export := os.Getenv("FLOPPY_EXPORT")
++	if cleaned == "/" || cleaned == export {

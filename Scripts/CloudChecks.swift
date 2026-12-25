@@ -577,7 +577,7 @@ func reveal(_ url: URL) {}
     try disk.eject()
     worker.waitUntilExit()
     try check(try Data(contentsOf: disk.offlineFile(copy)) == bytes, "Offline copy changed after eject.")
-    let fresh = try disk.start(limit: 1, streamReads: true)
+    let fresh = try disk.start(limit: 1, streamReads: true, volume: FinderVolume("Archive"))
     try check(try Data(contentsOf: original) == bytes, "The shortcut broke after remount.")
     try entry.restore(db)
     try check(try Stamp(original).key == item.stamp.key && Data(contentsOf: original) == bytes
@@ -630,6 +630,11 @@ func reveal(_ url: URL) {}
       try await googleFixture(disk)
       return
     }
+    for invalid in ["", "   ", "<", "..", "../Files", "a:b", "X,Y", "A\nB", String(repeating: "x", count: 65)] {
+      try check((try? FinderVolume(invalid)) == nil, "Accepted an invalid Finder name")
+    }
+    let renamed = try FinderVolume("  A One  ")
+    try check(renamed.name == "A One", "Unexpected Finder name")
     try checkFinderMetadata(root.child("Finder fixture"))
     let a = root.child("one")
     let b = root.child("two")
@@ -789,8 +794,11 @@ func reveal(_ url: URL) {}
     offline = nil
     try check(!snapshot.exists && recent.file.exists, "Temporary preview cleanup damaged the cache")
     print("PASS independent offline preview after eject and temporary file cleanup")
-    let next = try disk.start(limit: 1)
-    let nextDirectory = try checkPrivateMount(disk, next)
+    let next = try disk.start(limit: 1, volume: renamed, cacheDays: 3)
+    let nextDirectory = try checkPrivateMount(disk, next, name: renamed.name)
+    try check(try Data(contentsOf: url) == Data("Hello Disk".utf8),
+              "Renaming to an account label broke the combined root")
+    print("PASS custom Finder volume, stable paths and cache across rename")
     try check(nextDirectory != privateDirectory, "Private socket directory was reused")
     try Data("resume me".utf8).write(to: disk.mount.child("B/pending.txt"))
     try check(try DriveCache(root: disk.cache).pending > 0, "expected pending write")
@@ -809,8 +817,9 @@ func reveal(_ url: URL) {}
       "restart recovery")
     try disk.eject()
     final.waitUntilExit()
-    let crashed = try disk.start(limit: 1)
-    let crashDirectory = try checkPrivateMount(disk, crashed)
+    let custom = try FinderVolume("Studio 2")
+    let crashed = try disk.start(limit: 1, volume: custom)
+    let crashDirectory = try checkPrivateMount(disk, crashed, name: custom.name)
     try check(!disk.stoppedMount, "Live helper classified as stopped")
     let draft = Data(repeating: 0x5a, count: 131_077)
     try draft.write(to: disk.mount.child("B/crash.bin"))

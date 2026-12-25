@@ -54,7 +54,8 @@ private final class LocalLoginTransport: URLProtocol, @unchecked Sendable {
 }
 
 extension CloudChecks {
-  static func checkPrivateMount(_ disk: CloudDisk, _ helper: Process) throws -> URL {
+  static func checkPrivateMount(_ disk: CloudDisk, _ helper: Process,
+                                name: String = "Floppy") throws -> URL {
     struct Record: Decodable { let socket: UUID }
     let id = try JSONDecoder().decode(Record.self,
       from: Data(contentsOf: disk.root.child("MountOwner.json"))).socket
@@ -73,7 +74,11 @@ extension CloudChecks {
     let source = withUnsafeBytes(of: &volume.f_mntfromname) {
       String(cString: $0.baseAddress!.assumingMemoryBound(to: CChar.self))
     }
-    try check(source == "<" + socket.path + ">:/", "Unexpected NFS source")
+    try check(source == "<" + socket.path + ">:/" + name, "Unexpected NFS source")
+    let flags = UInt32(MNT_NODEV | MNT_NOEXEC | MNT_NOSUID | MNT_DONTBROWSE)
+    try check(volume.f_flags & flags == flags, "Raw server visible or unsafe mount options")
+    let label = try disk.mount.resourceValues(forKeys: [.volumeLocalizedNameKey])
+    try check(label.volumeLocalizedName == name, "Unexpected Finder volume name")
     func descriptors(_ flags: [String]) throws -> (Int32, String) {
       let p = Process(), output = Pipe()
       p.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")

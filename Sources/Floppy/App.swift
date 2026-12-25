@@ -12,7 +12,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
   @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
     let m = Model.shared
-    FloppyDock.setVisible(UserDefaults.standard.object(forKey: "dock") as? Bool ?? true)
+    let presence = DesktopPresence.shared
+    presence.select(presence.mode)
+    if presence.mode == .menu {
+      // SwiftUI can still present the primary window on a normal app launch.
+      // Only dismiss that initial presentation, never a later menu-bar open.
+      DispatchQueue.main.async {
+        guard presence.mode == .menu else { return }
+        NSApp.windows.first { $0.identifier?.rawValue == "main" }?.orderOut(nil)
+      }
+    }
     NSApp.servicesProvider = self
     CloudHub.shared.launch()
     m.loadApplications()
@@ -61,6 +70,17 @@ final class Delegate: NSObject, NSApplicationDelegate {
       errorPointer.pointee = error.localizedDescription as NSString
     }
   }
+
+  @MainActor func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
+    let menu = NSMenu()
+    let item = menu.addItem(withTitle: "Move to Menu Bar", action: #selector(moveToMenuBar),
+                            keyEquivalent: "")
+    item.target = self
+    item.image = NSImage(systemSymbolName: "menubar.rectangle", accessibilityDescription: nil)
+    return menu
+  }
+
+  @MainActor @objc private func moveToMenuBar() { DesktopPresence.shared.moveToMenuBar() }
 
   @MainActor func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool)
     -> Bool
@@ -134,7 +154,7 @@ enum FloppyLaunch {
 struct FloppyApp: App {
   @NSApplicationDelegateAdaptor(Delegate.self) var delegate
   @StateObject var m = Model.shared
-  @AppStorage("showMenu") var showMenu = true
+  @StateObject private var presence = DesktopPresence.shared
   @Local private var showSidebar = true
   var body: some Scene {
     Window("Floppy", id: "main") {
@@ -146,8 +166,14 @@ struct FloppyApp: App {
         }
         .containerBackground(FloppyStyle.canvas, for: .window)
     }.defaultSize(width: 1080, height: 746)
+      .defaultLaunchBehavior(presence.mode == .menu ? .suppressed : .automatic)
+      .restorationBehavior(presence.mode == .menu ? .disabled : .automatic)
       .commands { WorkspaceCommands(m: m, showSidebar: $showSidebar) }
-    MenuBarExtra(isInserted: $showMenu) {
+    MenuBarExtra(isInserted: Binding(
+      get: { presence.mode != .dock },
+      set: { inserted in
+        if !inserted { presence.select(.dock) }
+      })) {
       Tray().environmentObject(m)
     } label: {
       MenuBarIcon()
@@ -179,6 +205,11 @@ private struct WorkspaceCommands: Commands {
   private var locked: Bool { unavailable || m.busy != nil }
 
   var body: some Commands {
+    CommandGroup(after: .windowArrangement) {
+      Button("Move to Menu Bar", systemImage: "menubar.rectangle") {
+        DesktopPresence.shared.moveToMenuBar()
+      }
+    }
     CommandGroup(after: .sidebar) {
       Button(showSidebar ? "Hide Sidebar" : "Show Sidebar", systemImage: "sidebar.left") {
         showSidebar.toggle()
