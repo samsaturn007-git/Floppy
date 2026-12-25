@@ -98,14 +98,14 @@ DavLockDB "{root}/locks"
         if "--drive" in sys.argv:
             flags = ['--packaged'] if '--packaged' in sys.argv else []
             if '--stream' in sys.argv:
-                flags.append('--stream')
-                flags.extend(flag for flag in ['--intel', '--cached'] if flag in sys.argv)
+                flags.extend(flag for flag in ['--intel', '--stream', '--cached', '--game'] if flag in sys.argv)
             sp.run([str(repo/'Scripts/test-cloud-drive.sh'), *flags],cwd=repo,check=True,timeout=300,
                    env=dict(os.environ,FLOPPY_DRIVE_CA=str(root/'ca.crt'),FLOPPY_TEST_ID=account,
                             FLOPPY_TEST_PASSWORD=password,FLOPPY_DAV=str(dav),
                             FLOPPY_DAV_ROOT=str(root/'www/dav')))
             if '--stream' in sys.argv:
-                reads = [line.split() for line in (root/'requests.log').read_text().splitlines()
+                reads = [['GET', *line[4:].rsplit(' ', 3)]
+                         for line in (root/'requests.log').read_text().splitlines()
                          if line.startswith('GET /dav/')]
                 if any('unopened.dat' in row[1] for row in reads):
                     raise RuntimeError('Read an unused cloud file')
@@ -116,6 +116,20 @@ DavLockDB "{root}/locks"
                 if not 0 < count < (4 << 20):
                     raise RuntimeError('Read too much game data')
                 print(f'PASS {count} game asset bytes served, two unused 512 MiB files untouched')
+                if '--game' in flags:
+                    game = [row for row in reads if row[1].startswith('/dav/Orbit Relay/')]
+                    sectors = {row[1].split('/')[-1] for row in game if '/Levels/' in row[1]}
+                    if sectors != {'sector1.txt', 'sector1.png', 'sector2.txt', 'sector2.png'}:
+                        raise RuntimeError(f'Unexpected level downloads {sectors}')
+                    launches = [row for row in game if row[1].endswith('/MacOS/OrbitRelay')]
+                    if len(launches) != 1:
+                        raise RuntimeError(f'Expected one executable read, got {len(launches)}')
+                    assets = root/'www/dav/Orbit Relay'
+                    size = sum(f.stat().st_size for f in assets.rglob('*') if f.is_file())
+                    received = sum(int(row[3]) for row in game)
+                    if not 0 < received < size:
+                        raise RuntimeError(f'Expected fewer than {size} bytes, received {received} across {len(game)} GETs')
+                    print(f'PASS Orbit Relay received {received} bytes including retries, game size {size}, levels 3–6 untouched')
                 return
             requests = [line.split() for line in (root/'requests.log').read_text().splitlines()
                         if line.startswith("GET /dav/sparse-40GB.mov ")]

@@ -612,7 +612,7 @@ func reveal(_ url: URL) {}
         unmount.arguments = [disk.mount.path]
         if (try? unmount.run()) != nil { unmount.waitUntilExit() }
       }
-      if !disk.mounted { try? fm.removeItem(at: root) }
+      if !disk.mounted && !disk.gameDisk.mounted { try? fm.removeItem(at: root) }
     }
     if CommandLine.arguments.contains("--workspaces") {
       try await workspaceChecks(disk)

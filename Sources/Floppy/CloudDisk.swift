@@ -819,6 +819,10 @@ struct CloudDisk {
   // It has no VFS file cache, upload queue or access to the other accounts.
   var gameDisk: CloudDisk { CloudDisk(root: root.child("Game Stream"), binary: binary) }
 
+  // Launch Services can deliver a folder to a game as a document. A mount
+  // root is a volume instead, so expose exactly one ordinary child directory.
+  var streamedFolder: URL { gameDisk.mount.appendingPathComponent("Game", isDirectory: true) }
+
   func streamGame(_ game: CloudWorkspace) throws -> (Process, URL) {
     let drive = gameDisk
     try drive.detachStoppedMount()
@@ -838,14 +842,20 @@ struct CloudDisk {
     try check(mkdir(socket.parent.path, 0o700) == 0, "Couldn’t create a private game connection.")
     var started = false
     defer { if !started { Self.removeSocket(socketID) } }
+    // combine takes a space-delimited CSV list. Quote one mapping, including
+    // any spaces and literal quotes in the remote folder name.
+    try check(!game.folder.contains(where: { $0.isNewline }), "Rename this game folder without line breaks.")
+    let mapping = "Game=" + account.remote + ":" + game.folder
+    let upstream = "\"" + mapping.replacingOccurrences(of: "\"", with: "\"\"") + "\""
     let process = try task([
-      "nfsmount", account.remote + ":" + game.folder, drive.mount.path, "--addr", socket.path,
+      "nfsmount", ":combine:", drive.mount.path, "--addr", socket.path, "--combine-upstreams", upstream,
       "-o", "ro,nobrowse,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache,rsize=1048576",
       "--read-only", "--file-perms", "0500", "--dir-perms", "0500", "--umask", "077",
       "--vfs-cache-mode", "off", "--vfs-read-wait", "0", "--buffer-size", "0", "--vfs-read-chunk-size", "1Mi",
       "--vfs-read-chunk-size-limit", "1Mi", "--vfs-read-ahead", "0"
     ], using: [account])
     process.environment?["FLOPPY_RANGE_READS"] = "1"
+    process.environment?["FLOPPY_GAME_STREAM"] = "1"
     process.terminationHandler = { _ in Self.removeSocket(socketID) }
     try process.run()
     for _ in 0..<300 {
@@ -859,7 +869,7 @@ struct CloudDisk {
           let owner = MountOwner(pid: process.processIdentifier, device: volume.f_fsid.val.0,
                                  kind: volume.f_fsid.val.1, socket: socketID)
           try JSONEncoder().encode(owner).write(to: drive.ownerFile, options: .atomic)
-          return (process, try game.application(in: drive.mount))
+          return (process, try game.application(in: streamedFolder))
         } catch {
           try? drive.eject()
           throw error

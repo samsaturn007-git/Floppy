@@ -1,3 +1,4 @@
+import AppKit
 import Core
 import Darwin
 import Foundation
@@ -73,6 +74,19 @@ struct CloudWorkspace: Codable, Identifiable {
     _ = try Stamp(url, directory: true)
     _ = try Stamp(url.child("Contents/Info.plist"))
     return url
+  }
+
+  @MainActor static func launchGame(_ app: URL, folder: URL, openFolder: Bool = true, arguments: [String] = []) async throws
+    -> NSRunningApplication
+  {
+    let config = NSWorkspace.OpenConfiguration()
+    config.createsNewApplicationInstance = true
+    config.promptsUserIfNeeded = true
+    config.arguments = arguments
+    if openFolder {
+      return try await NSWorkspace.shared.open([folder], withApplicationAt: app, configuration: config)
+    }
+    return try await NSWorkspace.shared.openApplication(at: app, configuration: config)
   }
 
   // Use an installed toolchain with the mounted folder as cwd. Only compiler

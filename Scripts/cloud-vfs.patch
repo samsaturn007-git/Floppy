@@ -381,3 +381,13 @@
 +		if r, err = r.Open(); err != nil {
 +			return err
 +		}
+@@ -257,1 +262,8 @@
+-func (fh *ReadFileHandle) readAt(p []byte, off int64) (n int, err error) {
++func (fh *ReadFileHandle) readAt(p []byte, off int64) (int, error) {
++	if gameStream && fh.file.VFS().Opt.ReadOnly && !fh.sizeUnknown && off >= 0 {
++		return fh.gameReadAt(p, off)
++	}
++	return fh.sourceReadAt(p, off)
++}
++
++func (fh *ReadFileHandle) sourceReadAt(p []byte, off int64) (n int, err error) {

@@ -216,20 +216,22 @@ import SwiftUI
     cloudWorkspaces = list
   }
 
-  func playCloud(_ game: CloudWorkspace) {
+  func playCloud(_ game: CloudWorkspace, openFolder: Bool) {
     guard !streamingGame, busy == nil else { return }
     let drive = disk
     perform("Opening game stream…") { [self] in
       defer { streamingGame = drive.gameDisk.mounted }
       let (process, app) = try await Task.detached { try drive.streamGame(game) }.value
       gameWorker = process
-      do {
-        let config = NSWorkspace.OpenConfiguration()
-        config.createsNewApplicationInstance = true
-        _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
-      } catch {
-        try? await Task.detached { try drive.gameDisk.eject() }.value
-        throw error
+      // A game can block startup on a system privacy dialog. Keep the
+      // session controls usable while Launch Services waits for the player.
+      Task {
+        do {
+          _ = try await CloudWorkspace.launchGame(app, folder: drive.streamedFolder, openFolder: openFolder)
+        } catch {
+          guard gameWorker === process && drive.gameDisk.mounted else { return }
+          self.error = error.localizedDescription + " Quit the game and end the stream before retrying with App Only."
+        }
       }
     }
   }

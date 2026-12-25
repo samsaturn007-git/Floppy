@@ -122,6 +122,12 @@ struct WorkspacesPanel: View {
             "Game streaming · Quit the game before disconnecting.",
             systemImage: "gamecontroller.fill")
           Spacer()
+          Button("Asset Help") {
+            let alert = NSAlert()
+            alert.messageText = "Game waiting for files?"
+            alert.informativeText = "Check the game for a macOS access prompt. For a trusted game, review System Settings → Privacy & Security → Files & Folders → Network Volumes. Check your connection, then quit the game and end the stream before retrying. Use Open With Folder for assets outside the app."
+            alert.runModal()
+          }
           Button("End Stream") { hub.endStream() }.disabled(locked)
         }
       }
@@ -317,14 +323,18 @@ struct WorkspacesPanel: View {
       Group {
         if game {
           Button("Stream & Play", systemImage: "play.fill") {
-            guard
-              confirm(
-                "Run this cloud game?",
-                path + "/" + (entry.launcher ?? "")
-                  + "\n\nOnly play if you trust everyone who can change this folder. The game runs on your Mac with your user access. Its cloud folder is read-only for this session. macOS may read the full app to verify it. Stay online and avoid changing files.",
-                "Stream & Play")
-            else { return }
-            hub.playCloud(entry)
+            let alert = NSAlert()
+            alert.messageText = "Open this game with its cloud folder?"
+            alert.informativeText = path + "/" + (entry.launcher ?? "")
+              + "\n\nOpen With Folder gives the game its read-only folder for levels and assets. Choose App Only if the game cannot open folders. If macOS asks, review the game’s request for network volume access.\n\nThe game runs with your user permissions. Only run trusted games. Stay online and keep the folder unchanged."
+            alert.addButton(withTitle: "Open With Folder")
+            alert.addButton(withTitle: "App Only")
+            alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+            switch alert.runModal() {
+            case .alertFirstButtonReturn: hub.playCloud(entry, openFolder: true)
+            case .alertSecondButtonReturn: hub.playCloud(entry, openFolder: false)
+            default: break
+            }
           }.buttonStyle(WorkspaceAction()).disabled(hub.streamingGame || !hub.online)
         } else {
           Button("Run File…", systemImage: "play.fill") { runFile(entry) }.buttonStyle(

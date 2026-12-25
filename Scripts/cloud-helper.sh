@@ -30,8 +30,14 @@ patch -s "$src/backend/onedrive/onedrive.go" < Scripts/cloud-onedrive.patch
 patch -s -d "$src" -p1 < Scripts/cloud-vfs.patch
 patch -s -d "$src" -p1 < Scripts/cloud-socket.patch
 cp Scripts/cloud-live.go "$src/vfs/floppy.go"
+cp Scripts/cloud-game.go "$src/vfs/floppy_game.go"
 cp Scripts/cloud-writeback.go "$src/vfs/vfscache/floppy.go"
 cp Scripts/cloud-revisions.go "$src/backend/drive/floppy.go"
+if [[ ${1:-} == --test-game ]]; then
+    cp Scripts/cloud-game_test.go "$src/vfs/floppy_game_test.go"
+    (cd "$src" && go test -mod=readonly -run '^TestFloppyGame' ./vfs)
+    exit
+fi
 # A separate, disposable binary for the loopback Drive API test only.
 # No endpoint override is compiled into the distributed helper.
 if [[ ${1:-} == --google-fixture ]]; then

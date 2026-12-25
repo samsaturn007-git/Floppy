@@ -1,4 +1,4 @@
-# Cloud Drive in Floppy 1.3.0
+# Cloud Drive in Floppy 1.3.1
 
 Open **Overview → Cloud Drive → Add Account** and choose a provider. Floppy suggests the provider or folder name and numbers extra accounts automatically. Enter an optional Finder name before choosing a provider to use a custom name. Floppy mounts a writable volume named **Floppy** by default. Each account is a top-level folder. Adding or removing an account remounts the volume. Close files first. You can add several accounts without restarting the app.
 
@@ -36,7 +36,9 @@ Mount your account in Cloud Drive. In Workspaces choose **Run from Cloud** and p
 
 1. Put the Mac game app and its assets in their own folder, such as `Games/Orbit/Orbit.app`. Wait for uploads to finish. Choose **Cloud Game**, select the enclosing folder and then the app inside it.
 2. Click **Stream & Play**. Check the exact path and only approve a game if you trust everyone who can change that folder. The game runs on your Mac with your user permissions. Keep the network connected and the folder unchanged while playing.
-3. Quit the game, choose **End Stream**, then eject Cloud Drive. Floppy opens one private, read-only network mount for the selected game folder. The main Finder drive stays non-executable. The game needs to save to a separate location such as Application Support. A read-only mount does not sandbox the app.
+3. Choose **Open With Folder** so macOS passes the selected directory to the game. This lets compatible games open external maps and textures. Choose **App Only** if a game rejects folders or treats them as documents to import.
+4. If loading stalls, open **Asset Help**, check for a macOS prompt and review the game’s Network Volumes setting in **System Settings → Privacy & Security → Files & Folders** if listed. Check connectivity. Quit the game and end its stream before retrying.
+5. Quit the game, choose **End Stream**, then eject Cloud Drive. Floppy opens one private, read-only network mount for the selected game folder. The main Finder drive stays non-executable. The game needs to save to a separate location such as Application Support. A read-only mount does not sandbox the app.
 
 **Cloud Project**
 
@@ -44,9 +46,9 @@ Mount your account in Cloud Drive. In Workspaces choose **Run from Cloud** and p
 2. The working directory is the project root. Floppy uses an installed interpreter or compiler. C and C++ compile a single file to a private temporary folder. Floppy displays the last 32 KiB of output after execution. Use **Stop** to request cancellation. Programs that start independent background processes may leave them running.
 3. Use **Terminal** for arguments, interactive input, environment managers, or multiple build steps. The row menu opens VS Code, Xcode or another editor. Cloud Drive syncs changes, including deletions. Wait for uploads to finish before disconnecting. For compiled programs, choose a local build output directory. Keep build caches, dependencies that need symlinks, and Git operations requiring reliable POSIX locking on a native disk.
 
-**What transfers.** Floppy does not pre-download the project or game folder. The game stream reads ranges directly with no persistent game file cache. Project reads use Cloud Drive’s normal cache. Turn on **Stream reads without keeping new cache copies** before mounting to minimize retained reads. Writes, toolchains, caches, game saves and build products can still consume space. The OS may read every signed resource to verify an app. An editor, game, Git client or build tool can request a full scan. Performance and download volume depend on provider range support, latency and what the application reads. The CPU and GPU work happens on your Mac.
+**What transfers.** Floppy does not pre-download the project or game folder. The game stream fetches blocks up to 1 MiB as needed. To avoid repeatedly downloading executable code and assets, it keeps up to 16 recent blocks in memory while playing. Ending the stream releases this cache. Floppy does not save a persistent game copy. Project reads use Cloud Drive’s normal cache. Turn on **Stream reads without keeping new cache copies** before mounting to minimize retained reads. Writes, toolchains, caches, game saves and build products can still consume space. The OS may read every signed resource to verify an app. An editor, game, Git client or build tool can request a full scan. Performance and download volume depend on provider range support, latency and what the application reads. The CPU and GPU work happens on your Mac.
 
-**Compatibility.** Treat cloud game streaming as experimental. Games with symlinks, missing bundle metadata, licensing clients, mandatory updates, local installation checks, in-place writes or anti-cheat requirements may fail. Some apps need permission to read files outside their bundle. A lost connection can stall or stop a game. Keep a separate copy of important work and saves. Removing a cloud entry only forgets the local reference in `CloudWorkspaces.json`.
+**Compatibility.** Treat cloud game streaming as experimental. Games with symlinks, missing bundle metadata, licensing clients, mandatory updates, local installation checks, in-place writes or anti-cheat requirements may fail. Some apps need permission to read files outside their bundle, especially games that read assets before handling the folder-open event. A lost connection can stall or stop a game. Keep a separate copy of important work and saves. Removing a cloud entry only forgets the local reference in `CloudWorkspaces.json`.
 
 ### Local workspaces
 
@@ -144,11 +146,17 @@ The build packages only the desktop client ID and its corresponding desktop clie
 
 ## Verification
 
-### Cloud execution in build 28
+### Cloud execution in build 29
 
-`Scripts/live-local.py --drive --stream --packaged` uses an isolated HTTPS WebDAV server. A signed synthetic Mac app launched from a read-only game mount and read its bundled startup file. The same executable in command-line mode requested a single byte at offset 64 MiB of a separate asset. The server reported a single byte transferred for that asset. Neither of the two unused 512 MiB files in the game and project folders was fetched.
+The build 28 GUI check stalled on a macOS permission request for a file outside the game bundle. The earlier command-line check missed this behavior. The new check launches a signed app through Launch Services with its folder. That process reads one byte at offset 64 MiB in an external file. The HTTPS WebDAV log records the range and confirms that two unused 512 MiB files remain untouched.
 
-A separate GUI trial stalled reading a file outside the app bundle. In another trial, macOS fetched the full 64 MiB asset placed inside the signed bundle. The test does not establish compatibility with commercial games, all hosted providers or live internet latency. Project checks covered importing a Python module, running shell, compiling C from the network drive, cancelling execution and confirming an edit reached the server. Both streaming reads and a second run using the cached project mount with the Intel helper under Rosetta passed.
+[Orbit Relay](../Samples/OrbitRelay/) is a playable six-sector game with a separate map and texture for each level. The automated replay launches the mounted app, collects six stars and clears the first two sectors. The WebDAV test checks that the server delivered the executable, maps and textures for the first two sectors, with no content requests for the remaining four. Project checks cover Python imports, shell scripts, C compilation, cancellation and a cloud edit.
+
+The universal game folder measured 9,615,295 bytes. Before the memory cache, macOS caused 89 reads of the same executable on both WebDAV and Google Drive. With the cache, the packaged helper read the executable once and the WebDAV server sent **3,370,896 bytes** in total. The test ran on Apple silicon and with the Intel helper under Rosetta.
+
+A live Google Drive test used a separate temporary game folder for each run. The replay verified the running app’s path on the read-only network mount. In the final run, the helper opened the executable once and fetched maps and textures only for sectors 1 and 2. The game helper’s inbound network counter measured **3,451,912 bytes**, down from 30,433,664 bytes with repeated executable reads. This counts network overhead and excludes the initial upload, the main Finder mount and the local build used to prepare the test. The game ran on the Mac. The replay did not use an SSD or a full-folder download.
+
+macOS can still read the entire app bundle to verify it, including a 64 MiB bundled resource in a separate check. Commercial games, different provider implementations and slower connections may behave differently.
 
 ### Workspaces in build 27
 

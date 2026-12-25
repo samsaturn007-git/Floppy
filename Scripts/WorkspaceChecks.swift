@@ -179,38 +179,45 @@ extension CloudChecks {
       try file.truncate(atOffset: 512 << 20)
       try file.close()
     }
-    let resources = app.child("Contents/Resources")
-    try fm.createDirectory(at: resources, withIntermediateDirectories: false)
-    try Data("Z".utf8).write(to: resources.child("start.dat"))
     let asset = try createHandle(gameRoot.child("world.bin"))
     try asset.seek(toOffset: 64 << 20)
     try asset.write(contentsOf: Data("Z".utf8))
     try asset.close()
     let marker = disk.root.parent.child("stream-ok")
-    let code = disk.root.parent.child("sample.c")
+    // Exercise a normal AppKit launch. The folder arrives in an open event
+    // after main() starts. Reading before that event can race macOS consent.
+    let code = disk.root.parent.child("sample.m")
     try Data(
       """
-      #include <stdio.h>
-      #include <libgen.h>
-      #include <string.h>
-      #include <unistd.h>
-      int main(int argc, char **argv) {
-        if(chdir(dirname(argv[0]))) return 1;
-        int level = argc == 2 && !strcmp(argv[1], "load-level");
-        FILE *f = fopen(level ? "../../../world.bin" : "../Resources/start.dat", "rb");
-        if (!f || fseek(f, level ? 64<<20 : 0, SEEK_SET) || fgetc(f) != 'Z') return 2;
+      #import <AppKit/AppKit.h>
+      @interface Game : NSObject <NSApplicationDelegate>
+      @end
+      @implementation Game
+      - (void)application:(NSApplication *)app openURLs:(NSArray<NSURL *> *)urls {
+        if (urls.count != 1 || ![urls.firstObject.lastPathComponent isEqual:@"Game"]) exit(1);
+        NSURL *asset = [urls.firstObject URLByAppendingPathComponent:@"world.bin"];
+        FILE *f = fopen(asset.fileSystemRepresentation, "rb");
+        if (!f || fseek(f, 64<<20, SEEK_SET) || fgetc(f) != 'Z') exit(2);
         fclose(f);
-        if (level) return 0;
         f = fopen("\(marker.path)", "w");
-        return f ? fclose(f) : 3;
+        exit(f ? fclose(f) : 3);
+      }
+      @end
+      int main(void) {
+        Game *game = [Game new];
+        [NSApplication sharedApplication].delegate = game;
+        [NSApp run];
+        return 4;
       }
       """.utf8
     ).write(to: code)
     let job = WorkspaceJob()
     try job.run(
-      "/usr/bin/clang", [code.path, "-o", exe.child("Sample").path], phase: "Build streaming app")
+      "/usr/bin/clang", [code.path, "-framework", "AppKit", "-o", exe.child("Sample").path],
+      phase: "Build streaming app")
     let info = [
       "CFBundleIdentifier": "local.floppy.sample" + UUID().uuidString,
+      "NSNetworkVolumesUsageDescription": "Read a test asset from the selected game folder.",
       "CFBundleExecutable": "Sample", "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
     ]
     try PropertyListEncoder().encode(info).write(to: app.child("Contents/Info.plist"))
@@ -219,9 +226,15 @@ extension CloudChecks {
       .write(to: project.child("build me.c"))
     try Data("cat value.txt\n".utf8).write(to: project.child("test.sh"))
     try Data("cloud source".utf8).write(to: project.child("value.txt"))
-    try Data("from helper import number\nprint(number + 1)\n".utf8).write(to: project.child("main.py"))
+    try Data("from helper import number\nprint(number + 1)\n".utf8).write(
+      to: project.child("main.py"))
     try Data("number = 41\n".utf8).write(to: project.child("helper.py"))
     try Data("exec /bin/sleep 10\n".utf8).write(to: project.child("wait.sh"))
+    let orbit = server.child("Orbit Relay")
+    if CommandLine.arguments.contains("--game") {
+      let source = URL(fileURLWithPath: fm.currentDirectoryPath).child("dist/Orbit Relay")
+      try fm.copyItem(at: source, to: orbit)
+    }
     let process = try disk.start(limit: 1, streamReads: !CommandLine.arguments.contains("--cached"))
     defer {
       try? disk.gameDisk.eject()
@@ -242,12 +255,16 @@ extension CloudChecks {
       "Failed to read source data")
     let output = try workspace.run(codeRoot.child("build me.c"), disk: disk, operation: DriveRead())
     try check(output == "cloud build\n", "Failed to compile from cloud · " + output)
-    try check(try workspace.run(codeRoot.child("main.py"), disk: disk, operation: DriveRead()) == "42\n",
-              "Cloud Python import failed")
-    try check((try? workspace.run(gameFolder.child("world.bin"), disk: disk, operation: DriveRead())) == nil,
-              "Ran a file outside the chosen project")
+    try check(
+      try workspace.run(codeRoot.child("main.py"), disk: disk, operation: DriveRead()) == "42\n",
+      "Cloud Python import failed")
+    try check(
+      (try? workspace.run(gameFolder.child("world.bin"), disk: disk, operation: DriveRead()))
+        == nil,
+      "Ran a file outside the chosen project")
     let stop = DriveRead()
-    DispatchQueue.global().asyncAfter(deadline: .now() + 0.4, execute: DispatchWorkItem { stop.cancel() })
+    DispatchQueue.global().asyncAfter(
+      deadline: .now() + 0.4, execute: DispatchWorkItem { stop.cancel() })
     do {
       _ = try workspace.run(codeRoot.child("wait.sh"), disk: disk, operation: stop)
       throw Problem("Ignored cancellation")
@@ -264,19 +281,21 @@ extension CloudChecks {
     try check(
       statfs(mount.path, &flags) == 0 && flags.f_flags & UInt32(MNT_NOEXEC) != 0,
       "Main drive executable")
-    try check(!disk.gameDisk.mount.child(project.name).exists, "Other project exposed")
+    try check(!disk.streamedFolder.child(project.name).exists, "Other project exposed")
+    try check(
+      try fm.contentsOfDirectory(atPath: disk.gameDisk.mount.path) == ["Game"],
+      "Stream root must only expose the selected folder")
     try check((try? createHandle(disk.gameDisk.mount.child("write"))) == nil, "Game mount writable")
-    let running = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    let running = try await CloudWorkspace.launchGame(url, folder: disk.streamedFolder)
     defer { if !running.isTerminated { running.terminate() } }
     try await eventually("Streamed game didn’t read its asset", seconds: 20) {
       marker.exists && running.isTerminated
     }
-    // Exercise a separate data file from the same signed executable in
-    // command-line mode. macOS may check all sealed bundle resources at launch.
-    try job.run(
-      url.child("Contents/MacOS/Sample").path, ["load-level"], phase: "Seek in cloud asset")
     try disk.gameDisk.eject()
     player.waitUntilExit()
+    if CommandLine.arguments.contains("--game") {
+      try await orbitReplay(disk, folder: mount.child(orbit.name))
+    }
     try check(try DriveCache(root: disk.cache).bytesUsed < 8 << 20, "Large persistent read cache")
     try disk.eject()
     process.waitUntilExit()
@@ -284,5 +303,44 @@ extension CloudChecks {
     print(
       "PASS signed cloud app, random asset read, scoped read-only mount, eject and offline rejection"
     )
+  }
+}
+
+extension CloudChecks {
+  @MainActor static func orbitReplay(_ disk: CloudDisk, folder: URL) async throws {
+    let game = try CloudWorkspace(folder, game: folder.child("Orbit Relay.app"), disk: disk)
+    let (worker, url) = try disk.streamGame(game)
+    defer { try? disk.gameDisk.eject() }
+    let token = UUID().uuidString
+    let report = fm.temporaryDirectory.child("Orbit-" + token)
+    let shot = report.appendingPathExtension("png")
+    defer {
+      try? fm.removeItem(at: report)
+      try? fm.removeItem(at: shot)
+    }
+    let player = try await CloudWorkspace.launchGame(
+      url, folder: disk.streamedFolder, arguments: ["--replay", token])
+    defer { if !player.isTerminated { player.terminate() } }
+    try check(
+      player.bundleURL?.resolvingSymlinksInPath().path == url.resolvingSymlinksInPath().path,
+      "Unexpected local game process")
+    let started = Date()
+    while !player.isTerminated && Date().timeIntervalSince(started) < 60 {
+      try await Task.sleep(for: .milliseconds(200))
+      if let message = try? String(contentsOf: report, encoding: .utf8), message.contains("failed")
+      {
+        throw Problem(message)
+      }
+    }
+    let message = (try? String(contentsOf: report, encoding: .utf8)) ?? "No replay report"
+    try check(
+      player.isTerminated && message == "Won sectors 1 and 2 in 5 and 8 moves · 6 stars"
+        && shot.exists, message)
+    try Data(contentsOf: shot).write(
+      to: URL(fileURLWithPath: fm.currentDirectoryPath).child(".build/OrbitRelay.png"),
+      options: .atomic)
+    try disk.gameDisk.eject()
+    worker.waitUntilExit()
+    print("PASS Orbit Relay on network mount · " + message)
   }
 }
