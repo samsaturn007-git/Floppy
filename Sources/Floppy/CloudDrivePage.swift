@@ -52,6 +52,17 @@ struct CloudDrivePage: View {
           Button("Dismiss") { hub.error = nil }
         }
       }
+      HStack(spacing: 12) {
+        Tile(icon: "gamecontroller.fill", color: FloppyStyle.jade, size: 36)
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Games & projects").font(.headline)
+          Text("Run games and build code on your Mac or SSD. Back up to the cloud.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer()
+        Button("Workspaces", systemImage: "square.grid.2x2") { hub.showingWorkspaces = true }
+          .buttonStyle(WorkspaceAction())
+      }.padding(.horizontal, 16).padding(.vertical, 11).card()
       accounts
       if hub.accounts.isEmpty {
         HStack {
@@ -88,6 +99,7 @@ struct CloudDrivePage: View {
       }
     }
     .onAppear { if !hub.accounts.isEmpty { hub.poll() } }
+    .sheet(isPresented: $hub.showingWorkspaces) { WorkspacesPanel(hub: hub).sheetStyle() }
     .sheet(isPresented: $renaming) {
       RenameVolume(hub: hub, name: hub.volume.name).sheetStyle()
     }

@@ -614,6 +614,10 @@ func reveal(_ url: URL) {}
       }
       if !disk.mounted { try? fm.removeItem(at: root) }
     }
+    if CommandLine.arguments.contains("--workspaces") {
+      try await workspaceChecks(disk)
+      return
+    }
     if CommandLine.arguments.contains("--nextcloud") {
       try await nextcloud(disk)
       return
@@ -711,8 +715,25 @@ func reveal(_ url: URL) {}
     let usage = try DriveCache(root: disk.cache).bytesUsed - baseline
     try check(usage < 8 * block, "sparse seek downloaded too much")
     print("PASS two-account Finder mount, metadata filtering, sparse seek", usage)
+    try await drain(disk)
+    let local = try DriveWorkspace.selected(disk.mount.child("A One"), disk: disk)
+    try check(try Location.fingerprint(local) == Location.fingerprint(a), "Wrong native workspace path")
+    try check((try? DriveWorkspace.native(disk.mount, disk: disk)) == nil, "Used raw network mount")
+    print("PASS local Finder account resolved to its native folder")
     var remoteMovie: URL?
     if let dav {
+      let folder = root.child("Project")
+      let destination = root.child("Restore")
+      for dir in [folder, destination] { try fm.createDirectory(at: dir, withIntermediateDirectories: false) }
+      let payload = Data("offline build".utf8)
+      try payload.write(to: folder.child("source.txt"))
+      var workspace = try DriveWorkspace(folder, kind: .code, disk: disk)
+      let job = WorkspaceJob()
+      let snapshot = try workspace.backup(to: dav, disk: disk, job: job, scratch: Location(destination))
+      workspace.backups.append(snapshot)
+      let result = try workspace.restore(snapshot, to: Location(destination), disk: disk, job: job)
+      try check(try Data(contentsOf: result.url.child("source.txt")) == payload, "Workspace DAV mismatch")
+      print("PASS authenticated HTTPS WebDAV workspace archive and verified restore")
       let path = try disk.upload(Item(a.child(name)), to: dav, batch: UUID(), progress: { _, _ in })
       // Offload bypasses the mounted cache. Mirror CloudHub's refresh after the upload.
       try disk.refresh()

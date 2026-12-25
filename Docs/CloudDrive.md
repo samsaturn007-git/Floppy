@@ -1,4 +1,4 @@
-# Cloud Drive in Floppy 1.1.0
+# Cloud Drive in Floppy 1.2.0
 
 Open **Overview → Cloud Drive → Add Account** and choose a provider. Floppy suggests the provider or folder name and numbers extra accounts automatically. Enter an optional Finder name before choosing a provider to use a custom name. Floppy mounts a writable volume named **Floppy** by default. Each account is a top-level folder. Adding or removing an account remounts the volume. Close files first. You can add several accounts without restarting the app.
 
@@ -23,6 +23,32 @@ Open **Floppy → Google Drive** in Finder and save a small document there. Make
 If the connection drops, Floppy can reuse a recently loaded folder listing. Starting with build 20, a refresh that stalls for two seconds can continue in the background while Finder uses that listing. The listing may be stale. A folder opened for the first time still needs a connection. Use **Keep Offline** to retain files you need without a connection.
 
 If an editor reports a failed save, **save a copy outside the mount before closing the editor**. A rejected save may never have reached the upload queue. Keep a separate copy before working offline, avoid simultaneous edits when possible and wait for pending saves to clear before ejecting.
+
+## Games and projects
+
+Open **Cloud Drive → Workspaces**. Once you add the first item, **Workspaces** also appears in the bird menu. No cloud account is required to run an app, copy a folder or work in a repository.
+
+| Goal | Steps |
+|---|---|
+| Play from an SSD | Install a compatible Mac game on the SSD, then choose **Add Existing → Game**. Select the app or its folder. For a folder, choose **Choose App** and select the game inside it. Click **Play**. To switch launchers, use the row’s menu. |
+| Copy a game or project off the startup disk | Add it in place, close it, then use **Copy to Disk**. Choose a separate folder on the SSD. Floppy adds the verified copy as another entry. Check the path and test the copy before deciding what to do with the original. |
+| Start a project on the SSD | Choose **Clone Git**, enter an HTTPS repository URL without a token, and select a destination. This requires command-line Git. For SSH or interactive authentication, clone with your usual tools and choose **Add Existing → Code**. |
+| Build and edit | Choose **Terminal**, **VS Code** if installed, or the row menu for Xcode or another editor. Standalone repository copies include the hidden Git directory and its origin settings. Relative remotes and tools with absolute paths may need adjustment. |
+| Store assets or mods | Choose **Add Existing → Folder**. Use **Open** to browse the folder. Select it in the game or creative app’s own library settings when required. |
+
+Use a writable local disk, preferably APFS. If you select a mounted Floppy folder account, Floppy resolves it to the original local folder after pending writes drain. The cloud network mount stays non-executable. Workspaces use the actual local files, so builds, executable permissions and Git locks work independently of the cloud cache. Avoid editing the same files through the mount at the same time. Stop games and builds before unplugging a drive. If the folder identity changes, Floppy disables launch until the original returns or you add the replacement.
+
+**Compatibility.** Use games you trust. macOS still checks apps at launch. Store clients, DRM, anti-cheat systems and games with fixed install paths may require their own storage migration or launcher. Use that client to install or relocate its library. Saves, settings, dependencies or assets stored elsewhere are separate. Floppy does not change game licences, install dependencies or redirect other paths.
+
+### Back up and restore a workspace
+
+1. Connect a cloud provider under **Cloud Drive**. Stop the game or build and close editors. Review the entire folder for secrets, including hidden files such as `.env` and Git configuration. Ignore files do not exclude anything from the archive.
+2. Choose **Back Up To** and the destination account. Each manual backup creates a separate compressed `.tar.gz` under **Floppy Archive**. Floppy adds no encryption. The temporary archive uses the source disk by default. Choose **Use Temporary Folder** to stage it on another disk. Allow the uncompressed folder size plus 512 MB for staging.
+3. Floppy reads the uploaded archive back and compares its SHA-256 digest. This costs download bandwidth. A cancelled or failed upload can leave a remote file. Keep an independent backup.
+4. Choose **Restore a Copy** on the original entry, even with the original drive unplugged. Pick a version and a destination with space for the archive, expanded files and 512 MB of headroom. The original account connection is required. Floppy verifies the archive against its local record before extraction, compares file contents, paths, modes and link targets, then publishes a new folder without replacing an existing one.
+5. Removing a library entry forgets its restore links and leaves local and cloud files alone. If the connection or catalog is lost, you can still download the archive from the provider. Keep the local catalog at `~/Library/Application Support/Floppy/Workspaces.json` private. It records paths, launch choices and backup details.
+
+Copies and restores require compatible filesystems. Standalone Git folders are supported. Use linked worktrees in place. Vaults, nested volumes, sockets and external symbolic links can prevent copying or backup. Floppy does not compare every extended attribute or ACL. Always test a restored app or checkout before relying on it.
 
 ## Account setup
 
@@ -93,6 +119,12 @@ FLOPPY_GOOGLE_DESKTOP_CLIENT="$HOME/Developer/Private/Floppy-Desktop.json" Scrip
 The build packages only the desktop client ID and its corresponding desktop client secret. Both can be read from a distributed app. Never supply a web application secret, service account key or user token. A build without a desktop configuration removes the resource and refuses new Google sign-ins. The app reads the bundled configuration for new Google accounts. Accounts added in 0.8.0 retain their own Keychain entries.
 
 ## Verification
+
+### Workspaces in build 27
+
+On one Apple silicon Mac, `Scripts/test-workspaces.sh` copied a signed test app and a Git project to a disposable APFS disk image, launched the app, ran an executable through a symbolic link, pushed to the test origin and checked behavior after eject. A separate run with `FLOPPY_WORKSPACE_TEST_REPO` set to this repository’s HTTPS URL checked cloning. The tests also rejected a damaged backup, an existing target and a replaced destination.
+
+`Scripts/live-local.py --drive` backed up and restored a project through an authenticated local HTTPS WebDAV server. `Scripts/test-cloud-drive.sh --packaged --intel --workspaces` exercised the packaged Intel helper under Rosetta. These checks used a synthetic app and a disk image. Physical SSDs, individual commercial games, other hosted providers’ workspace backups and sustained large game transfers need separate validation.
 
 ### In-place offload and offline copies
 

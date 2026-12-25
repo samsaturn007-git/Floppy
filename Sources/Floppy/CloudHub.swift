@@ -42,6 +42,9 @@ import SwiftUI
   @Published private(set) var indexing = false
   @Published private(set) var lastIndex: Date?
   @Published private(set) var spotlight = UserDefaults.standard.bool(forKey: "cloudSpotlight")
+  @Published var showingWorkspaces = false
+  @Published private(set) var workspaces: [DriveWorkspace] = []
+  @Published private(set) var workspaceJob: WorkspaceJob?
   @Published var editing: ClipSource?
   @Published var preview: CachedPreview?
   @Published var limit = UserDefaults.standard.object(forKey: "cloudLimitGiB") as? Int ?? 8 {
@@ -63,6 +66,7 @@ import SwiftUI
   private var pendingID: String?
 
   #if LAYOUT_CHECKS
+    func layoutWorkspaces(_ samples: [DriveWorkspace]) { workspaces = samples }
     func layoutSample(accounts: [DriveAccount], activity: DriveActivity?) {
       self.accounts = accounts
       self.connected = activity != nil
@@ -143,7 +147,47 @@ import SwiftUI
     } catch { self.error = error.localizedDescription }
   }
 
+  private var library: URL { disk.root.parent.child("Workspaces.json") }
+
+  private func loadLibrary() throws -> [DriveWorkspace] {
+    guard library.exists else { return [] }
+    return try JSONDecoder().decode([DriveWorkspace].self, from: Data(contentsOf: library))
+  }
+
+  func updateLibrary(_ entry: DriveWorkspace, remove: Bool = false) throws {
+    var list = try loadLibrary()
+    list.removeAll { $0.id == entry.id }
+    if !remove {
+      try check(!list.contains { $0.location.identity == entry.location.identity },
+                "This folder is already in Workspaces.")
+      list.insert(entry, at: 0)
+    }
+    try fm.createDirectory(at: library.parent, withIntermediateDirectories: true,
+                           attributes: [.posixPermissions: 0o700])
+    try JSONEncoder().encode(list).write(to: library, options: .atomic)
+    workspaces = list
+  }
+
+  func workspaceTask(_ action: @escaping (CloudDisk, WorkspaceJob) throws -> DriveWorkspace) {
+    guard busy == nil && !indexing else { return }
+    perform("Preparing workspace…") { [self] in
+      let drive = disk
+      let job = WorkspaceJob { [weak self] message in
+        Task { @MainActor in
+          if self?.workspaceJob != nil { self?.busy = message }
+        }
+      }
+      workspaceJob = job
+      defer { workspaceJob = nil }
+      let entry = try await Task.detached(priority: .userInitiated) { try action(drive, job) }.value
+      try updateLibrary(entry)
+      if connected { refreshDrive() }
+    }
+  }
+
   func launch() {
+    do { workspaces = try loadLibrary() }
+    catch { self.error = "Couldn’t read Workspaces. " + error.localizedDescription }
     do {
       accounts = try disk.accounts()
       do { offlineCopies = try disk.recoverOfflineCopies() }

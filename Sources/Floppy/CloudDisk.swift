@@ -922,6 +922,11 @@ struct CloudDisk {
   func upload(_ file: Item, to item: DriveAccount, batch: UUID, progress: ProgressHandler) throws
     -> String
   {
+    try verifiedUpload(file, to: item, batch: batch, progress: progress).path
+  }
+
+  func verifiedUpload(_ file: Item, to item: DriveAccount, batch: UUID, progress: ProgressHandler,
+                      operation: DriveRead? = nil) throws -> (path: String, hash: String) {
     try check(
       try accounts().contains(item) && item.provider != .folder && file.stamp.matches(file.url),
       "Check the original file and account.")
@@ -947,21 +952,46 @@ struct CloudDisk {
     let read = try task(["cat", remote, "--retries", "1"], using: [item])
     let pipe = Pipe()
     read.standardOutput = pipe
-    try read.run()
-    defer { if read.isRunning { read.terminate() } }
+    if let operation { try operation.start(read) } else { try read.run() }
+    defer {
+      try? pipe.fileHandleForReading.close()
+      if read.isRunning { read.terminate() }
+      read.waitUntilExit()
+      try? operation?.finish()
+    }
     var hash = SHA256()
     var count: Int64 = 0
-    while let chunk = try pipe.fileHandleForReading.read(upToCount: block), !chunk.isEmpty {
+    while try autoreleasepool(invoking: {
+      guard let chunk = try pipe.fileHandleForReading.read(upToCount: block), !chunk.isEmpty
+      else { return false }
       count += Int64(chunk.count)
       try check(count <= file.size, "Remote size mismatch. Original kept.")
       hash.update(data: chunk)
       try progress(count, "Verifying cloud copy")
-    }
+      return true
+    }) {}
     read.waitUntilExit()
+    try operation?.checkCancellation()
     try check(
       read.terminationStatus == 0 && count == file.size && hex(hash.finalize()) == expected
         && file.stamp.matches(file.url), "Remote verification failed. Original kept.")
-    return item.name + "/" + relative
+    return (item.name + "/" + relative, expected)
+  }
+
+  func downloadWorkspace(_ snapshot: WorkspaceBackup, to target: URL, job: WorkspaceJob) throws {
+    guard let account = try accounts().first(where: { $0.id == snapshot.account && $0.provider != .folder })
+    else { throw Problem("This backup account is disconnected. Download its archive directly from the provider.") }
+    try check(!target.exists && snapshot.filename == URL(fileURLWithPath: snapshot.filename).name,
+              "Invalid workspace backup.")
+    job.report("Downloading from " + account.name)
+    let remote = account.remote + ":" + snapshot.path
+    let process = try task(["copyto", remote, target.path, "--immutable", "--no-traverse"], using: [account])
+    try job.operation.start(process)
+    process.waitUntilExit()
+    try job.operation.finish()
+    try check(process.terminationStatus == 0 && (try Stamp(target)).size == snapshot.archiveSize
+              && (try digest(target, progress: job.progress)) == snapshot.archiveHash,
+              "Couldn’t verify the downloaded backup. Check the account and original archive.")
   }
 
   func shortcutTarget(_ path: String, size: Int64, progress: ProgressHandler) throws -> URL {

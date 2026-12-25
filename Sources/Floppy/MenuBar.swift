@@ -219,6 +219,14 @@ struct Tray: View {
               .accessibilityLabel("Mount Cloud Drive").help("Mount Cloud Drive")
           }
         }
+        if !hub.workspaces.isEmpty {
+          item("Workspaces", "gamecontroller") {
+            show {
+              m.route = .page(.cloudDrive)
+              hub.showingWorkspaces = true
+            }
+          }
+        }
         if hub.error != nil {
           item("Review Cloud Drive Issue", "exclamationmark.triangle") {
             show { m.route = .page(.cloudDrive) }

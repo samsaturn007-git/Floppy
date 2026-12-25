@@ -427,6 +427,14 @@ enum LayoutChecks {
     }
     try render(.page(.automations), 760, 540, prefix: "Downloads")
     try render(.page(.automations), 1080, 746, prefix: "Downloads")
+    let sampleHub = CloudHub()
+    sampleHub.layoutSample(accounts: [DriveAccount(name: "Google Drive", provider: .google)], activity: nil)
+    let samples = try DriveWorkspace.Kind.allCases.map { kind in
+      let path = root.child("Example " + kind.rawValue)
+      try fm.createDirectory(at: path, withIntermediateDirectories: true)
+      return try DriveWorkspace(path, kind: kind, disk: sampleHub.disk)
+    }
+    sampleHub.layoutWorkspaces(samples)
     let suite: [(String, AnyView)] = [
       ("Apps", AnyView(AppsPage().frame(width: 524, height: 520))),
       ("Chosen", AnyView(Sharing(files: model.plan.map(\.url)).frame(width: 524, height: 520))),
@@ -457,6 +465,8 @@ enum LayoutChecks {
       ("Agent", AnyView(AgentSetup(root: folder))),
       ("LocalSend", AnyView(SharePanel())),
       ("LocalReceive", AnyView(SharePanel(receiving: true))),
+      ("Workspaces", AnyView(WorkspacesPanel(hub: .shared))),
+      ("WorkspaceLibrary", AnyView(WorkspacesPanel(hub: sampleHub))),
       ("AddAccount", AnyView(AddCloudAccount(hub: .shared))),
       ("AddNextcloud", AnyView(AddCloudAccount(hub: .shared, server: .nextcloud))),
       ("ManualNextcloud", AnyView(AddCloudAccount(hub: .shared, server: .nextcloud, manual: true))),
