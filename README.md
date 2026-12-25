@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.1/Floppy-1.3.1.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.2/Floppy-1.3.2.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><strong>Download EXE</strong></a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#mac-demo">Watch demo</a> &nbsp;·&nbsp;
@@ -118,12 +118,12 @@ Choose **Cloud Drive → Rename** to name the Finder volume. Drag the named driv
 ## Install
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.1/Floppy-1.3.1.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.3.1 for Mac · Universal DMG"></a>
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.2/Floppy-1.3.2.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.3.2 for Mac · Universal DMG"></a>
   &nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.png" width="332" alt="Download Floppy for Windows · x64 EXE · Preview 1"></a>
 </p>
 
-**[Mac 1.3.1](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.3.1)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.1/Floppy-1.3.1.dmg.sha256).
+**[Mac 1.3.2](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.3.2)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.2/Floppy-1.3.2.dmg.sha256).
 
 **[Windows x64 Preview 1](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.0.0-windows-preview.1)** · Run the unsigned installer and open Floppy from Start. Install [WinFsp](https://winfsp.dev/rel/) for drive mounting. [Verify the EXE](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe.sha256).
 

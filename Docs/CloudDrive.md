@@ -1,4 +1,4 @@
-# Cloud Drive in Floppy 1.3.1
+# Cloud Drive in Floppy 1.3.2
 
 Open **Overview → Cloud Drive → Add Account** and choose a provider. Floppy suggests the provider or folder name and numbers extra accounts automatically. Enter an optional Finder name before choosing a provider to use a custom name. Floppy mounts a writable volume named **Floppy** by default. Each account is a top-level folder. Adding or removing an account remounts the volume. Close files first. You can add several accounts without restarting the app.
 
