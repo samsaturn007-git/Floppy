@@ -219,7 +219,7 @@ struct Tray: View {
               .accessibilityLabel("Mount Cloud Drive").help("Mount Cloud Drive")
           }
         }
-        if !hub.workspaces.isEmpty {
+        if !hub.workspaces.isEmpty || !hub.cloudWorkspaces.isEmpty || hub.streamingGame {
           item("Workspaces", "gamecontroller") {
             show {
               m.route = .page(.cloudDrive)

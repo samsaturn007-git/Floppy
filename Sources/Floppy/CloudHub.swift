@@ -45,6 +45,11 @@ import SwiftUI
   @Published var showingWorkspaces = false
   @Published private(set) var workspaces: [DriveWorkspace] = []
   @Published private(set) var workspaceJob: WorkspaceJob?
+  @Published private(set) var cloudWorkspaces = [CloudWorkspace]()
+  @Published private(set) var streamingGame = false
+  @Published private(set) var runningSource: DriveRead?
+  @Published var runOutput: String?
+  private var gameWorker: Process?
   @Published var editing: ClipSource?
   @Published var preview: CachedPreview?
   @Published var limit = UserDefaults.standard.object(forKey: "cloudLimitGiB") as? Int ?? 8 {
@@ -66,7 +71,14 @@ import SwiftUI
   private var pendingID: String?
 
   #if LAYOUT_CHECKS
-    func layoutWorkspaces(_ samples: [DriveWorkspace]) { workspaces = samples }
+    func layoutWorkspaces(_ samples: [DriveWorkspace]) {
+      workspaces = samples
+      if let provider = accounts.first {
+        connected = true
+        cloudWorkspaces = [CloudWorkspace(sample: provider.id, game: true),
+                           CloudWorkspace(sample: provider.id, game: false)]
+      }
+    }
     func layoutSample(accounts: [DriveAccount], activity: DriveActivity?) {
       self.accounts = accounts
       self.connected = activity != nil
@@ -185,7 +197,75 @@ import SwiftUI
     }
   }
 
+  private var cloudLibrary: URL { disk.root.parent.child("CloudWorkspaces.json") }
+
+  private func cloudEntries() throws -> [CloudWorkspace] {
+    guard cloudLibrary.exists else { return [] }
+    return try JSONDecoder().decode([CloudWorkspace].self, from: Data(contentsOf: cloudLibrary))
+  }
+
+  func updateCloudLibrary(_ entry: CloudWorkspace, remove: Bool = false) throws {
+    var list = try cloudEntries()
+    list.removeAll { $0.id == entry.id }
+    if !remove {
+      try check(!list.contains { $0.account == entry.account && $0.folder == entry.folder && $0.launcher == entry.launcher },
+                "This workspace is already in your library.")
+      list.insert(entry, at: 0)
+    }
+    try JSONEncoder().encode(list).write(to: cloudLibrary, options: .atomic)
+    cloudWorkspaces = list
+  }
+
+  func playCloud(_ game: CloudWorkspace) {
+    guard !streamingGame, busy == nil else { return }
+    let drive = disk
+    perform("Opening game stream…") { [self] in
+      defer { streamingGame = drive.gameDisk.mounted }
+      let (process, app) = try await Task.detached { try drive.streamGame(game) }.value
+      gameWorker = process
+      do {
+        let config = NSWorkspace.OpenConfiguration()
+        config.createsNewApplicationInstance = true
+        _ = try await NSWorkspace.shared.openApplication(at: app, configuration: config)
+      } catch {
+        try? await Task.detached { try drive.gameDisk.eject() }.value
+        throw error
+      }
+    }
+  }
+
+  func endStream() {
+    let drive = disk.gameDisk
+    perform("Closing game stream…") { [self] in
+      defer { streamingGame = drive.mounted }
+      try check(!NSWorkspace.shared.runningApplications.contains {
+        $0.bundleURL?.standardizedFileURL.pathComponents.starts(with: drive.mount.standardizedFileURL.pathComponents) == true
+      }, "Quit the game before ending its stream.")
+      try await Task.detached {
+        try drive.detachStoppedMount()
+        try drive.eject()
+      }.value
+      gameWorker = nil
+    }
+  }
+
+  func runCloud(_ entry: CloudWorkspace, source: URL) {
+    let drive = disk
+    perform("Running " + source.name + "…") { [self] in
+      let operation = DriveRead()
+      runningSource = operation
+      runOutput = nil
+      defer { runningSource = nil }
+      runOutput = try await Task.detached {
+        try entry.run(source, disk: drive, operation: operation)
+      }.value
+    }
+  }
+
   func launch() {
+    streamingGame = disk.gameDisk.mounted
+    do { cloudWorkspaces = try cloudEntries() }
+    catch { self.error = "Couldn’t read cloud workspaces. " + error.localizedDescription }
     do { workspaces = try loadLibrary() }
     catch { self.error = "Couldn’t read Workspaces. " + error.localizedDescription }
     do {
@@ -228,6 +308,10 @@ import SwiftUI
       if timer == nil { return }
     #endif
     guard busy == nil else { return }
+    if streamingGame && !disk.gameDisk.mounted {
+      streamingGame = false
+      gameWorker = nil
+    }
     if connected && worker?.isRunning != true && disk.stoppedMount {
       guard Date() >= nextRecovery else { return }
       nextRecovery = Date().addingTimeInterval(60)
@@ -341,6 +425,7 @@ import SwiftUI
     perform("Ejecting…") { [self] in try await stop() }
   }
   private func stop() async throws {
+    try check(!disk.gameDisk.mounted, "Quit the game and choose End Stream in Workspaces first.")
     let drive = disk
     let p = worker
     try await Task.detached {
@@ -371,6 +456,7 @@ import SwiftUI
       throw Problem("Finish the current Cloud Drive task, then try again.")
     }
     try Task.checkCancellation()
+    try check(!disk.gameDisk.mounted, "End the game stream before changing accounts.")
     try item.validate(accounts)
     let drive = disk
     let provider = item.provider
@@ -460,6 +546,7 @@ import SwiftUI
     }
   }
   func remove(_ item: DriveAccount) {
+    guard !disk.gameDisk.mounted else { error = "End the game stream before disconnecting."; return }
     guard !indexing,
       confirm(
         "Disconnect \(item.name)?",
@@ -698,6 +785,12 @@ import SwiftUI
   }
 
   func prepareQuit() -> Bool {
+    if disk.gameDisk.mounted {
+      Model.shared.route = .page(.cloudDrive)
+      showingWorkspaces = true
+      error = "Quit the game and choose End Stream before closing Floppy."
+      return false
+    }
     guard !connected && busy == nil && editing == nil && !indexing else {
       Model.shared.route = .page(.cloudDrive)
       if connected && busy == nil && editing == nil && !indexing {

@@ -56,7 +56,7 @@ struct CloudDrivePage: View {
         Tile(icon: "gamecontroller.fill", color: FloppyStyle.jade, size: 36)
         VStack(alignment: .leading, spacing: 3) {
           Text("Games & projects").font(.headline)
-          Text("Run games and build code on your Mac or SSD. Back up to the cloud.")
+          Text("Stream a Mac game or run a coding project directly from a cloud folder.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         Spacer()

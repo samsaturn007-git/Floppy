@@ -17,6 +17,15 @@ struct WorkspacesPanel: View {
       HStack {
         Text("Workspaces").font(.title2.bold())
         Spacer()
+        Menu {
+          Button("Cloud Game…", systemImage: "gamecontroller") { addCloud(game: true) }
+          Button("Cloud Project…", systemImage: "chevron.left.forwardslash.chevron.right") {
+            addCloud(game: false)
+          }
+        } label: {
+          Label("Run from Cloud", systemImage: "icloud")
+        }
+        .fixedSize().disabled(locked || !hub.connected || providers.isEmpty)
         Button("Clone Git…", systemImage: "arrow.down.to.line") { cloning.toggle() }
           .disabled(locked)
         Menu {
@@ -49,9 +58,51 @@ struct WorkspacesPanel: View {
       }
       ScrollView {
         VStack(alignment: .leading, spacing: 12) {
-          if hub.workspaces.isEmpty {
+          if let output = hub.runOutput {
+            HStack {
+              Text("Run output").font(.headline)
+              Spacer()
+              Button("Clear") { hub.runOutput = nil }
+            }
+            Text(verbatim: output).font(.system(.callout, design: .monospaced)).textSelection(
+              .enabled
+            )
+            .frame(maxWidth: .infinity, alignment: .leading).padding(10).card()
+          }
+          if !hub.connected || providers.isEmpty {
+            HStack {
+              Image(systemName: "icloud")
+              Text(
+                providers.isEmpty
+                  ? "Connect a cloud provider to stream games and run code."
+                  : "Mount Cloud Drive to open your online games and projects."
+              )
+              .font(.callout).foregroundStyle(.secondary)
+              Spacer()
+              if !providers.isEmpty {
+                Button("Mount") { hub.connect() }.disabled(locked)
+              }
+            }.padding(12).card()
+          }
+          ForEach(hub.cloudWorkspaces) { cloudRow($0) }
+          if hub.connected && !providers.isEmpty && hub.cloudWorkspaces.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+              Label("Run from Cloud", systemImage: "icloud.fill").font(.headline)
+              Text(
+                "Choose a trusted, unpacked folder. Game data and source files load as needed. macOS may read a full app to verify it."
+              )
+              .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+              HStack {
+                Button("Cloud Game…", systemImage: "gamecontroller") { addCloud(game: true) }
+                Button("Cloud Project…", systemImage: "chevron.left.forwardslash.chevron.right") {
+                  addCloud(game: false)
+                }
+              }.disabled(locked)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(14).card()
+          }
+          if hub.workspaces.isEmpty && hub.cloudWorkspaces.isEmpty {
             intro(
-              .game, "Play from an external SSD",
+              .game, "Play a local game",
               "Add a Mac app or game folder. Choose its launcher once, then use Play.")
             intro(
               .code, "Build from a working tree",
@@ -65,11 +116,23 @@ struct WorkspacesPanel: View {
           }
         }.padding(2)
       }
+      if hub.streamingGame {
+        HStack {
+          Label(
+            "Game streaming · Quit the game before disconnecting.",
+            systemImage: "gamecontroller.fill")
+          Spacer()
+          Button("End Stream") { hub.endStream() }.disabled(locked)
+        }
+      }
       if let message = hub.busy {
         HStack {
           ProgressView().controlSize(.small)
           Text(message).lineLimit(1).truncationMode(.middle)
           Spacer()
+          if let operation = hub.runningSource {
+            Button("Stop") { operation.cancel() }
+          }
           if let job = hub.workspaceJob {
             Button("Cancel") { job.operation.cancel() }
           }
@@ -84,7 +147,7 @@ struct WorkspacesPanel: View {
       }
       HStack {
         Text(
-          "Work directly on this Mac or an SSD. Cloud backups are manual.\nQuit games and stop builds before copying or unplugging a disk."
+          "Cloud games stream read-only. Project edits sync to the provider.\nFiles load as needed. Only run software from sources you trust."
         )
         .font(.callout).foregroundStyle(.secondary)
         Spacer()
@@ -213,6 +276,116 @@ struct WorkspacesPanel: View {
     do { try work() } catch { hub.error = error.localizedDescription }
   }
 
+  private func addCloud(game: Bool) {
+    let panel = NSOpenPanel()
+    panel.directoryURL = hub.disk.mount
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.message =
+      game
+      ? "Choose the cloud folder containing an unpacked Mac game and its assets. Next, select the app."
+      : "Choose an unpacked project inside your cloud account. Source files open on demand."
+    panel.prompt = game ? "Choose Game Folder" : "Add Cloud Project"
+    guard panel.runModal() == .OK, let folder = panel.url else { return }
+    var launcher: URL?
+    if game {
+      let picker = NSOpenPanel()
+      picker.directoryURL = folder
+      picker.canChooseDirectories = true
+      picker.allowedContentTypes = [.applicationBundle]
+      picker.prompt = "Choose Game App"
+      guard picker.runModal() == .OK, let app = picker.url else { return }
+      launcher = app
+    }
+    attempt { try hub.updateCloudLibrary(CloudWorkspace(folder, game: launcher, disk: hub.disk)) }
+  }
+
+  private func cloudRow(_ entry: CloudWorkspace) -> some View {
+    let account = providers.first { $0.id == entry.account }
+    let game = entry.launcher != nil
+    let path = (account?.name ?? "Disconnected") + "/" + entry.folder
+    return HStack(spacing: 12) {
+      Tile(
+        icon: game ? "gamecontroller.fill" : "chevron.left.forwardslash.chevron.right",
+        color: FloppyStyle.link, size: 34)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(entry.launcher ?? entry.name).font(.headline).lineLimit(1).truncationMode(.middle)
+        Label(path, systemImage: "icloud").foregroundStyle(.secondary).font(.callout)
+          .lineLimit(1).truncationMode(.middle).help(path)
+      }
+      Spacer()
+      Group {
+        if game {
+          Button("Stream & Play", systemImage: "play.fill") {
+            guard
+              confirm(
+                "Run this cloud game?",
+                path + "/" + (entry.launcher ?? "")
+                  + "\n\nOnly play if you trust everyone who can change this folder. The game runs on your Mac with your user access. Its cloud folder is read-only for this session. macOS may read the full app to verify it. Stay online and avoid changing files.",
+                "Stream & Play")
+            else { return }
+            hub.playCloud(entry)
+          }.buttonStyle(WorkspaceAction()).disabled(hub.streamingGame || !hub.online)
+        } else {
+          Button("Run File…", systemImage: "play.fill") { runFile(entry) }.buttonStyle(
+            WorkspaceAction())
+          Button("Terminal") { openProject(entry, tool: "com.apple.Terminal") }
+        }
+      }.disabled(locked || !hub.connected || account == nil)
+      Menu {
+        Group {
+          Button("Show Cloud Folder") { attempt { reveal(try entry.resolve(hub.disk)) } }
+          if !game {
+            Button("Open in VS Code") { openProject(entry, tool: "com.microsoft.VSCode") }
+            Button("Open in Xcode") { openProject(entry, tool: "com.apple.dt.Xcode") }
+            Button("Open in Editor…") {
+              let panel = NSOpenPanel()
+              panel.allowedContentTypes = [.applicationBundle]
+              panel.directoryURL = URL(fileURLWithPath: "/Applications")
+              if panel.runModal() == .OK, let editor = panel.url {
+                attempt { launchEditor(editor, directory: try entry.resolve(hub.disk)) }
+              }
+            }
+          }
+        }.disabled(!hub.connected || account == nil)
+        Divider()
+        Button("Remove from Library") {
+          attempt { try hub.updateCloudLibrary(entry, remove: true) }
+        }
+      } label: {
+        Image(systemName: "ellipsis.circle").accessibilityLabel("Cloud workspace actions")
+      }
+      .menuStyle(.borderlessButton).fixedSize().disabled(locked)
+    }.padding(14).card()
+  }
+
+  private func openProject(_ entry: CloudWorkspace, tool: String) {
+    attempt {
+      guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: tool) else {
+        throw Problem("Install this app or choose another editor.")
+      }
+      launchEditor(app, directory: try entry.resolve(hub.disk))
+    }
+  }
+
+  private func runFile(_ entry: CloudWorkspace) {
+    attempt {
+      let panel = NSOpenPanel()
+      panel.directoryURL = try entry.resolve(hub.disk)
+      panel.prompt = "Select Source"
+      panel.message =
+        "Run one Python, JavaScript, Swift, Ruby, shell, C or C++ file. Use Terminal for interactive or multi-step builds."
+      guard panel.runModal() == .OK, let file = panel.url,
+        confirm(
+          "Run \(file.name) on this Mac?",
+          file.path
+            + "\n\nThe code and its dependencies run with your user access. Only proceed if you trust everyone who can change them. Edits sync to your cloud account.",
+          "Run File")
+      else { return }
+      hub.runCloud(entry, source: file)
+    }
+  }
+
   private func add(_ kind: DriveWorkspace.Kind) {
     let panel = NSOpenPanel()
     panel.prompt = "Add \(kind.rawValue)"
@@ -285,10 +458,14 @@ struct WorkspacesPanel: View {
   private func open(_ item: DriveWorkspace, application: URL) {
     attempt {
       try item.validate(hub.disk)
-      NSWorkspace.shared.open([item.url], withApplicationAt: application, configuration: .init()) {
-        _, error in
-        if let error { Task { @MainActor in hub.error = error.localizedDescription } }
-      }
+      launchEditor(application, directory: item.url)
+    }
+  }
+
+  private func launchEditor(_ application: URL, directory: URL) {
+    NSWorkspace.shared.open([directory], withApplicationAt: application, configuration: .init()) {
+      _, error in
+      if let error { Task { @MainActor in hub.error = error.localizedDescription } }
     }
   }
 

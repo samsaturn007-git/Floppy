@@ -367,3 +367,17 @@
 +	}
 +	return u.f, relative, nil
 +}
+--- a/vfs/read.go
++++ b/vfs/read.go
+@@ -79,3 +79,8 @@
+-	r, err := chunkedreader.New(fh.file.ctx, o, int64(opt.ChunkSize), int64(opt.ChunkSizeLimit), opt.ChunkStreams).Open()
+-	if err != nil {
+-		return err
++	r := chunkedreader.New(fh.file.ctx, o, int64(opt.ChunkSize), int64(opt.ChunkSizeLimit), opt.ChunkStreams)
++	// A fresh NFS handle often starts with a random read. Let the sequential
++	// reader seek before its first GET instead of discarding a whole chunk
++	// at offset zero and tying up a second connection for every seek.
++	if opt.ChunkStreams > 1 || os.Getenv("FLOPPY_RANGE_READS") != "1" {
++		if r, err = r.Open(); err != nil {
++			return err
++		}

@@ -7,9 +7,10 @@
 <key>CFBundleExecutable</key><string>Floppy</string>
 <key>CFBundleIdentifier</key><string>local.floppy.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.2.0</string>
-<key>CFBundleVersion</key><string>27</string>
+<key>CFBundleShortVersionString</key><string>1.3.0</string>
+<key>CFBundleVersion</key><string>28</string>
 <key>LSMinimumSystemVersion</key><string>26.2</string>
+<key>NSNetworkVolumesUsageDescription</key><string>Floppy opens cloud projects, game folders and files you select on network drives.</string>
 <key>NSPhotoLibraryUsageDescription</key><string>Floppy measures the local size of your photo library for the Media category in Overview. It checks file sizes without opening your photos.</string>
 <key>NSAppleMusicUsageDescription</key><string>Floppy checks local file sizes to include your music library in the Media category in Overview.</string>
 <key>NSDesktopFolderUsageDescription</key><string>Floppy checks file sizes to show Desktop storage in Overview. You can turn off automatic measurement in Settings.</string>

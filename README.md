@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.2.0/Floppy-1.2.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.0/Floppy-1.3.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><strong>Download EXE</strong></a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#mac-demo">Watch demo</a> &nbsp;·&nbsp;
@@ -90,7 +90,11 @@ The film uses Floppy’s Mac interface with sample files, storage figures, and a
 
 </details>
 
-## Play and build from an external drive
+## Play and build from a cloud folder
+
+Choose **Cloud Drive → Workspaces → Run from Cloud** to run code or stream a compatible Mac game without first copying the whole folder. Your Mac runs the software. Game streaming is experimental and macOS may read the full signed app. [Setup and limitations](Docs/CloudDrive.md#run-from-cloud)
+
+### Use an external drive
 
 Open **Cloud Drive → Workspaces** to add a Mac game folder, clone a Git repository onto an SSD or open a project in Terminal or your editor. Active files stay on your chosen disk. Save manual backups to a cloud account and restore a verified copy when you need it. [Workspaces guide and compatibility](Docs/CloudDrive.md#games-and-projects)
 
@@ -114,12 +118,12 @@ Choose **Cloud Drive → Rename** to name the Finder volume. Drag the named driv
 ## Install
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.2.0/Floppy-1.2.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.2.0 for Mac · Universal DMG"></a>
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.0/Floppy-1.3.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.3.0 for Mac · Universal DMG"></a>
   &nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.png" width="332" alt="Download Floppy for Windows · x64 EXE · Preview 1"></a>
 </p>
 
-**[Mac 1.2.0](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.2.0)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.2.0/Floppy-1.2.0.dmg.sha256).
+**[Mac 1.3.0](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.3.0)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.0/Floppy-1.3.0.dmg.sha256).
 
 **[Windows x64 Preview 1](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.0.0-windows-preview.1)** · Run the unsigned installer and open Floppy from Start. Install [WinFsp](https://winfsp.dev/rel/) for drive mounting. [Verify the EXE](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe.sha256).
 

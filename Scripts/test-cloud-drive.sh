@@ -59,6 +59,6 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 xcrun swiftc -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" \
-    Sources/Floppy/Cloud{Disk,Search,Video}.swift Sources/Floppy/DriveWorkspace.swift Scripts/{CloudChecks,FieldChecks,WorkspaceChecks}.swift -o "$app/Contents/MacOS/CloudChecks"
+    Sources/Floppy/Cloud{Disk,Search,Video,Workspace}.swift Sources/Floppy/DriveWorkspace.swift Scripts/{CloudChecks,FieldChecks,WorkspaceChecks}.swift -o "$app/Contents/MacOS/CloudChecks"
 codesign --force --sign - "$app"
 "$app/Contents/MacOS/CloudChecks" "$helper" "$@"

@@ -162,3 +162,127 @@ extension CloudChecks {
     print("PASS cancellation, disconnected source, replaced destination and external link guards")
   }
 }
+
+extension CloudChecks {
+  @MainActor static func cloudRunChecks(_ disk: CloudDisk, server: URL, account: DriveAccount)
+    async throws
+  {
+    let gameRoot = server.child("Play")
+    let project = server.child("Code")
+    let app = gameRoot.child("Sample.app")
+    let exe = app.child("Contents/MacOS")
+    for dir in [exe, project] {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    for dir in [gameRoot, project] {
+      let file = try createHandle(dir.child("unopened.dat"))
+      try file.truncate(atOffset: 512 << 20)
+      try file.close()
+    }
+    let resources = app.child("Contents/Resources")
+    try fm.createDirectory(at: resources, withIntermediateDirectories: false)
+    try Data("Z".utf8).write(to: resources.child("start.dat"))
+    let asset = try createHandle(gameRoot.child("world.bin"))
+    try asset.seek(toOffset: 64 << 20)
+    try asset.write(contentsOf: Data("Z".utf8))
+    try asset.close()
+    let marker = disk.root.parent.child("stream-ok")
+    let code = disk.root.parent.child("sample.c")
+    try Data(
+      """
+      #include <stdio.h>
+      #include <libgen.h>
+      #include <string.h>
+      #include <unistd.h>
+      int main(int argc, char **argv) {
+        if(chdir(dirname(argv[0]))) return 1;
+        int level = argc == 2 && !strcmp(argv[1], "load-level");
+        FILE *f = fopen(level ? "../../../world.bin" : "../Resources/start.dat", "rb");
+        if (!f || fseek(f, level ? 64<<20 : 0, SEEK_SET) || fgetc(f) != 'Z') return 2;
+        fclose(f);
+        if (level) return 0;
+        f = fopen("\(marker.path)", "w");
+        return f ? fclose(f) : 3;
+      }
+      """.utf8
+    ).write(to: code)
+    let job = WorkspaceJob()
+    try job.run(
+      "/usr/bin/clang", [code.path, "-o", exe.child("Sample").path], phase: "Build streaming app")
+    let info = [
+      "CFBundleIdentifier": "local.floppy.sample" + UUID().uuidString,
+      "CFBundleExecutable": "Sample", "CFBundlePackageType": "APPL", "CFBundleVersion": "1",
+    ]
+    try PropertyListEncoder().encode(info).write(to: app.child("Contents/Info.plist"))
+    try job.run("/usr/bin/codesign", ["-s", "-", "--force", app.path], phase: "Signing fixture")
+    try Data("#include <stdio.h>\nint main(void){puts(\"cloud build\");}\n".utf8)
+      .write(to: project.child("build me.c"))
+    try Data("cat value.txt\n".utf8).write(to: project.child("test.sh"))
+    try Data("cloud source".utf8).write(to: project.child("value.txt"))
+    try Data("from helper import number\nprint(number + 1)\n".utf8).write(to: project.child("main.py"))
+    try Data("number = 41\n".utf8).write(to: project.child("helper.py"))
+    try Data("exec /bin/sleep 10\n".utf8).write(to: project.child("wait.sh"))
+    let process = try disk.start(limit: 1, streamReads: !CommandLine.arguments.contains("--cached"))
+    defer {
+      try? disk.gameDisk.eject()
+      try? disk.eject()
+    }
+    try await drain(disk)
+    let mount = disk.mount.child(account.name)
+    let codeRoot = mount.child(project.name)
+    let gameFolder = mount.child(gameRoot.name)
+    let workspace = try CloudWorkspace(codeRoot, disk: disk)
+    try check((try? CloudWorkspace(mount, disk: disk)) == nil, "Trusted entire account")
+    try check(
+      (try? CloudWorkspace(codeRoot, game: gameFolder.child(app.name), disk: disk)) == nil,
+      "Trusted external game")
+    try check(
+      try workspace.run(codeRoot.child("test.sh"), disk: disk, operation: DriveRead())
+        == "cloud source",
+      "Failed to read source data")
+    let output = try workspace.run(codeRoot.child("build me.c"), disk: disk, operation: DriveRead())
+    try check(output == "cloud build\n", "Failed to compile from cloud · " + output)
+    try check(try workspace.run(codeRoot.child("main.py"), disk: disk, operation: DriveRead()) == "42\n",
+              "Cloud Python import failed")
+    try check((try? workspace.run(gameFolder.child("world.bin"), disk: disk, operation: DriveRead())) == nil,
+              "Ran a file outside the chosen project")
+    let stop = DriveRead()
+    DispatchQueue.global().asyncAfter(deadline: .now() + 0.4, execute: DispatchWorkItem { stop.cancel() })
+    do {
+      _ = try workspace.run(codeRoot.child("wait.sh"), disk: disk, operation: stop)
+      throw Problem("Ignored cancellation")
+    } catch is CancellationError {}
+    print("PASS Python module import, scope and cancellation")
+    try Data("saved".utf8).write(to: codeRoot.child("changed.txt"))
+    try await drain(disk)
+    try check(
+      try Data(contentsOf: project.child("changed.txt")) == Data("saved".utf8), "Cloud edit lost")
+    print("PASS compiled C, ran shell project, read dependency and uploaded edit")
+    let game = try CloudWorkspace(gameFolder, game: gameFolder.child(app.name), disk: disk)
+    let (player, url) = try disk.streamGame(game)
+    var flags = statfs()
+    try check(
+      statfs(mount.path, &flags) == 0 && flags.f_flags & UInt32(MNT_NOEXEC) != 0,
+      "Main drive executable")
+    try check(!disk.gameDisk.mount.child(project.name).exists, "Other project exposed")
+    try check((try? createHandle(disk.gameDisk.mount.child("write"))) == nil, "Game mount writable")
+    let running = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    defer { if !running.isTerminated { running.terminate() } }
+    try await eventually("Streamed game didn’t read its asset", seconds: 20) {
+      marker.exists && running.isTerminated
+    }
+    // Exercise a separate data file from the same signed executable in
+    // command-line mode. macOS may check all sealed bundle resources at launch.
+    try job.run(
+      url.child("Contents/MacOS/Sample").path, ["load-level"], phase: "Seek in cloud asset")
+    try disk.gameDisk.eject()
+    player.waitUntilExit()
+    try check(try DriveCache(root: disk.cache).bytesUsed < 8 << 20, "Large persistent read cache")
+    try disk.eject()
+    process.waitUntilExit()
+    try check((try? workspace.resolve(disk)) == nil, "Disconnected code resolved")
+    print(
+      "PASS signed cloud app, random asset read, scoped read-only mount, eject and offline rejection"
+    )
+  }
+}

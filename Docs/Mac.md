@@ -1,10 +1,10 @@
 <img src="../Sources/Floppy/Resources/FloppyBird.png" width="108" alt="Floppy bird outline">
 
-# Floppy for Mac · 1.2.0
+# Floppy for Mac · 1.3.0
 
 Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable drive in Finder. Floppy fetches file data on demand, caches it locally and sends your saves back to the account you picked. Local tools for finding large files, making verified copies and restoring them work offline without an account.
 
-**[Download Floppy 1.2.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.2.0/Floppy-1.2.0.dmg)** · Build 27 for Apple silicon and Intel, macOS 26.2 or later. To upgrade, finish uploads, eject the old drive and quit Floppy. Open the DMG and drag Floppy into Applications.
+**[Download Floppy 1.3.0 for Mac](https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.0/Floppy-1.3.0.dmg)** · Build 28 for Apple silicon and Intel, macOS 26.2 or later. To upgrade, finish uploads, eject the old drive and quit Floppy. Open the DMG and drag Floppy into Applications.
 
 The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [compatibility and testing](#compatibility-and-testing) before using the app with important files.
 
@@ -35,6 +35,10 @@ Open **Space Map** in the sidebar or the center of the **Disk usage** chart. Eac
 **Overview → Suggestions** uses local file details to identify large apps, older installers, files to archive and loose files to organize. Sizes describe the items under review. They do not guarantee free space. A size match only suggests a duplicate check. Comparing contents requires approval. Review a suggestion, narrow the results or use **Review All** for the visible files. Nothing is removed by scanning.
 
 Use **Sort** and **Group** in the file browser, Applications, drive and vault views or Activity. Unfinished jobs stay visible above filtered receipts. **Settings → Desktop** offers **Dark Mode**, **Light Mode** and **System**. **Settings → Privacy & recovery → Vault previews** limits the in-memory cache of encrypted blocks. It clears on lock.
+
+## New in 1.3.0
+
+Use **Cloud Drive → Workspaces → Run from Cloud** for a trusted game or coding project already stored in a cloud folder. Game streaming is experimental. Your Mac runs the software, and cloud files load as requested. No SSD is required. macOS can read the entire signed app for verification. [Setup and limitations](CloudDrive.md#run-from-cloud)
 
 ## New in 1.2.0
 
@@ -126,7 +130,7 @@ Test with `tools/list`. The helper uses JSON-RPC on standard input and output. R
 
 ## Compatibility and testing
 
-Floppy 1.2.0 targets macOS 26.2 and later. Testing used one Apple silicon Mac running macOS 27.3.1. Selected Intel checks ran under Rosetta. The minimum macOS version, a second physical Mac, and Intel hardware still need testing.
+Floppy 1.3.0 targets macOS 26.2 and later. Testing used one Apple silicon Mac running macOS 27.3.1. Selected Intel checks ran under Rosetta. The minimum macOS version, a second physical Mac, and Intel hardware still need testing.
 
 - **Files and recovery** — Tests covered 10,000 small files, interrupted copies, name collisions, restoring from Trash, and recovery with the standalone reader. Keep an independent backup. Emptying Trash or changing a file outside Floppy can prevent undo.
 - **Cloud Drive** — [Provider checks](CloudDrive.md#verification) covered mounted reads, edits, remounting, and recovery of pending writes. Test your own setup with disposable files before relying on it. A physical reboot during an upload and prolonged professional editing sessions still need validation.

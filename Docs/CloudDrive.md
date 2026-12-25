@@ -1,4 +1,4 @@
-# Cloud Drive in Floppy 1.2.0
+# Cloud Drive in Floppy 1.3.0
 
 Open **Overview → Cloud Drive → Add Account** and choose a provider. Floppy suggests the provider or folder name and numbers extra accounts automatically. Enter an optional Finder name before choosing a provider to use a custom name. Floppy mounts a writable volume named **Floppy** by default. Each account is a top-level folder. Adding or removing an account remounts the volume. Close files first. You can add several accounts without restarting the app.
 
@@ -26,7 +26,31 @@ If an editor reports a failed save, **save a copy outside the mount before closi
 
 ## Games and projects
 
-Open **Cloud Drive → Workspaces**. Once you add the first item, **Workspaces** also appears in the bird menu. No cloud account is required to run an app, copy a folder or work in a repository.
+Open **Cloud Drive → Workspaces**. The bird menu also shows **Workspaces** after your first addition.
+
+### Run from Cloud
+
+Mount your account in Cloud Drive. In Workspaces choose **Run from Cloud** and pick a folder inside a cloud provider. Use unpacked files. A compressed backup, disk image or ZIP needs extracting first. Local folder accounts use **Add Existing**.
+
+**Cloud Game**
+
+1. Put the Mac game app and its assets in their own folder, such as `Games/Orbit/Orbit.app`. Wait for uploads to finish. Choose **Cloud Game**, select the enclosing folder and then the app inside it.
+2. Click **Stream & Play**. Check the exact path and only approve a game if you trust everyone who can change that folder. The game runs on your Mac with your user permissions. Keep the network connected and the folder unchanged while playing.
+3. Quit the game, choose **End Stream**, then eject Cloud Drive. Floppy opens one private, read-only network mount for the selected game folder. The main Finder drive stays non-executable. The game needs to save to a separate location such as Application Support. A read-only mount does not sandbox the app.
+
+**Cloud Project**
+
+1. Choose **Cloud Project** and select a project folder. Use **Run File** to select a Python, JavaScript, Ruby, Swift, shell, C or C++ source file. Review the path before confirming. The source and dependencies execute with your Mac account’s permissions. Only run trusted projects.
+2. The working directory is the project root. Floppy uses an installed interpreter or compiler. C and C++ compile a single file to a private temporary folder. Floppy displays the last 32 KiB of output after execution. Use **Stop** to request cancellation. Programs that start independent background processes may leave them running.
+3. Use **Terminal** for arguments, interactive input, environment managers, or multiple build steps. The row menu opens VS Code, Xcode or another editor. Cloud Drive syncs changes, including deletions. Wait for uploads to finish before disconnecting. For compiled programs, choose a local build output directory. Keep build caches, dependencies that need symlinks, and Git operations requiring reliable POSIX locking on a native disk.
+
+**What transfers.** Floppy does not pre-download the project or game folder. The game stream reads ranges directly with no persistent game file cache. Project reads use Cloud Drive’s normal cache. Turn on **Stream reads without keeping new cache copies** before mounting to minimize retained reads. Writes, toolchains, caches, game saves and build products can still consume space. The OS may read every signed resource to verify an app. An editor, game, Git client or build tool can request a full scan. Performance and download volume depend on provider range support, latency and what the application reads. The CPU and GPU work happens on your Mac.
+
+**Compatibility.** Treat cloud game streaming as experimental. Games with symlinks, missing bundle metadata, licensing clients, mandatory updates, local installation checks, in-place writes or anti-cheat requirements may fail. Some apps need permission to read files outside their bundle. A lost connection can stall or stop a game. Keep a separate copy of important work and saves. Removing a cloud entry only forgets the local reference in `CloudWorkspaces.json`.
+
+### Local workspaces
+
+No cloud account is required for these options.
 
 | Goal | Steps |
 |---|---|
@@ -119,6 +143,12 @@ FLOPPY_GOOGLE_DESKTOP_CLIENT="$HOME/Developer/Private/Floppy-Desktop.json" Scrip
 The build packages only the desktop client ID and its corresponding desktop client secret. Both can be read from a distributed app. Never supply a web application secret, service account key or user token. A build without a desktop configuration removes the resource and refuses new Google sign-ins. The app reads the bundled configuration for new Google accounts. Accounts added in 0.8.0 retain their own Keychain entries.
 
 ## Verification
+
+### Cloud execution in build 28
+
+`Scripts/live-local.py --drive --stream --packaged` uses an isolated HTTPS WebDAV server. A signed synthetic Mac app launched from a read-only game mount and read its bundled startup file. The same executable in command-line mode requested a single byte at offset 64 MiB of a separate asset. The server reported a single byte transferred for that asset. Neither of the two unused 512 MiB files in the game and project folders was fetched.
+
+A separate GUI trial stalled reading a file outside the app bundle. In another trial, macOS fetched the full 64 MiB asset placed inside the signed bundle. The test does not establish compatibility with commercial games, all hosted providers or live internet latency. Project checks covered importing a Python module, running shell, compiling C from the network drive, cancelling execution and confirming an edit reached the server. Both streaming reads and a second run using the cached project mount with the Intel helper under Rosetta passed.
 
 ### Workspaces in build 27
 

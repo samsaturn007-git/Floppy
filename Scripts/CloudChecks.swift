@@ -668,7 +668,7 @@ func reveal(_ url: URL) {}
     }
     print("PASS private permissions restored on existing Cloud Drive directories")
     var accounts = try disk.add(DriveAccount(name: "B", provider: .folder, source: b))
-    try await signIns(disk)
+    if !CommandLine.arguments.contains("--stream") { try await signIns(disk) }
     if CommandLine.arguments.contains("--auth-only") { return }
     var dav: DriveAccount?
     defer { if let dav, !disk.mounted { _ = try? disk.remove(dav) } }
@@ -684,6 +684,11 @@ func reveal(_ url: URL) {}
       print("PASS encrypted HTTPS WebDAV connection")
     }
     let largeRoot = env["FLOPPY_DAV_ROOT"].map { URL(fileURLWithPath: $0) } ?? b
+    if CommandLine.arguments.contains("--stream") {
+      guard let dav else { throw Problem("Run Scripts/live-local.py --drive --stream") }
+      try await cloudRunChecks(disk, server: largeRoot, account: dav)
+      return
+    }
     try largeMovie(a.child(name), at: largeRoot.child("sparse-40GB.mov"))
     let search = CloudSearch(disk: disk, domain: "local.floppy.test." + UUID().uuidString)
     let cancelled = DriveRead()

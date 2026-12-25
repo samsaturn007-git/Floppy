@@ -97,10 +97,26 @@ DavLockDB "{root}/locks"
                 raise TimeoutError(args[0])
         if "--drive" in sys.argv:
             flags = ['--packaged'] if '--packaged' in sys.argv else []
+            if '--stream' in sys.argv:
+                flags.append('--stream')
+                flags.extend(flag for flag in ['--intel', '--cached'] if flag in sys.argv)
             sp.run([str(repo/'Scripts/test-cloud-drive.sh'), *flags],cwd=repo,check=True,timeout=300,
                    env=dict(os.environ,FLOPPY_DRIVE_CA=str(root/'ca.crt'),FLOPPY_TEST_ID=account,
                             FLOPPY_TEST_PASSWORD=password,FLOPPY_DAV=str(dav),
                             FLOPPY_DAV_ROOT=str(root/'www/dav')))
+            if '--stream' in sys.argv:
+                reads = [line.split() for line in (root/'requests.log').read_text().splitlines()
+                         if line.startswith('GET /dav/')]
+                if any('unopened.dat' in row[1] for row in reads):
+                    raise RuntimeError('Read an unused cloud file')
+                ranges = [row for row in reads if row[1].endswith('/world.bin')]
+                if not ranges or any(row[2] != '206' for row in ranges):
+                    raise RuntimeError(f'Expected partial asset requests, got {ranges}')
+                count = sum(int(row[3]) for row in ranges)
+                if not 0 < count < (4 << 20):
+                    raise RuntimeError('Read too much game data')
+                print(f'PASS {count} game asset bytes served, two unused 512 MiB files untouched')
+                return
             requests = [line.split() for line in (root/'requests.log').read_text().splitlines()
                         if line.startswith("GET /dav/sparse-40GB.mov ")]
             total = 0

@@ -815,6 +815,63 @@ struct CloudDisk {
     clearOwner()
   }
 
+  // A dedicated, read-only export scoped to one explicitly trusted game folder.
+  // It has no VFS file cache, upload queue or access to the other accounts.
+  var gameDisk: CloudDisk { CloudDisk(root: root.child("Game Stream"), binary: binary) }
+
+  func streamGame(_ game: CloudWorkspace) throws -> (Process, URL) {
+    let drive = gameDisk
+    try drive.detachStoppedMount()
+    try check(!drive.mounted, "End the current game stream first.")
+    let account = try game.provider(self)
+    _ = try game.application(in: game.resolve(self))
+    try check(try DriveCache(root: cache).pending == 0 && activity()?.pending == 0,
+              "Wait for all Cloud Drive uploads to finish before playing.")
+    for directory in [drive.root, drive.mount] {
+      try fm.createDirectory(at: directory, withIntermediateDirectories: true,
+                             attributes: [.posixPermissions: 0o700])
+      try Self.secureDirectory(directory)
+    }
+    try check(try DriveCache.names(in: drive.mount).isEmpty, "The private game mount is occupied.")
+    let socketID = UUID()
+    let socket = Self.socketURL(socketID)
+    try check(mkdir(socket.parent.path, 0o700) == 0, "Couldn’t create a private game connection.")
+    var started = false
+    defer { if !started { Self.removeSocket(socketID) } }
+    let process = try task([
+      "nfsmount", account.remote + ":" + game.folder, drive.mount.path, "--addr", socket.path,
+      "-o", "ro,nobrowse,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache,rsize=1048576",
+      "--read-only", "--file-perms", "0500", "--dir-perms", "0500", "--umask", "077",
+      "--vfs-cache-mode", "off", "--vfs-read-wait", "0", "--buffer-size", "0", "--vfs-read-chunk-size", "1Mi",
+      "--vfs-read-chunk-size-limit", "1Mi", "--vfs-read-ahead", "0"
+    ], using: [account])
+    process.environment?["FLOPPY_RANGE_READS"] = "1"
+    process.terminationHandler = { _ in Self.removeSocket(socketID) }
+    try process.run()
+    for _ in 0..<300 {
+      if !process.isRunning { break }
+      if let volume = drive.mountedVolume {
+        started = true
+        do {
+          let flags = UInt32(MNT_RDONLY | MNT_NOSUID | MNT_NODEV)
+          try check(volume.f_flags & flags == flags && volume.f_flags & UInt32(MNT_NOEXEC) == 0,
+                    "The Mac can’t run games from this cloud folder.")
+          let owner = MountOwner(pid: process.processIdentifier, device: volume.f_fsid.val.0,
+                                 kind: volume.f_fsid.val.1, socket: socketID)
+          try JSONEncoder().encode(owner).write(to: drive.ownerFile, options: .atomic)
+          return (process, try game.application(in: drive.mount))
+        } catch {
+          try? drive.eject()
+          throw error
+        }
+      }
+      Thread.sleep(forTimeInterval: 0.1)
+    }
+    if process.isRunning { process.terminate() }
+    process.waitUntilExit()
+    throw Problem("Couldn’t stream this game. Check the connection and game folder.")
+  }
+
   static let cacheDurations = [1, 3, 7, 14, 30]
 
   func start(limit: Int, streamReads: Bool = false, volume: FinderVolume = .standard,
@@ -869,6 +926,7 @@ struct CloudDisk {
         "0",
         "--poll-interval", "5s", "--dir-cache-time", "10s", "--umask", "077",
       ], using: items)
+    if streamReads { p.environment?["FLOPPY_RANGE_READS"] = "1" }
     p.environment?["FLOPPY_EXPORT"] = volume.export
     p.environment?["FLOPPY_STATUS_DIR"] = root.path
     p.environment?["FLOPPY_REMOTES"] = items.map(\.remote).joined(separator: " ")
