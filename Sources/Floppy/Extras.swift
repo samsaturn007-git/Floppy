@@ -112,6 +112,10 @@ struct Preferences: View {
   @AppStorage("previewMiB") var previewMiB = 32
   @AppStorage("autoMeasureStorage") var autoMeasureStorage = true
   @AppStorage("autoScanFolder") var autoScan = true
+  @AppStorage("launchScope") var launchScope = LaunchScan.last
+  @AppStorage("operationSounds") var operationSounds = false
+  @AppStorage("reduceFloppyMotion") var reduceMotion = false
+  @Local private var scanOptions = false
   @AppStorage("watchRoot") var watch = ""
   var body: some View {
     VStack(spacing: 12) {
@@ -132,17 +136,23 @@ struct Preferences: View {
               Label("Appearance", systemImage: "circle.lefthalf.filled")
             }
             DesktopOptions()
+            Toggle("Play a sound when work finishes", systemImage: "speaker.wave.2", isOn: $operationSounds)
+            Toggle("Reduce motion in Floppy", systemImage: "figure.walk.motion", isOn: $reduceMotion)
           }
+          Section("Free space") { MonitorOptions(monitor: m.space) }
         case .files:
           Section("Scanning") {
             Toggle("Measure Mac storage at launch", systemImage: "chart.pie", isOn: $autoMeasureStorage)
             Text("Overview checks local file sizes in the background. macOS may ask for folder access.").foregroundStyle(.secondary)
-            Toggle("Scan a local folder at launch", systemImage: "folder", isOn: $autoScan)
-
-            Text(
-              "Free Up Space and Organize use the last local folder you scanned in your home folder, or Downloads. Only file details are checked."
-            )
-            .foregroundStyle(.secondary)
+            Toggle("Scan files at launch", systemImage: "folder", isOn: $autoScan)
+            if autoScan {
+              Picker("Review", selection: $launchScope) {
+                ForEach(LaunchScan.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+              }.pickerStyle(.segmented)
+              Text(launchScope.detail).foregroundStyle(.secondary)
+            }
+            Button("Comparisons & Exclusions…", systemImage: "slider.horizontal.3") { scanOptions = true }
+              .sheet(isPresented: $scanOptions) { ScanOptionsView() }
           }
           Section("Transfers") {
             Picker(selection: $speed) {
@@ -205,10 +215,15 @@ struct Preferences: View {
                   "Reset Preferences")
               else { return }
               UserDefaults.standard.set(false, forKey: "tray")
+              m.space.reset()
+              if m.cacheSchedule.enabled { m.disableSchedule() }
               DesktopPresence.shared.select(.both)
               appearance = .dark
               autoMeasureStorage = true
+              launchScope = .last
               autoScan = true
+              operationSounds = false
+              reduceMotion = false
               pauseCostly = false
               speed = 0
               previewMiB = 32
@@ -240,6 +255,9 @@ struct Help: View {
   @Environment(\.dismiss) var dismiss
   @Local var query = ""
   let sections = [
+    "Cleanup review — Open Free Up Space and choose a category or All Files. Review Trash shows the paths and protects a matching copy after comparison. Try Sample Cleanup to practice without affecting your files.",
+    "Cache review — Open Caches & System Data. Conservative requires 30 days of inactivity and Standard needs seven days. Advanced allows recent caches for manual review. Inspect each path and close the tool first.",
+    "Storage history — Choose the line chart on Overview. View hourly readings, enable a floating widget or choose an alert threshold. Turning history off clears saved readings.",
     "Getting started — Drop files on the window or choose Copy Files (⌘U). Choose where to save them, review the list, then select Copy & Verify. Floppy keeps the originals.",
     "Navigation — Use View to open any page or connected location. Press ⌃⌘S to show or hide the sidebar. In Edit, use ⌥⌘Z to undo the last file move. Use ⌘Z to undo typing.",
     "Find a file — Choose Scan Folder in Overview. Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
@@ -265,7 +283,7 @@ struct Help: View {
     "Finder preview — Choose Finder beside an active vault file. Stop the temporary read-only mount when done. Local users and system caches may retain copies.",
     "Encrypted sharing — Open Sharing to send one file locally or through WebDAV, S3 or Google Cloud Storage. Give the recipient independent read access and send the key separately. No expiry or remote revocation.",
     "Activity — Ordinary receipts include paths, sizes and digests in Application Support. Resume rechecks the saved bytes of an ordinary copy. A cancelled copy can leave partial data at the destination. Forget moves a matching partial to Trash. Vault imports need a fresh review. No analytics are sent.",
-  ]
+  ] + FloppyGuides.all.map { $0.title + " — " + $0.text }
   @Local private var expanded: Set<String> = ["Getting started"]
   private var matches: [String] {
     sections.filter { query.isEmpty || $0.localizedCaseInsensitiveContains(query) }

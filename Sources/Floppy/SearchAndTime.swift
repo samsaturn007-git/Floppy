@@ -73,7 +73,7 @@ struct MatchHighlight: View {
 struct RelativeTime: View {
   let date: Date
   @Environment(\.locale) private var locale
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ReducedMotion private var reduceMotion: Bool
   @Local private var now = Date()
 
   var body: some View {

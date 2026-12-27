@@ -93,10 +93,11 @@ private struct RingArc: Shape {
 
 struct StorageChart: View {
   @EnvironmentObject private var m: Model
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   @Local private var hover: DiskGroup?
   @Local private var selected: DiskGroup?
   let height: CGFloat
+  var bars = false
   private var used: Int64 { max(0, m.capacity - m.free) }
   private var busy: Bool { m.diskUsage.current != nil }
   private var slices: [DiskSlice] { m.diskUsage.slices(used: used) }
@@ -119,6 +120,8 @@ struct StorageChart: View {
           Label("See what’s using space on your Mac", systemImage: "chart.pie.fill").font(.headline)
           Button("Measure Storage") { m.measureStorage() }.glassAction(primary: true)
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
+      } else if bars {
+        barChart(data, total: total, narrow: narrow)
       } else {
         HStack(spacing: narrow ? 8 : 16) {
           ring(data, total: total, side: side)
@@ -147,6 +150,32 @@ struct StorageChart: View {
           StorageExplorer(group: id).environmentObject(m)
         }
       }
+  }
+
+  private func barChart(_ data: [DiskSlice], total: Int64, narrow: Bool) -> some View {
+    let rows = max(1, (data.count + 1) / 2)
+    let largest = max(1, data.map(\.size).max() ?? 1)
+    let columns = Array(repeating: GridItem(.flexible(), spacing: narrow ? 12 : 22), count: 2)
+    return LazyVGrid(columns: columns, spacing: 0) {
+      ForEach(data) { slice in
+        Button { selected = slice.id } label: {
+          VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 4) {
+              Text(slice.label(busy)).fontWeight(.medium)
+              Spacer(minLength: 1)
+              if !narrow {
+                Text(slice.percentage(of: total)).foregroundStyle(FloppyStyle.muted)
+              }
+              Text(bytes(slice.size)).fontWeight(.semibold).monospacedDigit()
+            }.lineLimit(1).minimumScaleFactor(0.78).font(narrow ? .callout : .body)
+            UsageBar(fraction: Double(slice.size) / Double(largest), color: slice.id.tint)
+          }
+          .padding(.horizontal, 6).frame(height: (height - 12) / CGFloat(max(4, rows)))
+          .contentShape(Rectangle())
+        }.buttonStyle(RowButton(radius: 8))
+          .help(slice.id.caption + " " + slice.percentage(of: total))
+      }
+    }.padding(.horizontal, narrow ? 8 : 14).frame(maxHeight: .infinity)
   }
 
   private func column(_ items: [DiskSlice], total: Int64, rows: Int) -> some View {
@@ -243,7 +272,7 @@ struct StorageChart: View {
 }
 
 struct UsageBar: View {
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   let fraction: Double
   let color: Color
   var body: some View {

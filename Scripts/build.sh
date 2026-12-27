@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 config=${1:-release}
 helper=$(Scripts/cloud-helper.sh)
-swift build -c "$config"
+swift build -j "${FLOPPY_BUILD_JOBS:-3}" -c "$config"
 bin=$(swift build -c "$config" --show-bin-path)
 destination=${FLOPPY_DIST:-"$PWD/dist"}
 app="$destination/Floppy.app"
@@ -18,7 +18,7 @@ if [[ ${FLOPPY_UNIVERSAL:-0} == 1 ]]; then
         *) exit 1 ;;
     esac
     flags=(--arch "$other" -c "$config" --scratch-path ".build/cross-$other")
-    swift build "${flags[@]}"
+    swift build -j "${FLOPPY_BUILD_JOBS:-3}" "${flags[@]}"
     second=$(swift build "${flags[@]}" --show-bin-path)
     secondHelper=$(GOARCH="$goarch" CGO_ENABLED=1 CC="clang -arch $other" Scripts/cloud-helper.sh)
     xcrun lipo -create "$helper" "$secondHelper" -output "$app/Contents/MacOS/rclone"
@@ -64,6 +64,14 @@ codesign --force --sign - "$app/Contents/MacOS/floppy-agent"
 plugin="$app/Contents/Resources/Floppy-Desktop.zip"
 rm -f "$plugin"
 zip -qj "$plugin" Scripts/DesktopPlugin/{plugin,mcp}.json "$app/Contents/MacOS/floppy-agent"
+# Claude Desktop uses the MCP bundle format, with the same signed agent.
+bundle=$(mktemp -d "$PWD/.build/mcpb.XXXXXX")
+trap 'rm -rf "$bundle"' EXIT
+mkdir "$bundle/server"
+cp Scripts/DesktopPlugin/manifest.json "$bundle/"
+cp "$app/Contents/MacOS/floppy-agent" "$bundle/server/"
+(cd "$bundle" && zip -q Floppy.mcpb manifest.json server/floppy-agent)
+cp "$bundle/Floppy.mcpb" "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 (cd "$destination" && shasum -a 256 Floppy.app/Contents/MacOS/Floppy Floppy.app/Contents/MacOS/rclone floppy-recover floppy-agent Floppy-Recovery.html > SHA256SUMS)

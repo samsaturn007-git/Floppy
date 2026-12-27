@@ -38,10 +38,11 @@ private struct MapFolder {
 
 struct SpaceMap: View {
   @EnvironmentObject private var m: Model
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   @Local var group: DiskGroup?
   @Local private var folders = [MapFolder]()
   @Local private var coverage = false
+  @Local private var comparing = false
   @Local private var inspecting: MapItem?
   @Local private var pending: DiskEntry?
   private var usage: DiskUsage { m.diskUsage }
@@ -75,6 +76,7 @@ struct SpaceMap: View {
     }
     .searchScope("Search this level", available: usage.measured > 0)
     .sheet(isPresented: $coverage) { StorageCoverage().environmentObject(m) }
+    .sheet(isPresented: $comparing) { StorageInsights(files: m.scan.files).sheetStyle() }
     .sheet(item: $inspecting) { MapInspector(item: $0) }
     .onChange(of: m.diskGeneration) { go(to: 0) }
     .task(id: pending?.id) {
@@ -137,6 +139,10 @@ struct SpaceMap: View {
         }.buttonStyle(.plain).help("Show in Finder").accessibilityLabel("Show in Finder")
       }
       Spacer(minLength: 0)
+      if atRoot, !m.scan.files.isEmpty, let root = m.selectionRoot {
+        Button("Compare folder", systemImage: "rectangle.split.2x1") { comparing = true }
+          .labelStyle(CompactLabel(iconOnly: small)).help("Compare file types and folders in " + root.name)
+      }
       Button {
         coverage = true
       } label: {
@@ -317,7 +323,7 @@ private struct MapDisplay: View {
   let reset: () -> Void
   let open: (MapItem) -> Void
   @Local private var hover: MapItem?
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
 
   private func item(_ index: Int) -> MapItem {
     let entry = entries[index]
@@ -520,7 +526,7 @@ private struct SpaceBubble: View {
   let item: MapItem
   let diameter: CGFloat
   let focused: Bool
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   @Environment(\.colorSchemeContrast) private var contrast
 
   var body: some View {

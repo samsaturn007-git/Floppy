@@ -7,7 +7,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.2/Floppy-1.3.2.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><strong>Download EXE</strong></a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#mac-demo">Watch demo</a> &nbsp;·&nbsp;
@@ -98,11 +98,21 @@ Choose **Cloud Drive → Workspaces → Run from Cloud** to run code or stream a
 
 Open **Cloud Drive → Workspaces** to add a Mac game folder, clone a Git repository onto an SSD or open a project in Terminal or your editor. Active files stay on your chosen disk. Save manual backups to a cloud account and restore a verified copy when you need it. [Workspaces guide and compatibility](Docs/CloudDrive.md#games-and-projects)
 
+## New in Floppy 1.4.0 for Mac
+
+**Scan This Mac** measures disk usage and reviews visible files across your home folder. Choose a duplicate size limit, compare matching files and filter the final review by path. The menu bar shows an hour of free-space readings. **Activity → Last Four Weeks** shows what moved to Trash, what came back and which caches were permanently removed.
+
+Cache cleanup uses Trash by default. **Skip Trash** is permanent. Automatic permanent cleanup requires separate opt-in. [Review and recovery](Docs/Mac.md#review-and-recovery) · [Sample cleanup](https://samsaturn007-git.github.io/demo.html) · [Storage guides](https://samsaturn007-git.github.io/guides.html)
+
+### Personal folders and Cloud Drive
+
+Choose **Free Up Space → Scan My Files** for a single review across six personal folders. The list ranks categories by size and removes overlap from the review total. **Cloud Drive** adds automatic retries, Finder Favorites and a Desktop alias. [Feature comparison](Docs/Milestones.md#trashmac-feature-comparison) · [Drive recovery](Docs/CloudDrive.md#connection-recovery)
+
 ## From the menu bar
 
 Right-click Floppy in the Dock and choose **Move to Menu Bar**. Floppy hides its window and Dock icon while transfers, automations and mounted drives keep running. Click the bird to reopen Floppy, check uploads, mount or eject your drive, or choose **Show in Dock**. **Quit Floppy** exits the app.
 
-Choose **Cloud Drive → Rename** to name the Finder volume. Drag the named drive from **Finder & Spotlight** to Finder Favorites. Choose which account opens first and how long to keep unused cache files. [Mac setup guide](Docs/Mac.md#new-in-110)
+Choose **Cloud Drive → Rename** to name the Finder volume. Manage the sidebar and Desktop shortcuts in **Finder & Spotlight**. If the sidebar entry is missing, drag the named drive from there to Finder Favorites. Choose which account opens first and how long to keep unused cache files. [Mac setup guide](Docs/Mac.md#new-in-110)
 
 <img src="Docs/Media/desktop.webp" width="100%" alt="Floppy in Mac dark mode. The Sharing workspace offers encrypted files, readable copies, and offline recovery. The menu bar panel shows free space, mounted drives, and quick actions.">
 
@@ -118,12 +128,12 @@ Choose **Cloud Drive → Rename** to name the Finder volume. Drag the named driv
 ## Install
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.2/Floppy-1.3.2.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.3.2 for Mac · Universal DMG"></a>
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.4.0 for Mac · Universal DMG"></a>
   &nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.png" width="332" alt="Download Floppy for Windows · x64 EXE · Preview 1"></a>
 </p>
 
-**[Mac 1.3.2](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.3.2)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.3.2/Floppy-1.3.2.dmg.sha256).
+**[Mac 1.4.0](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.4.0)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg.sha256).
 
 **[Windows x64 Preview 1](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.0.0-windows-preview.1)** · Run the unsigned installer and open Floppy from Start. Install [WinFsp](https://winfsp.dev/rel/) for drive mounting. [Verify the EXE](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe.sha256).
 
@@ -133,7 +143,7 @@ Choose **Cloud Drive → Rename** to name the Finder volume. Drag the named driv
 ### Try a restore
 
 1. Scan a test folder in **Free Up Space**. The [sample inbox](Samples/Inbox) includes two matching files.
-2. Select one file, choose **Review Copy**, and copy it to a different folder. Keep the original.
+2. If the category dashboard appears, open **All Files**. Select one file, choose **Review Copy**, and copy it to a different folder. Keep the original.
 3. Open **Activity**, find the verified copy, and choose **Restore To**. Pick an empty folder and open the restored file.
 
 For an encrypted example, try the [sample vault and recovery kit](Samples/RestoreDrill).
@@ -150,6 +160,8 @@ For an encrypted example, try the [sample vault and recovery kit](Samples/Restor
 | Undo the last eligible move or removal | <kbd>⌥</kbd> <kbd>⌘</kbd> <kbd>Z</kbd> | <kbd>Ctrl</kbd> <kbd>Alt</kbd> <kbd>Z</kbd> |
 
 ## Inside Floppy
+
+[Mac improvement milestones](Docs/Milestones.md)
 
 Follow a copy from the [Mac review sheet](Sources/Floppy/Connect.swift) to the [transfer code](Sources/Core/Transfer.swift), or inspect the [Windows file engine](Windows/app/engine.js). Both apps use the [same vault format](Docs/Recovery.md).
 

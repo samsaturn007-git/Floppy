@@ -471,6 +471,28 @@ func reveal(_ url: URL) {}
     try check(
       disk.activity()?.space[account.remote]?.free == 6_000_000_000,
       "Drive quota ignored other usage")
+    for (folder, count) in [("small", 10), ("medium", 1000), ("catalog", 3000), ("large", 10000)] {
+      let catalog = file.parent.appendingPathComponent(folder, isDirectory: true)
+      let started = ContinuousClock.now
+      let names = try DriveCache.names(in: catalog)
+      let firstOpen = ContinuousClock.now - started
+      let again = ContinuousClock.now
+      let reopened = try DriveCache.names(in: catalog)
+      let repeatOpen = ContinuousClock.now - again
+      try check(Set(names) == Set((0..<count).map { String(format: "document-%04d.txt", $0) })
+                && reopened == names, "Large Drive folder returned missing or reordered names")
+      print("Drive", count, "entries · first", firstOpen, "repeat", repeatOpen)
+      try check(repeatOpen < .seconds(1), "Repeated directory listing was too slow")
+    }
+    let slow = file.parent.appendingPathComponent("slow", isDirectory: true)
+    let waiting = ContinuousClock.now
+    let initial = try? DriveCache.names(in: slow)
+    let cold = ContinuousClock.now - waiting
+    print("Drive six-second first listing · initial wait", cold)
+    try check(initial == nil && cold < .seconds(5), "Slow first read blocked or returned false data")
+    try await eventually("First listing never recovered", seconds: 8) {
+      try DriveCache.names(in: slow) == ["ready.txt"]
+    }
     guard let marker = ProcessInfo.processInfo.environment["FLOPPY_FIXTURE_OFFLINE"] else {
       throw Problem("Run this check through test-google-drive.py")
     }
@@ -539,11 +561,54 @@ func reveal(_ url: URL) {}
     try second.eject()
     other.waitUntilExit()
     print("PASS independent Drive clients retained both simultaneous creates")
+    let quotaFailure = offline.appendingPathExtension("quota")
+    try Data().write(to: quotaFailure, options: .withoutOverwriting)
+    try disk.refresh()
+    try await eventually("Missing last-known quota during provider failure", seconds: 25) {
+      guard let reading = disk.activity()?.space[account.remote] else { return false }
+      return reading.stale == true && reading.free == 6_000_000_000
+    }
+    try check(try worker.isRunning && Data(contentsOf: file) == Data("from Finder".utf8),
+              "Quota error interrupted existing file access")
+    try fm.removeItem(at: quotaFailure)
+    // No manual refresh or network-change event. The helper must retry the failed account.
+    try await eventually("Provider quota did not recover automatically", seconds: 80) {
+      guard let reading = disk.activity()?.space[account.remote] else { return false }
+      return reading.stale != true && reading.free == 6_000_000_000
+    }
+    try check(worker.isRunning && disk.mounted, "Quota recovery interrupted the mount")
+    print("PASS last-known quota, uninterrupted file access and automatic provider recovery")
     try disk.eject()
     worker.waitUntilExit()
-    try check(stalled < .seconds(9), "Offline create blocked on a stalled listing for \(stalled)")
+    try check(stalled < .seconds(1), "Offline create blocked on a stalled listing for \(stalled)")
     print("PASS create during stalled Drive refresh in \(stalled)")
     print("PASS Google fixture quota, same-size and same-time edit, offline listing and Finder save")
+
+    // Wait for a signal from the API fixture before looking up any paths.
+    // This distinguishes startup lookahead from a fast foreground read.
+    let preload = offline.appendingPathExtension("preload")
+    try Data().write(to: preload, options: .withoutOverwriting)
+    let warm = try disk.start(limit: 1, readOnly: true, preload: true)
+    try await eventually("Both nested folders should preload before the first user read", seconds: 6) {
+      preload.appendingPathExtension("ready").exists
+    }
+    for name in ["Left", "Right"] {
+      let url = disk.mount.appendingPathComponent("Google Drive/Branch/" + name, isDirectory: true)
+      try check(try DriveCache.names(in: url) == ["example.txt"], "Wrong preloaded contents")
+    }
+    try await eventually("Missing live preload counts") {
+      disk.activity()?.preload?.loaded == 3 && disk.activity()?.preload?.pending == 0
+    }
+    guard let account = try disk.accounts().first(where: { $0.provider == .google }) else {
+      throw Problem("Missing Google Drive fixture")
+    }
+    let timings = try DriveSpeed.measure(disk, account: account)
+    try check(timings.branches.count == 1 && timings.nested.count == 2 && timings.repeats.count == 2
+      && DriveSpeed.median([12, 2, 5, 1]) == 3.5 && DriveSpeed.median([]) == nil, "Wrong folder sample")
+    print("PASS in-app folder speed sample and live preload counts")
+    try disk.eject()
+    warm.waitUntilExit()
+    print("PASS preloaded both visible nested Google folders before navigation")
   }
 
   static func offloadAndOffline(_ disk: CloudDisk, account: DriveAccount) throws {
@@ -590,6 +655,11 @@ func reveal(_ url: URL) {}
   }
 
   static func verify() async throws {
+    if CommandLine.arguments.count == 3 && ["--google-browse", "--google-rapid"].contains(CommandLine.arguments[2]) {
+      try await googleBrowse(helper: URL(fileURLWithPath: CommandLine.arguments[1]),
+                             rapid: CommandLine.arguments[2] == "--google-rapid")
+      return
+    }
     var base = fm.temporaryDirectory
     if CommandLine.arguments.contains("--studio"),
       let mount = ProcessInfo.processInfo.environment["FLOPPY_STUDIO_DISK"] {

@@ -3,10 +3,11 @@ import QuickLookUI
 import SwiftUI
 
 struct CloudDrivePage: View {
+  @AppStorage("prefetchDriveFolders") private var warmFolders = true
   @ObservedObject private var hub = CloudHub.shared
   @Local private var adding = false
+  @Local private var speedAccount: DriveAccount?
   @Local private var renaming = false
-  @AppStorage("cloudReconnect") private var reconnect = false
   private var locked: Bool { hub.busy != nil || hub.indexing }
 
   var body: some View {
@@ -30,7 +31,7 @@ struct CloudDrivePage: View {
               .buttonStyle(WorkspaceAction()).disabled(hub.busy != nil)
             Button("Eject", systemImage: "eject") { hub.eject() }.disabled(locked)
           } else {
-            Button("Mount in Finder", systemImage: "externaldrive") { hub.connect() }
+            Button(hub.recovery.due != nil ? "Retry Now" : "Mount in Finder", systemImage: "externaldrive") { hub.connect() }
               .buttonStyle(WorkspaceAction()).disabled(locked)
           }
         }
@@ -52,19 +53,24 @@ struct CloudDrivePage: View {
           Button("Dismiss") { hub.error = nil }
         }
       }
-      HStack(spacing: 12) {
-        Tile(icon: "gamecontroller.fill", color: FloppyStyle.jade, size: 36)
-        VStack(alignment: .leading, spacing: 3) {
-          Text("Games & projects").font(.headline)
-          Text("Stream a Mac game or run a coding project directly from a cloud folder.")
-            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      if !hub.accounts.isEmpty && hub.recovery.due != nil {
+        HStack {
+          Text("Saved connections and queued uploads stay on this Mac.")
+            .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+          Spacer()
+          Button("Stop Retrying") { hub.pauseRecovery() }.disabled(locked)
         }
-        Spacer()
-        Button("Workspaces", systemImage: "square.grid.2x2") { hub.showingWorkspaces = true }
-          .buttonStyle(WorkspaceAction())
-      }.padding(.horizontal, 16).padding(.vertical, 11).card()
+      }
+      if let cache = hub.cache, !cache.unsent.isEmpty {
+        DisclosureGroup("Unsent copies (\(cache.unsent.count)) · \(bytes(cache.pendingBytes)) on this Mac") {
+          Text("Save a separate copy without cancelling its upload.")
+            .font(.callout).foregroundStyle(.secondary)
+          copies(cache.unsent)
+        }.tint(FloppyStyle.amber).padding(14).card()
+      }
       accounts
       if hub.accounts.isEmpty {
+        workspaces
         HStack {
           Label(hub.volume.name, systemImage: "externaldrive.badge.icloud")
             .lineLimit(1).truncationMode(.middle)
@@ -74,16 +80,15 @@ struct CloudDrivePage: View {
       }
       if !hub.accounts.isEmpty {
         ResponsiveColumns {
+          options
           VStack(alignment: .leading, spacing: 14) {
             cached
             offlineCopies
             if hub.connected {
               VStack(alignment: .leading, spacing: 8) {
                 Label("Video", systemImage: "film").font(.headline)
-                Text(
-                  "Stream a movie from Finder, trim a copy or open it in another editor."
-                )
-                .foregroundStyle(.secondary).font(.callout)
+                Text("Stream a movie from Finder, trim a copy or open it in another editor.")
+                  .foregroundStyle(.secondary).font(.callout)
                 ActionRows {
                   Button("Play Movie…", systemImage: "play.fill") { hub.chooseMovie(play: true) }
                     .buttonStyle(WorkspaceAction())
@@ -92,8 +97,8 @@ struct CloudDrivePage: View {
               }.padding(16).card()
             }
           }
-          options
         }
+        workspaces
       } else if !hub.offlineCopies.isEmpty {
         offlineCopies
       }
@@ -103,6 +108,7 @@ struct CloudDrivePage: View {
     .sheet(isPresented: $renaming) {
       RenameVolume(hub: hub, name: hub.volume.name).sheetStyle()
     }
+    .sheet(item: $speedAccount) { FolderSpeedPanel(hub: hub, account: $0).sheetStyle() }
     .sheet(isPresented: $adding) { AddCloudAccount(hub: hub).sheetStyle() }
     .sheet(item: $hub.editing) { ClipEditor(url: $0.id, autoplay: $0.autoplay).sheetStyle() }
     .sheet(item: $hub.preview) { copy in
@@ -117,6 +123,20 @@ struct CloudDrivePage: View {
         }
       }.padding(20).frame(width: 600).sheetStyle()
     }
+  }
+
+  private var workspaces: some View {
+      HStack(spacing: 12) {
+        Tile(icon: "gamecontroller.fill", color: FloppyStyle.jade, size: 36)
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Games & projects").font(.headline)
+          Text("Stream a Mac game or run a coding project directly from a cloud folder.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer()
+        Button("Workspaces", systemImage: "square.grid.2x2") { hub.showingWorkspaces = true }
+          .buttonStyle(WorkspaceAction())
+      }.padding(.horizontal, 16).padding(.vertical, 11).card()
   }
 
   private func sourceGroup(_ title: String, _ providers: String, icon: String, color: Color)
@@ -183,16 +203,45 @@ struct CloudDrivePage: View {
           }
           Spacer()
           if hub.connected {
-            Button("Open") { NSWorkspace.shared.open(hub.disk.mount.child(item.name)) }
+            Button("Open") { hub.openInFinder(account: item) }
               .disabled(hub.busy != nil).accessibilityLabel("Open \(item.name) in Finder")
           }
           Menu {
+            Button("Open by Default", systemImage: "house") { hub.preferredAccount = item.id.uuidString }
+              .disabled(hub.homeAccount == item)
+            if hub.connected {
+              Button("Copy Finder Path", systemImage: "doc.on.doc") {
+                let path = hub.disk.mount.appendingPathComponent(item.name, isDirectory: true).path
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(path, forType: .string)
+              }
+              if item.provider == .google {
+                Button("Folder Speed…", systemImage: "speedometer") { speedAccount = item }
+                  .disabled(hub.offline)
+              }
+            }
+            Divider()
             Button("Disconnect…", role: .destructive) { hub.remove(item) }
           } label: {
             Label("Account options", systemImage: "ellipsis.circle")
           }
           .menuStyle(.borderlessButton).fixedSize().labelStyle(.iconOnly).disabled(locked)
         }
+      }
+      if hub.connected, let time = hub.lastRecovery {
+        Label("Reconnected at " + time.formatted(date: .omitted, time: .standard), systemImage: "checkmark.circle")
+          .font(.callout).foregroundStyle(FloppyStyle.jade)
+      }
+      if hub.connected, let stats = hub.activity?.preload {
+        HStack(spacing: 7) {
+          if stats.paused { Image(systemName: "pause.circle").foregroundStyle(FloppyStyle.amber) }
+          else if stats.pending > 0 { ScanIndicator() }
+          else { Image(systemName: "checkmark.circle.fill").foregroundStyle(FloppyStyle.jade) }
+          Text("Google Drive · \(stats.loaded.formatted()) listings preloaded"
+               + (stats.paused ? " · Paused" : stats.pending > 0 ? " · \(stats.pending) in progress" : ""))
+            .monospacedDigit().font(.callout)
+        }.foregroundStyle(FloppyStyle.muted)
+          .help("Total since mount across Google accounts. Older listings can expire.")
       }
       if hub.connected {
         Text("Close files before adding accounts. Floppy will remount the drive.")
@@ -204,7 +253,7 @@ struct CloudDrivePage: View {
   @ViewBuilder private var syncStatus: some View {
     if hub.offline || (hub.activity?.retrying ?? 0) > 0 {
       Text(
-        "Keep Floppy running. Check your connection, account access and free space. Failed saves retry automatically. Use Save As below to keep a separate copy."
+        "Keep Floppy running. Check your connection, account access and free space. Failed saves retry automatically. Look under Unsent copies to save a separate copy."
       )
       .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     } else if hub.connected {
@@ -216,6 +265,10 @@ struct CloudDrivePage: View {
   }
 
   @ViewBuilder private func capacity(_ quota: DriveActivity.Space, local: Bool) -> some View {
+    if quota.stale == true {
+      Label("Checking space again soon", systemImage: "arrow.triangle.2.circlepath")
+        .font(.callout).foregroundStyle(FloppyStyle.amber)
+    }
     if let free = quota.free {
       let available = max(0, free)
       let total = quota.total.flatMap { $0 > 0 ? $0 : nil }
@@ -223,7 +276,7 @@ struct CloudDrivePage: View {
         (available == 0
           ? "Storage full" : bytes(available) + " free" + (total.map { " of " + bytes($0) } ?? ""))
         + (local ? " on source disk" : "")
-      Text(label).font(.callout)
+      Text((quota.stale == true ? "Last known · " : "") + label).font(.callout)
         .foregroundStyle(available == 0 ? FloppyStyle.amber : FloppyStyle.muted)
       if let total {
         let used = 1 - min(1, Double(available) / Double(total))
@@ -239,7 +292,21 @@ struct CloudDrivePage: View {
 
   private var options: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Label("Finder & Spotlight", systemImage: "magnifyingglass").font(.headline)
+      Label("Finder & Spotlight", systemImage: "sidebar.left").font(.headline)
+      Toggle("Show in Finder Favorites", isOn: $hub.showInSidebar)
+      Toggle("Show drive alias on Desktop", isOn: $hub.showOnDesktop)
+      if let issue = hub.linkIssue {
+        Text(issue).font(.callout).foregroundStyle(FloppyStyle.amber).fixedSize(horizontal: false, vertical: true)
+      }
+      if hub.connected {
+        Button("Restore Shortcuts", systemImage: "arrow.clockwise") { hub.updateLinks() }
+          .disabled(locked || (!hub.showInSidebar && !hub.showOnDesktop))
+      }
+      Toggle("Restore mounted drive at launch", isOn: $hub.restoreOnLaunch)
+      if hub.restoreOnLaunch { LoginOption() }
+      Text("Floppy retries interruptions while open. Eject pauses reconnection until your next manual mount.")
+        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      Divider()
       if hub.connected {
         Label(hub.volume.name, systemImage: "externaldrive.fill")
           .lineLimit(1).truncationMode(.middle).font(.headline)
@@ -248,8 +315,6 @@ struct CloudDrivePage: View {
           .background(FloppyStyle.link.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
           .onDrag { NSItemProvider(object: hub.disk.mount as NSURL) }
           .accessibilityHint("Drag to Favorites in the Finder sidebar")
-        Text("Drag the drive above to Favorites in the Finder sidebar for quick access.")
-          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         if hub.homeAccount != nil {
           Button("Open Drive Root", systemImage: "folder") { hub.openInFinder(root: true) }
             .disabled(hub.busy != nil)
@@ -262,13 +327,12 @@ struct CloudDrivePage: View {
         }
       }.disabled(locked)
       Toggle("Open Finder after a manual mount", isOn: $hub.openAfterMount)
-      Divider()
-      Toggle("Mount at launch and resume uploads", isOn: $reconnect)
-      if reconnect {
-        LoginOption()
-        Text("Turn on both options to reconnect when you sign in to your Mac.")
+      if hub.accounts.contains(where: { $0.provider == .google }) {
+        Toggle("Preload Google Drive folder names", isOn: $warmFolders)
+        Text("From the next mount, load names up to two levels ahead as you browse. Uses extra network requests. File contents stay on demand.")
           .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       }
+      Divider()
       Text(
         "Apps running as you can access mounted files. Eject when uploads finish."
       )
@@ -320,13 +384,6 @@ struct CloudDrivePage: View {
         if c.pendingBytes > 0 {
           Text("\(bytes(c.pendingBytes)) held for pending uploads")
             .font(.callout).foregroundStyle(FloppyStyle.amber)
-        }
-        if !c.unsent.isEmpty {
-          DisclosureGroup("Unsent copies (\(c.unsent.count))") {
-            Text("Save a complete cached copy elsewhere. This leaves the upload queued.")
-              .font(.callout).foregroundStyle(.secondary)
-            copies(c.unsent)
-          }.tint(FloppyStyle.amber)
         }
       }
       Picker("Keep unused cache for", selection: $hub.cacheDays) {
@@ -657,5 +714,98 @@ private struct RenameVolume: View {
           .disabled(candidate == nil || candidate == hub.volume || hub.busy != nil || hub.indexing)
       }
     }.padding(22).frame(width: 440)
+  }
+}
+
+struct FolderSpeedPanel: View {
+  @ObservedObject var hub: CloudHub
+  let account: DriveAccount
+  @Environment(\.dismiss) private var dismiss
+  @Local var sample: DriveSpeed?
+  @Local private var running = false
+  @Local private var error: String?
+  @Local private var run = 0
+
+  private func duration(_ time: Double) -> String {
+    time < 0.1 ? "<0.1 ms" : String(format: "%.1f ms", time)
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      PanelHeading(title: "Folder speed", detail: account.name + " · Current Finder mount",
+                   icon: "speedometer", color: Page.cloudDrive.scenery.palette.accent)
+      if let sample {
+        VStack(alignment: .leading, spacing: 12) {
+          if sample.nested.isEmpty {
+            Text("No nested folders found in this sample.").font(.headline)
+          } else {
+            HStack {
+              Text("\(sample.nested.filter { $0 < 100 }.count) of \(sample.nested.count) under 100 ms")
+                .font(.title3.bold()).foregroundStyle(FloppyStyle.link)
+              Spacer()
+              Text("Nested folders").foregroundStyle(FloppyStyle.muted)
+            }
+          }
+          Divider()
+          let scale = max(1, sample.root, DriveSpeed.median(sample.branches) ?? 0,
+                          DriveSpeed.median(sample.nested) ?? 0, DriveSpeed.median(sample.repeats) ?? 0)
+          timing("Account root", [sample.root], scale, FloppyStyle.slate)
+          timing("Top level", sample.branches, scale, CleanupGroup.large.color)
+          timing("Nested", sample.nested, scale, CleanupGroup.copies.color)
+          timing("Reopened", sample.repeats, scale, FloppyStyle.jade)
+          if let slowest = sample.nested.max() {
+            Text("Median listing times · Slowest nested folder \(duration(slowest))")
+              .font(.callout).foregroundStyle(FloppyStyle.muted)
+          }
+        }.padding(16).card()
+      } else if running {
+        ProgressView("Reading folder names…").frame(maxWidth: .infinity, minHeight: 100)
+      } else {
+        Text("Check up to four top-level folders and two nested folders in each. Floppy reads names and attributes only. No files are opened or changed.")
+          .fixedSize(horizontal: false, vertical: true)
+      }
+      Text("Previously loaded folders may be faster. Timings exclude Finder drawing, thumbnails and downloads.")
+        .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+      if let error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(FloppyStyle.amber) }
+      HStack {
+        Spacer()
+        Button(running ? "Stop" : "Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        if !running {
+          Button(sample == nil ? "Run Check" : "Check Again", systemImage: "speedometer") { run += 1 }
+            .buttonStyle(WorkspaceAction()).disabled(!hub.connected || hub.busy != nil || hub.offline)
+        }
+      }
+    }.padding(22).frame(width: 490)
+      .task(id: run) {
+        guard run > 0 else { return }
+        error = nil
+        sample = nil
+        running = true
+        let disk = hub.disk, target = account
+        let task = Task.detached(priority: .userInitiated) { try DriveSpeed.measure(disk, account: target) }
+        do {
+          let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+          guard !Task.isCancelled else { return }
+          sample = result
+        } catch {
+          guard !Task.isCancelled else { return }
+          self.error = "Couldn’t finish reading folders. Check your connection and try again."
+        }
+        running = false
+      }
+  }
+
+  private func timing(_ title: String, _ times: [Double], _ scale: Double, _ color: Color) -> some View {
+    let median = DriveSpeed.median(times)
+    return HStack {
+      Text(title).frame(width: 100, alignment: .leading)
+      GeometryReader { size in
+        Capsule().fill(color.opacity(0.11))
+        if let median {
+          Capsule().fill(color).frame(width: max(3, size.size.width * median / scale))
+        }
+      }.frame(height: 8).accessibilityHidden(true)
+      Text(median.map(duration) ?? "—").monospacedDigit().frame(width: 92, alignment: .trailing)
+    }.accessibilityElement(children: .combine)
   }
 }

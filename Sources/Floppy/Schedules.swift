@@ -205,6 +205,23 @@ struct AutomationsPage: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
+      HStack(spacing: 12) {
+        Tile(icon: "calendar.badge.clock", color: FloppyStyle.jade, size: 32)
+        VStack(alignment: .leading, spacing: 3) {
+          Text("Cache cleanup").font(.headline)
+          if m.cacheSchedule.enabled {
+            let next = m.cacheSchedule.next.formatted(date: .abbreviated, time: .shortened)
+            Text((m.cacheSchedule.permanent == true ? "Permanent · " : "") + m.cacheSchedule.frequency.rawValue + " · " + (m.cacheSchedule.next <= Date()
+                 ? "Waiting for eligible conditions" : "Next check " + next))
+              .font(.callout).foregroundStyle(.secondary)
+          } else {
+            Text("Off · choose app or developer caches and a schedule").font(.callout).foregroundStyle(.secondary)
+          }
+        }
+        Spacer()
+        Button(m.cacheSchedule.enabled ? "Manage…" : "Set Up…") { m.editingSchedule = true }
+      }.padding(14).card()
+        .sheet(isPresented: $m.editingSchedule) { CacheScheduleView() }
       if m.jobs.isEmpty {
         StartPanel(
           title: "Automate a folder",

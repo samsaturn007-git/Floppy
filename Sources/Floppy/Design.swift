@@ -6,6 +6,12 @@ extension Location {
   var displayType: String { vault ? "Private vault" : sync ? "Cloud folder" : "Folder or disk" }
 }
 
+@propertyWrapper struct ReducedMotion: DynamicProperty {
+  @Environment(\.accessibilityReduceMotion) private var system
+  @AppStorage("reduceFloppyMotion") private var preference = false
+  var wrappedValue: Bool { system || preference }
+}
+
 enum FloppyAppearance: String, CaseIterable {
   case dark = "Dark Mode"
   case light = "Light Mode"
@@ -189,7 +195,7 @@ struct RowButton: ButtonStyle {
     let configuration: ButtonStyle.Configuration
     let radius: CGFloat
     let selected: Bool
-    @Environment(\.accessibilityReduceMotion) var reduce
+    @ReducedMotion var reduce: Bool
     @Environment(\.isEnabled) var enabled
     @Local private var over = false
 

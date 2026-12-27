@@ -3,7 +3,7 @@ import Core
 import PDFKit
 import SwiftUI
 
-private struct CompactLabel: LabelStyle {
+struct CompactLabel: LabelStyle {
   let iconOnly: Bool
   func makeBody(configuration: Configuration) -> some View {
     if iconOnly { configuration.icon } else { Label(configuration).labelStyle(.titleAndIcon) }
@@ -16,6 +16,12 @@ struct FileBrowser: View {
   @Local var sort = [KeyPathComparator(\Item.allocated, order: .reverse)]
   @Local var grouping = FileGrouping.none
   private var filter: String { m.fileFilter }
+  @Local private var dashboard = true
+  @Local private var gallery = true
+  @Local private var trashReview: CleanupSelection?
+  private var captures: Bool {
+    !organize && [CleanupGroup.screenshots.rawValue, CleanupGroup.recordings.rawValue].contains(filter)
+  }
   @Local var tidy = false
   @Local var inspect: Item?
   @Local var pair = false
@@ -50,30 +56,47 @@ struct FileBrowser: View {
       }
     }
   }
-  private var reviewPair: [Item]? {
+  private func matchingPair(_ picked: [Item]) -> [Item]? {
     guard filter == "Duplicates" else { return nil }
     if m.selected.isEmpty, grouping == .match,
       let group = results.sections.first(where: { $0.rows.count >= 2 })
     {
       return Array(group.rows.prefix(2))
     }
-    let picked = m.picked
     guard picked.count == 2, let id = m.duplicates[picked[0].id], id == m.duplicates[picked[1].id]
     else { return nil }
     return picked
   }
 
-  var total: Int64 {
+  private func total(_ picked: [Item]) -> Int64 {
     var seen = Set<String>()
-    return m.picked.reduce(0) { sum, f in
+    return picked.reduce(0) { sum, f in
       sum + (seen.insert(f.stamp.key).inserted ? f.allocated : 0)
     }
   }
   var body: some View {
     // Determine the column set before the table's first layout.
     GeometryReader { bounds in
-      browser(compact: bounds.size.width < 660)
+      if !organize && dashboard && filter == "All" && m.query.isEmpty {
+        CleanupHome { selected in
+          dashboard = false
+          m.fileFilter = selected
+        } folders: { insights = true }
+      } else {
+        browser(compact: bounds.size.width < 660)
+      }
     }
+    .onChange(of: m.query) { if !m.query.isEmpty { dashboard = false } }
+    .onChange(of: filter) { if filter != "All" { dashboard = false } }
+    .onChange(of: organize) { if !organize { dashboard = true } }
+    .sheet(isPresented: $insights) { StorageInsights(files: m.scan.files).sheetStyle() }
+    .sheet(item: $trashReview) { review in TrashReview(review: review).sheetStyle() }
+  }
+
+  private func reviewTrash(_ items: [Item]) {
+    guard let root = m.selectionRoot, m.busy == nil, !items.isEmpty else { return }
+    guard !m.comparingLocal else { m.notice = "Wait for duplicate comparison to finish, or stop it in Categories."; return }
+    trashReview = CleanupSelection(root: root, items: items, scan: m.scan.files, matches: m.duplicates)
   }
 
   private var migration: some View {
@@ -94,7 +117,8 @@ struct FileBrowser: View {
           }
         }
         Section("Kind") {
-          ForEach(m.ideas.categories.keys.sorted(), id: \.self) { Text($0) }
+          ForEach(m.ideas.categories.keys.filter { !FileResults.filters.contains($0) }.sorted(),
+                  id: \.self) { Text($0) }
         }
       }.labelsHidden().frame(width: 145).accessibilityLabel("Filter files")
       Menu("Sort", systemImage: "arrow.up.arrow.down") {
@@ -114,11 +138,18 @@ struct FileBrowser: View {
           if !sort.isEmpty { sort[0].order = sort[0].order == .forward ? .reverse : .forward }
         }
       }.fixedSize()
-      Menu(grouping == .none ? "Group" : grouping.rawValue, systemImage: "rectangle.3.group") {
-        Picker("Group by", selection: $grouping) {
-          ForEach(FileGrouping.allCases, id: \.self) { Text($0.rawValue) }
-        }.pickerStyle(.inline)
-      }.fixedSize()
+      if captures {
+        Picker("Layout", selection: $gallery) {
+          Image(systemName: "square.grid.2x2").tag(true).accessibilityLabel("Gallery")
+          Image(systemName: "list.bullet").tag(false).accessibilityLabel("List")
+        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+      } else {
+        Menu(grouping == .none ? "Group" : grouping.rawValue, systemImage: "rectangle.3.group") {
+          Picker("Group by", selection: $grouping) {
+            ForEach(FileGrouping.allCases, id: \.self) { Text($0.rawValue) }
+          }.pickerStyle(.inline)
+        }.fixedSize()
+      }
       Spacer(minLength: 0)
       if !results.rows.isEmpty {
         Button("Select All") { m.selected = Set(results.rows.map(\.id)) }
@@ -165,16 +196,25 @@ struct FileBrowser: View {
     let size = m.ideas.categories.values.reduce(0, +)
     let usage = m.ideas.categories.isEmpty ? "" : " · " + bytes(size) + " on disk"
     WorkspaceBanner(
-      identity: .page(organize ? .organize : .clean), title: root.name,
+      identity: .page(organize ? .organize : .clean), title: m.scanTitle,
       detail: m.folderPhase?.label
         ?? ("\(count.formatted()) \(count == 1 ? "file" : "files")" + usage)
     )
     .help(root.path).padding(.horizontal, 18).padding(.top, 14)
     HStack(spacing: 10) {
       HStack {
+        if !organize {
+          Button("Categories", systemImage: "chevron.backward") {
+            m.query = ""
+            m.fileFilter = "All"
+            m.selected = []
+            dashboard = true
+          }.help("Back to cleanup categories")
+        }
         Button("Choose Folder…", systemImage: "folder") {
           m.chooseScan()
-        }.buttonStyle(.bordered).fixedSize()
+        }.buttonStyle(.bordered).fixedSize().labelStyle(CompactLabel(iconOnly: !organize))
+          .help("Choose Folder")
         Spacer(minLength: 0)
         if !organize { migration.labelStyle(.iconOnly).help("Plan a Migration") }
         Button("Rescan", systemImage: "arrow.clockwise") { m.startScan(root) }
@@ -198,7 +238,7 @@ struct FileBrowser: View {
             "Largest Folders")
           Button("Find Duplicates", systemImage: "doc.on.doc") {
             m.requestComparison()
-          }.help("Find Duplicates")
+          }.help("Find Duplicates").disabled(m.comparingLocal)
         }
       }.fixedSize().tint(nil as Color?)
         .labelStyle(CompactLabel(iconOnly: compact && !organize))
@@ -234,159 +274,18 @@ struct FileBrowser: View {
         folderHeader(root, compact: compact)
         suggestion
         options
-        Table(of: Item.self, selection: $m.selected, sortOrder: $sort) {
-          TableColumn("Name", value: \.name) { f in
-            Label {
-              VStack(alignment: .leading) {
-                MatchHighlight(f.name, query: m.query).lineLimit(1).truncationMode(.middle)
-                if compact {
-                  let date = f.used?.formatted(date: .numeric, time: .omitted) ?? "unknown"
-                  Text("\(f.category) · \(date)").help("Accessed \(date)")
-                    .lineLimit(1).font(.caption).foregroundStyle(.secondary)
-                }
-              }
-            } icon: {
-              FileGlyph(category: f.category)
-            }.help(f.url.path)
-          }.width(min: 130)
-          if !compact {
-            TableColumn("Kind", value: \.category).width(min: 70, ideal: 95)
-            TableColumn("Accessed", value: \.date) { f in
-              Text(f.used?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown")
-            }.width(min: 70, ideal: 108)
-          }
-          TableColumn("On disk", value: \.allocated) { f in
-            Text(bytes(f.allocated)).monospacedDigit()
-          }.width(min: 75, ideal: 85, max: 104)
-          TableColumn("Review", value: \.recommendation) { f in
-            if let group = m.duplicates[f.url] {
-              Text("Match group \(group)").font(.callout.weight(.semibold))
-                .foregroundStyle(FloppyStyle.link).padding(.horizontal, 7).padding(.vertical, 2)
-                .background(FloppyStyle.selected, in: Capsule())
-            } else {
-              Text(f.recommendation).foregroundStyle(.secondary)
-            }
-          }.width(min: 96, ideal: 125, max: 160)
-        } rows: {
-          ForEach(results.sections) { section in
-            if section.id.isEmpty {
-              ForEach(section.rows) { TableRow($0) }
-            } else {
-              Section(section.id + " · " + String(section.rows.count)) {
-                ForEach(section.rows) { TableRow($0) }
-              }
-            }
-          }
-        }.id(compact).disabled(filtering).listSurface().padding(.horizontal, 16)
-          .contextMenu(forSelectionType: URL.self) { ids in
-            if let u = ids.first {
-              Button("Quick Look", systemImage: "eye") { Preview.shared.show(u) }
-              Button("Reveal in Finder", systemImage: "folder") { reveal(u) }
-              Button("Inspect", systemImage: "info.circle") {
-                inspect = m.scan.files.first { $0.url == u }
-              }
-              if !organize {
-                Button("Move to Trash…", systemImage: "trash", role: .destructive) {
-                  m.trashSelected(m.scan.files.filter { ids.contains($0.url) })
-                }
-              }
-              Button("Review Copy…", systemImage: "doc.on.doc") {
-                m.review(m.scan.files.filter { ids.contains($0.url) })
-              }
-            }
-          } primaryAction: { ids in
-            if let u = ids.first { Preview.shared.show(u) }
-          }
-          .onKeyPress(.space) {
-            if let u = m.selected.first {
-              Preview.shared.show(u)
-              return .handled
-            }
-            return .ignored
-          }
-          .overlay {
-            if results.rows.isEmpty && (filtering || m.folderLoading) {
-              HStack {
-                if m.folderPhase != .waiting && !m.paused { ScanIndicator() }
-                Text(m.paused ? "Scan paused" : m.folderPhase?.label ?? "Loading files…")
-                  .foregroundStyle(FloppyStyle.muted)
-              }
-            } else if results.rows.isEmpty && m.busy == nil && !filtering {
-              VStack(spacing: 10) {
-                if filter == "Duplicates" && m.duplicates.isEmpty && !m.scan.files.isEmpty {
-                  Text("No duplicates identified").font(.headline)
-                  Text(
-                    m.compared
-                      ? "No exact matches in this scan."
-                      : "Use Find Duplicates in Free Up Space to compare files."
-                  ).foregroundStyle(
-                    FloppyStyle.muted)
-                } else {
-                  Label(
-                    m.scan.files.isEmpty ? "No supported files found" : "No matching files",
-                    systemImage: m.scan.files.isEmpty ? "folder" : "magnifyingglass"
-                  ).font(.headline)
-                }
-                if !m.scan.files.isEmpty {
-                  Button("Show All Files", systemImage: "xmark.circle") {
-                    m.fileFilter = "All"
-                    m.query = ""
-                  }
-                }
-              }
-            }
-          }
-        HStack {
-          VStack(alignment: .leading) {
-            if m.picked.isEmpty {
-              let visible = results.rows.count
-              let count = visible == m.scan.files.count
-                ? "\(visible) \(visible == 1 ? "file" : "files")"
-                : "\(visible) of \(m.scan.files.count) files"
-              Text(count + (m.scan.skipped == 0 ? "" : " · \(m.scan.skipped) skipped"))
-                .font(.headline).monospacedDigit()
-              Text(
-                reviewPair == nil
-                  ? "Press Space to preview a file." : "Review the first matching pair."
-              ).font(.callout).foregroundStyle(.secondary)
-            } else {
-              Text("\(m.picked.count) selected · \(bytes(total)) on disk").font(.headline)
-              Text(organize ? "Review before moving files." : "Copies keep the originals.")
-                .font(.callout).foregroundStyle(.secondary)
-            }
-          }
-          Spacer()
-          if !organize && !m.picked.isEmpty {
-            FileCleanupMenu(compact: compact).disabled(m.busy != nil || filtering)
-          }
-          if let matches = reviewPair {
-            Button("Review Pair…", systemImage: "rectangle.on.rectangle") {
-              pairFiles = matches
-              pair = true
-            }.disabled(m.busy != nil || filtering)
-          }
-          if !compact || (m.picked.count < 2 && reviewPair == nil) {
-            Button("Inspect", systemImage: "info.circle") { inspect = m.picked.first }.disabled(
-              m.picked.count != 1)
-          }
-          let suggested =
-            FileFocus(rawValue: filter) != nil && filter != "Duplicates"
-            && filter != "Tool data" && m.selected.isEmpty && !results.rows.isEmpty
-          Button(
-            suggested
-              ? "Review All (\(results.rows.count))"
-              : (organize ? "Preview Changes" : "Review Copy"),
-            systemImage: organize ? "eye" : "doc.on.doc"
-          ) {
-            if suggested { m.selected = Set(results.rows.map(\.id)) }
-            if organize { tidy = true } else { m.review(m.picked) }
-          }.buttonStyle(WorkspaceAction()).disabled(
-            (!suggested && m.picked.isEmpty) || m.busy != nil || filtering)
-        }.padding(.horizontal, 20).padding(.vertical, 12)
+        if captures && gallery && !results.rows.isEmpty {
+          CaptureGallery(files: results.rows).disabled(filtering)
+        } else {
+          fileTable(compact: compact)
+        }
+        selectionBar(compact: compact)
       }
     }
     .onAppear {
+      if filter != "All" { dashboard = false }
       if filter == "Duplicates" { grouping = .match }
+      else if grouping == .match { grouping = .none }
       applyFilter()
     }
     .onDisappear { update?.cancel() }
@@ -415,11 +314,174 @@ struct FileBrowser: View {
       }
     }
     .sheet(item: $inspect) { f in Inspector(f: f).sheetStyle() }
-    .sheet(isPresented: $insights) { StorageInsights(files: m.scan.files).sheetStyle() }
     .sheet(isPresented: $pair) { DuplicatePair(pair: pairFiles).sheetStyle() }
     .sheet(isPresented: $tidy) {
       if let root = m.selectionRoot { Tidy(files: m.picked, root: root).sheetStyle() }
     }
+  }
+
+  private func fileTable(compact: Bool) -> some View {
+    Table(of: Item.self, selection: $m.selected, sortOrder: $sort) {
+      TableColumn("Name", value: \.name) { f in
+        Label {
+          VStack(alignment: .leading) {
+            MatchHighlight(f.name, query: m.query).lineLimit(1).truncationMode(.middle)
+            if compact {
+              let date = f.used?.formatted(date: .numeric, time: .omitted) ?? "unknown"
+              Text("\(f.category) · \(date)").help("Accessed \(date)")
+                .lineLimit(1).font(.caption).foregroundStyle(.secondary)
+            }
+          }
+        } icon: {
+          FileGlyph(category: f.category)
+        }.help(f.url.path)
+      }.width(min: 130)
+      if !compact {
+        TableColumn("Kind", value: \.category).width(min: 70, ideal: 95)
+        TableColumn("Accessed", value: \.date) { f in
+          Text(f.used?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown")
+        }.width(min: 70, ideal: 108)
+      }
+      TableColumn("On disk", value: \.allocated) { f in
+        Text(bytes(f.allocated)).monospacedDigit()
+      }.width(min: 75, ideal: 85, max: 104)
+      TableColumn("Review", value: \.recommendation) { f in
+        if let group = m.duplicates[f.url] {
+          Text("Match group \(group)").font(.callout.weight(.semibold))
+            .foregroundStyle(FloppyStyle.link).padding(.horizontal, 7).padding(.vertical, 2)
+            .background(FloppyStyle.selected, in: Capsule())
+        } else {
+          Text(f.recommendation).foregroundStyle(.secondary)
+        }
+      }.width(min: 96, ideal: 125, max: 160)
+    } rows: {
+      ForEach(results.sections) { section in
+        if section.id.isEmpty {
+          ForEach(section.rows) { TableRow($0) }
+        } else {
+          Section(section.id + " · " + String(section.rows.count)) {
+            ForEach(section.rows) { TableRow($0) }
+          }
+        }
+      }
+    }.id(compact).disabled(filtering).listSurface().padding(.horizontal, 16)
+      .contextMenu(forSelectionType: URL.self) { ids in
+        if let u = ids.first {
+          Button("Quick Look", systemImage: "eye") { Preview.shared.show(u) }
+          Button("Reveal in Finder", systemImage: "folder") { reveal(u) }
+          Button("Inspect", systemImage: "info.circle") {
+            inspect = m.scan.files.first { $0.url == u }
+          }
+          if !organize {
+            Button("Move to Trash…", systemImage: "trash", role: .destructive) {
+              reviewTrash(m.scan.files.filter { ids.contains($0.url) })
+            }
+          }
+          Button("Review Copy…", systemImage: "doc.on.doc") {
+            m.review(m.scan.files.filter { ids.contains($0.url) })
+          }
+        }
+      } primaryAction: { ids in
+        if let u = ids.first { Preview.shared.show(u) }
+      }
+      .onKeyPress(.space) {
+        if let u = m.selected.first {
+          Preview.shared.show(u)
+          return .handled
+        }
+        return .ignored
+      }
+      .overlay {
+        if results.rows.isEmpty && (filtering || m.folderLoading) {
+          HStack {
+            if m.folderPhase != .waiting && !m.paused { ScanIndicator() }
+            Text(m.paused ? "Scan paused" : m.folderPhase?.label ?? "Loading files…")
+              .foregroundStyle(FloppyStyle.muted)
+          }
+        } else if results.rows.isEmpty && m.busy == nil && !filtering {
+          VStack(spacing: 10) {
+            if filter == "Duplicates" && m.duplicates.isEmpty && !m.scan.files.isEmpty {
+              Text("No duplicates identified").font(.headline)
+              Text(
+                m.compared
+                  ? "No exact matches in this scan."
+                  : "Use Find Duplicates in Free Up Space to compare files."
+              ).foregroundStyle(
+                FloppyStyle.muted)
+            } else {
+              Label(
+                m.scan.files.isEmpty ? "No supported files found" : "No matching files",
+                systemImage: m.scan.files.isEmpty ? "folder" : "magnifyingglass"
+              ).font(.headline)
+            }
+            if !m.scan.files.isEmpty {
+              Button("Show All Files", systemImage: "xmark.circle") {
+                m.fileFilter = "All"
+                m.query = ""
+              }
+            }
+          }
+        }
+      }
+  }
+
+  private func selectionBar(compact: Bool) -> some View {
+    let picked = m.picked
+    let reviewPair = matchingPair(picked)
+    return HStack {
+      VStack(alignment: .leading) {
+        if picked.isEmpty {
+          let visible = results.rows.count
+          let count = visible == m.scan.files.count
+            ? "\(visible) \(visible == 1 ? "file" : "files")"
+            : "\(visible) of \(m.scan.files.count) files"
+          Text(count + (m.scan.skipped == 0 ? "" : " · \(m.scan.skipped) skipped"))
+            .font(.headline).monospacedDigit()
+          Text(
+            reviewPair == nil
+              ? "Press Space to preview a file." : "Review the first matching pair."
+          ).font(.callout).foregroundStyle(.secondary)
+        } else {
+          Text("\(picked.count.formatted()) selected").font(.headline)
+          Text("\(bytes(total(picked))) on disk").font(.callout).foregroundStyle(.secondary)
+        }
+      }
+      Spacer()
+      if !organize && !picked.isEmpty {
+        FileCleanupMenu(compact: compact).disabled(m.busy != nil || filtering)
+      }
+      if let matches = reviewPair {
+        Button("Review Pair…", systemImage: "rectangle.on.rectangle") {
+          pairFiles = matches
+          pair = true
+        }.labelStyle(CompactLabel(iconOnly: compact && !picked.isEmpty))
+          .help("Review matching pair").disabled(m.busy != nil || filtering)
+      }
+      if !compact || (picked.count < 2 && reviewPair == nil) {
+        Button("Inspect", systemImage: "info.circle") { inspect = picked.first }
+          .labelStyle(CompactLabel(iconOnly: compact && !picked.isEmpty))
+          .help("Inspect file").disabled(picked.count != 1)
+      }
+      let suggested =
+        FileFocus(rawValue: filter) != nil && filter != "Duplicates"
+        && filter != "Tool data" && m.selected.isEmpty && !results.rows.isEmpty
+      Button(
+        suggested
+          ? "Review All (\(results.rows.count))"
+          : (organize ? "Preview Changes" : "Review Copy"),
+        systemImage: organize ? "eye" : "doc.on.doc"
+      ) {
+        if suggested { m.selected = Set(results.rows.map(\.id)) }
+        if organize { tidy = true } else { m.review(suggested ? results.rows : picked) }
+      }.buttonStyle(WorkspaceAction(primary: organize || picked.isEmpty))
+        .labelStyle(CompactLabel(iconOnly: compact && !organize && !picked.isEmpty))
+        .help(organize ? "Preview changes" : "Review a copy")
+        .disabled((!suggested && picked.isEmpty) || m.busy != nil || filtering)
+      if !organize && !picked.isEmpty {
+        Button("Review Trash…", systemImage: "trash") { reviewTrash(picked) }
+          .buttonStyle(WorkspaceAction()).disabled(filtering || m.busy != nil)
+      }
+    }.padding(.horizontal, 20).padding(.vertical, 12)
   }
 }
 struct CategoryBar: View {
@@ -622,14 +684,11 @@ private struct FileCleanupMenu: View {
           }
         }
       }
-      Divider()
-      Button("Move to Trash…", systemImage: "trash", role: .destructive) {
-        m.trashSelected(m.picked)
-      }
+
     } label: {
-      Label("Move", systemImage: "arrow.up.forward.square")
+      Label("Offload", systemImage: "icloud.and.arrow.up")
     }
-    .labelStyle(CompactLabel(iconOnly: compact)).fixedSize().help("Move to cloud or Trash")
-      .accessibilityLabel("Move to cloud or Trash")
+    .labelStyle(CompactLabel(iconOnly: compact)).fixedSize().help("Move to cloud")
+      .accessibilityLabel("Move to cloud")
   }
 }

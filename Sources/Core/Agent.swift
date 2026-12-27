@@ -5,9 +5,10 @@ public struct AgentGrant: Codable, Identifiable {
   public var id = UUID()
   public let name: String, root: Location, destination: Location?, digest: String, names: Bool
   public let desktopPlugin: Bool?
+  public let cleanupDetails: Bool?
   public init(
     name: String, root: URL, destination: Location?, token: String, names: Bool = false,
-    desktopPlugin: Bool = false
+    desktopPlugin: Bool = false, cleanupDetails: Bool = false
   )
     throws
   {
@@ -22,6 +23,7 @@ public struct AgentGrant: Codable, Identifiable {
     self.name = name
     self.names = names
     self.desktopPlugin = desktopPlugin
+    self.cleanupDetails = cleanupDetails
     digest = hex(SHA256.hash(data: Data(token.utf8)))
   }
   public static func token() -> String {
@@ -84,11 +86,14 @@ public struct AgentProposal: Codable, Identifiable {
   public var id = UUID()
   public let client: UUID, source: URL, relative: String, target: URL, stamp: Stamp, action: String
   public var receipt: UUID?
+  public private(set) var batch: UUID?
+  public private(set) var keeper: URL?
+  private var keeperStamp: Stamp?
   public var created = Date(), status = "Pending"
   public func awaitingApproval(at now: Date = Date()) -> Bool {
     status == "Pending" && (0..<900).contains(now.timeIntervalSince(created))
   }
-  public init(grant: AgentGrant, item: Item, action: String) throws {
+  public init(grant: AgentGrant, item: Item, action: String, keeper: Item? = nil, batch: UUID? = nil) throws {
     try grant.allows(item)
     client = grant.id
     source = item.url
@@ -96,6 +101,19 @@ public struct AgentProposal: Codable, Identifiable {
     relative = item.relative
     self.action = action
     if action == "propose_trash" {
+      let parts = item.url.standardizedFileURL.pathComponents.map { $0.lowercased() }
+      let blocked = ["library", "applications", "node_modules", "app data", "application support"]
+      let databases = ["sqlite", "sqlite3", "db", "db3", "sqlite-wal", "sqlite-shm", "realm"]
+      try check(!parts.contains(where: { blocked.contains($0) || $0.hasPrefix(".") }),
+                "Protected folder.")
+      try check(!databases.contains(item.url.pathExtension.lowercased()), "Protected database.")
+      self.batch = batch
+      if let keeper {
+        try grant.allows(keeper)
+        try check(keeper.stamp.key != item.stamp.key && keeper.size == item.size, "Keep a duplicate.")
+        self.keeper = keeper.url
+        keeperStamp = keeper.stamp
+      }
       _ = try RemovalPart.files([item], root: grant.root.url, knownSync: [])
       target = fm.homeDirectoryForCurrentUser.child(".Trash")
       return
@@ -145,6 +163,7 @@ public struct AgentProposal: Codable, Identifiable {
           $0.id == id && $0.status == "Pending" && $0.client == client && $0.target == target
             && $0.source == source && $0.stamp == stamp && $0.action == action
             && $0.relative == relative && $0.receipt == receipt && $0.created == created
+            && $0.batch == batch && $0.keeper == keeper && $0.keeperStamp == keeperStamp
         })
       else { throw Problem("Already reviewed or revoked.") }
       fresh.status = result
@@ -197,7 +216,11 @@ public struct AgentProposal: Codable, Identifiable {
         if action == "propose_trash" {
           try progress(0, "Checking file")
           let parts = try RemovalPart.files([f], root: g.root.url, knownSync: [])
-          done.receipt = try TrashRecord.move(parts[0], title: f.name, batch: id, db: db)
+          if let keeper {
+            try check(keeper.within(g.root.url) && keeperStamp?.matches(keeper) == true,
+                      "The matching copy changed or disappeared. Request a new scan.")
+          }
+          done.receipt = try TrashRecord.move(parts[0], title: f.name, batch: batch ?? id, db: db)
         } else if action == "propose_organization" {
           let dest = try g.root.url.safeChild(f.category + "/" + f.name, makeParents: true)
           let moved = try MoveIntent.move(f, to: dest, db: db, exact: true, progress: progress)

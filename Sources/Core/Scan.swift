@@ -9,6 +9,7 @@ public struct Item: Identifiable, Hashable {
   public var size: Int64 { stamp.size }
   public var date: Date { used ?? stamp.date }
   public private(set) var category = ""
+  public private(set) var screenCapture = false
   fileprivate var searchText = ""
   private var classified: String {
     let path = url.path
@@ -56,6 +57,12 @@ public struct Item: Identifiable, Hashable {
     allocated = Int64(s.st_blocks) * 512
     used = try? file.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate
     category = classified
+    // Finder preserves the system capture tag when a screenshot is renamed.
+    if (category == "Images" || category == "Videos") && !file.isSync
+      && s.st_flags & UInt32(SF_DATALESS) == 0 {
+      screenCapture = getxattr(file.path, "com.apple.metadata:kMDItemIsScreenCapture",
+                               nil, 0, 0, XATTR_NOFOLLOW) > 0
+    }
     searchText = (url.path + " " + category + " " + date.formatted(date: .numeric, time: .omitted))
       .lowercased()
   }
@@ -84,12 +91,45 @@ public struct FileQuery {
     return words.allSatisfy { f.searchText.range(of: $0, options: .literal) != nil }
   }
 }
+// Directory enumerators and file pickers can use different spellings of
+// the same path. Normalize once per exclusion without probing mounted drives.
+public struct ScanExclusions {
+  private let paths: Set<String>
+  public init(_ paths: Set<String> = []) {
+    self.paths = Set(paths.map(Self.key))
+  }
+  private static func key(_ path: String) -> String {
+    let value = path.lowercased()
+    if value.hasPrefix("/var/") || value.hasPrefix("/tmp/") || value.hasPrefix("/etc/")
+        || value == "/var" || value == "/tmp" || value == "/etc" {
+      return "/private" + value
+    }
+    return value
+  }
+  public func matches(_ path: String) -> Bool {
+    !paths.isEmpty && paths.contains(Self.key(path))
+  }
+  public func covers(_ path: String) -> Bool {
+    guard !paths.isEmpty else { return false }
+    let value = Self.key(path)
+    return paths.contains { $0 == "/" || value == $0 || value.hasPrefix($0 + "/") }
+  }
+  public static func overlaps(_ url: URL, _ excluded: [URL]) -> Bool {
+    guard !excluded.isEmpty else { return false }
+    let location = key(url.resolvingSymlinksInPath().standardizedFileURL.path)
+    return excluded.contains {
+      let path = key($0.resolvingSymlinksInPath().standardizedFileURL.path)
+      return path == "/" || path == location || path.hasPrefix(location + "/") || location.hasPrefix(path + "/")
+    }
+  }
+}
+
 public struct Scan {
   public var files = [Item](), skipped = 0
   public init() {}
   public static func run(
     _ roots: [URL], inside: Bool = false, localOnly: Bool = false,
-    excludedFolders: Set<String> = [], progress: ([Item]) throws -> Void = { _ in }
+    excludedFolders: Set<String> = [], skipDependencies: Bool = false, progress: ([Item]) throws -> Void = { _ in }
   ) throws -> Scan {
     var result = Scan()
     var batch = [Item]()
@@ -98,7 +138,13 @@ public struct Scan {
       .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .isPackageKey,
       .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
     ]
+    let exclusions = ScanExclusions(excludedFolders)
     for root in roots {
+      if !excludedFolders.isEmpty && (exclusions.covers(root.standardizedFileURL.path)
+        || exclusions.covers(root.resolvingSymlinksInPath().standardizedFileURL.path)) {
+        result.skipped += 1
+        continue
+      }
       if root.pathExtension.lowercased() == "floppykit" || root.inVault
         || (try? root.resourceValues(forKeys: [.isPackageKey]).isPackage) == true
       {
@@ -137,6 +183,16 @@ public struct Scan {
         if Task.isCancelled { throw CancellationError() }
         do {
           let v = try url.resourceValues(forKeys: Set(keys))
+          if localOnly {
+            var info = stat()
+            if lstat(url.path, &info) != 0 || info.st_dev != device
+              || info.st_flags & UInt32(SF_DATALESS) != 0 || url.isSync
+              || (skipDependencies && url.name == "node_modules") {
+              if v.isDirectory == true && v.isSymbolicLink != true { enumerator.skipDescendants() }
+              result.skipped += 1
+              continue
+            }
+          }
           if url.pathExtension.lowercased() == "floppykit" || v.isAliasFile == true
             || v.isSymbolicLink == true
             || v.isPackage == true || (localOnly && v.isUbiquitousItem == true)
@@ -147,10 +203,7 @@ public struct Scan {
             continue
           }
           if v.isDirectory == true {
-            if (localOnly
-              && (url.isSync
-                || excludedFolders.contains(url.standardizedFileURL.path)
-                || (try? Stamp(url, directory: true).device) != device))
+            if (!excludedFolders.isEmpty && exclusions.matches(url.standardizedFileURL.path))
               || url.child(Vault.header).exists
               || ["MobileSync", "Mail", "Messages", "Containers", "Group Containers"].contains(
                 url.name)
@@ -165,7 +218,11 @@ public struct Scan {
           let item = try Item(url, relative: inside ? relative : root.name + "/" + relative)
           result.files.append(item)
           batch.append(item)
-        } catch { result.skipped += 1 }
+        } catch {
+          // An unreadable directory must never bypass the subtree exclusions.
+          enumerator.skipDescendants()
+          result.skipped += 1
+        }
         if batch.count >= 128 {
           try progress(batch)
           batch = []
@@ -175,7 +232,7 @@ public struct Scan {
     try progress(batch)
     return result
   }
-  public static func duplicates(_ files: [Item], progress: ProgressHandler = { _, _ in }) throws
+  public static func duplicates(_ files: [Item], skipUnavailable: Bool = false, progress: ProgressHandler = { _, _ in }) throws
     -> [URL: Int]
   {
     var groups = [URL: Int]()
@@ -187,7 +244,12 @@ public struct Scan {
     where candidates.count > 1 {
       var hashes = [String: [Item]]()
       for f in candidates {
-        let h = try digest(f.url) { n, _ in try progress(total + n, "Comparing") }
+        try Task.checkCancellation()
+        guard f.stamp.matches(f.url) else { continue }
+        let h: String
+        do { h = try digest(f.url) { n, _ in try progress(total + n, "Comparing") } }
+        catch is CancellationError { throw CancellationError() }
+        catch { if skipUnavailable { continue }; throw error }
         total += f.size
         if f.stamp.matches(f.url) { hashes[h, default: []].append(f) }
       }

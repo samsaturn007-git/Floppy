@@ -25,17 +25,27 @@ final class Delegate: NSObject, NSApplicationDelegate {
     NSApp.servicesProvider = self
     CloudHub.shared.launch()
     m.loadApplications()
-    m.prepareStartupFolder()
-    if m.automaticStorage { m.measureStorage() }
+    if !m.welcome {
+      m.prepareStartupFolder()
+      if m.automaticStorage { m.measureStorage() }
+    }
     DropTray.shared.start()
+    m.checkStorage()
     ConnectionMonitor.shared.start { CloudHub.shared.networkChanged(online: $0) }
     timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
       Task { @MainActor in
+        m.checkStorage()
         m.backupDue()
         m.pollJobs()
       }
     }
     m.pollJobs()
+    NSWorkspace.shared.notificationCenter.addObserver(
+      forName: NSWorkspace.willUnmountNotification, object: nil, queue: .main
+    ) { notification in
+      let url = notification.userInfo?[NSWorkspace.volumeURLUserInfoKey] as? URL
+      Task { @MainActor in CloudHub.shared.willUnmount(url) }
+    }
     for name in [
       NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
       NSWorkspace.didWakeNotification,
@@ -43,7 +53,10 @@ final class Delegate: NSObject, NSApplicationDelegate {
       NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
         _ in Task { @MainActor in
           m.refresh()
-          if name == NSWorkspace.didWakeNotification { CloudHub.shared.resume() }
+          if name == NSWorkspace.didWakeNotification {
+            CloudHub.shared.resume()
+            m.checkStorage()
+          }
           if name == NSWorkspace.didUnmountNotification { CloudHub.shared.poll() }
         }
       }
@@ -85,10 +98,18 @@ final class Delegate: NSObject, NSApplicationDelegate {
   @MainActor func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool)
     -> Bool
   {
-    if !hasVisibleWindows {
-      sender.windows.first(where: { $0.identifier?.rawValue == "main" })?.makeKeyAndOrderFront(nil)
+    let main = sender.windows.first { $0.identifier?.rawValue == "main" }
+    guard !hasVisibleWindows || DesktopPresence.shared.mode == .menu else { return true }
+    if let main {
+      if main.isMiniaturized { main.deminiaturize(nil) }
+      main.makeKeyAndOrderFront(nil)
+      sender.activate()
+    } else {
+      // Menu Bar Only suppresses creation of the window at launch. A later
+      // Finder reopen must create the scene even when the menu is visible.
+      DesktopPresence.shared.reopenWorkspace()
     }
-    return true
+    return false
   }
   func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
   @MainActor func applicationShouldTerminate(_ sender: NSApplication)
@@ -112,9 +133,22 @@ final class Delegate: NSObject, NSApplicationDelegate {
       }
       Model.shared.cancel()
     }
+    let mounted = CloudHub.shared.connected
     guard CloudHub.shared.prepareQuit() else { return .terminateCancel }
     Model.shared.stopStream()
-    return .terminateNow
+    guard mounted else { return .terminateNow }
+    // Give Finder time to remove managed links without blocking AppKit on
+    // Launch Services during logout.
+    let reply = DispatchWorkItem { sender.reply(toApplicationShouldTerminate: true) }
+    DriveLinks.queue.async {
+      DispatchQueue.main.async {
+        if !reply.isCancelled { reply.perform(); reply.cancel() }
+      }
+    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+      if !reply.isCancelled { reply.perform(); reply.cancel() }
+    }
+    return .terminateLater
   }
 }
 // This explicit diagnostic runs in the packaged binary before loading the GUI,
@@ -153,6 +187,7 @@ enum FloppyLaunch {
 }
 struct FloppyApp: App {
   @NSApplicationDelegateAdaptor(Delegate.self) var delegate
+  @Environment(\.openWindow) private var openWindow
   @StateObject var m = Model.shared
   @StateObject private var presence = DesktopPresence.shared
   @Local private var showSidebar = true
@@ -168,6 +203,10 @@ struct FloppyApp: App {
     }.defaultSize(width: 1080, height: 746)
       .defaultLaunchBehavior(presence.mode == .menu ? .suppressed : .automatic)
       .restorationBehavior(presence.mode == .menu ? .disabled : .automatic)
+      .onChange(of: presence.workspaceRequest) {
+        openWindow(id: "main")
+        NSApp.activate()
+      }
       .commands { WorkspaceCommands(m: m, showSidebar: $showSidebar) }
     MenuBarExtra(isInserted: Binding(
       get: { presence.mode != .dock },
@@ -326,7 +365,7 @@ struct StatusView: View {
 private struct FloppySidebar: View {
   let compact: Bool
   @EnvironmentObject var m: Model
-  @Environment(\.accessibilityReduceMotion) var reduce
+  @ReducedMotion var reduce: Bool
   @Environment(\.accessibilityReduceTransparency) var opaque
   @Environment(\.colorSchemeContrast) var contrast
   @Namespace private var selection
@@ -465,7 +504,7 @@ struct Shell: View {
   @Binding var showSidebar: Bool
   @Local private var hovering = false
   @Local private var searchFocus = ToolbarSearch.Focus()
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ReducedMotion private var reduceMotion: Bool
   @Local private var pageSearch: String?
 
   private var workspaceScene: Scenery {
@@ -578,6 +617,7 @@ struct Shell: View {
         m.lock()
       }
     }
+    .sheet(isPresented: $m.welcome) { ScanWelcome().sheetStyle() }
     .sheet(
       isPresented: Binding(get: { m.panel != nil }, set: { if !$0 { m.panel = nil } }),
       onDismiss: { m.plan = [] }

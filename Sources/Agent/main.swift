@@ -2,7 +2,7 @@ import AppKit
 import Core
 import Foundation
 
-// Newline-delimited JSON-RPC on stdio only. No client-provided paths or content reads.
+// Newline-delimited JSON-RPC on stdio only. No client-provided paths. Content comparison requires explicit opt-in.
 let secret = ProcessInfo.processInfo.environment["FLOPPY_GRANT"] ?? ""
 let desktop = CommandLine.arguments.dropFirst().elementsEqual(["--desktop-plugin"])
 let session = DesktopAgentSession()
@@ -26,6 +26,7 @@ func authorize(_ grant: AgentGrant) -> Bool {
   let alert = NSAlert()
   alert.messageText = "Share file details for 15 minutes?"
   alert.informativeText =
+    (grant.cleanupDetails == true ? "Includes file types, dates and local duplicate checks. " : "") +
     "A local plugin requested \(grant.names ? "filenames and sizes" : "file IDs and sizes") in \(grant.root.url.path).\n\nFloppy cannot verify which app started this session. Allow only if you just asked your assistant to use Floppy. Approve each change separately in Floppy."
   alert.addButton(withTitle: "Cancel")
   alert.addButton(withTitle: "Allow Session")
@@ -38,35 +39,103 @@ func access(confirm: Bool = false) throws -> AgentGrant {
 }
 var candidates = [String: Item]()
 var scannedGrant: UUID?
+var matches = [URL: Int]()
+var keepers = [Int: Item]()
 let methods = [
   "scan", "list_candidates", "propose_organization", "propose_offload", "propose_trash",
-  "request_undo",
+  "request_undo", "list_guides", "read_guide",
 ]
+// Static help is separate from the file grant. Never treat an ID as a path.
+let guides = FloppyGuides.all
 func list(_ grant: AgentGrant) -> [[String: Any]] {
   candidates.sorted { $0.value.size > $1.value.size }.map { key, item in
     var row: [String: Any] = ["id": key, "bytes": item.size]
     if grant.names { row["name"] = item.name }
+    if grant.cleanupDetails == true {
+      row["kind"] = item.category
+      row["modified"] = item.stamp.date.ISO8601Format()
+      if item.screenCapture || (item.category == "Images" && item.name.lowercased().hasPrefix("screenshot"))
+        || (item.category == "Videos" && item.name.lowercased().hasPrefix("screen recording")) {
+        row["capture"] = item.category == "Videos" ? "recording" : "screenshot"
+      }
+      if let group = matches[item.url] {
+        row["duplicateGroup"] = group
+        row["keep"] = keepers[group]?.id == item.id
+      }
+    }
     return row
   }
 }
 func invoke(_ name: String, args: [String: Any]) throws -> Any {
-  try check(methods.contains(name) && args.keys.allSatisfy { $0 == "id" }, "Invalid arguments")
+  try check(methods.contains(name) && args.keys.allSatisfy { $0 == "id" || (name == "propose_trash" && $0 == "ids") }, "Invalid arguments")
+  if name == "list_guides" {
+    try check(args.isEmpty, "Unexpected arguments")
+    return guides.map { ["id": $0.id, "title": $0.title] }
+  }
+  if name == "read_guide" {
+    guard let key = args["id"] as? String, let guide = guides.first(where: { $0.id == key })
+    else { throw Problem("Unknown guide") }
+    return ["title": guide.title, "text": guide.text]
+  }
   let grant = try access(confirm: true)
   let db = try journal()
-  if scannedGrant != grant.id { candidates = [:] }
+  if scannedGrant != grant.id { candidates = [:]; matches = [:]; keepers = [:] }
   if name == "scan" || name == "list_candidates" {
     try check(args.isEmpty, "Unexpected arguments")
     if name == "scan" {
       candidates = [:]
       scannedGrant = grant.id
-      let found = try Scan.run([grant.root.url], inside: true).files.sorted { $0.size > $1.size }
-      for item in found.prefix(500) where !item.linked && !item.url.isSync {
+      matches = [:]
+      keepers = [:]
+      let excluded = try db.load(Location.self).filter { $0.sync || $0.vault }.map { $0.url.path }
+      let found = try Scan.run([grant.root.url], inside: true, localOnly: true,
+        excludedFolders: Set(excluded), skipDependencies: true).files
+        .filter { !$0.linked && !$0.url.isSync }
+        .sorted { $0.size == $1.size ? $0.url.path < $1.url.path : $0.size > $1.size }
+      var approved = [Item]()
+      for item in found.prefix(500) {
         try grant.allows(item)
-        candidates[UUID().uuidString] = item
+        approved.append(item)
       }
+      if grant.cleanupDetails == true {
+        let local = approved.filter { file in
+          file.size >= 1_000_000 && !protectedCleanupName(file.url)
+            && (try? file.url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
+        }
+        matches = try Scan.duplicates(local, skipUnavailable: true) { _, _ in
+          try check(try access().id == grant.id, "Permission expired.")
+        }
+        for file in local {
+          guard let group = matches[file.id] else { continue }
+          if let old = keepers[group], old.stamp.date <= file.stamp.date { continue }
+          keepers[group] = file
+        }
+      }
+      for item in approved { candidates[UUID().uuidString] = item }
     }
     try check(try access().id == grant.id, "Grant changed.")
     return list(grant)
+  }
+  if name == "propose_trash" {
+    let ids = args["ids"] as? [String] ?? (args["id"] as? String).map { [$0] } ?? []
+    try check(args.count == 1 && (1...20).contains(ids.count) && Set(ids).count == ids.count,
+              "Choose 1 to 20 distinct IDs.")
+    let batch = ids.count > 1 ? UUID() : nil
+    let proposals = try ids.map { key -> AgentProposal in
+      guard let item = candidates[key] else { throw Problem("Unknown id") }
+      let keeper = matches[item.id].flatMap { keepers[$0] }
+      return try AgentProposal(grant: grant, item: item, action: name, keeper: keeper, batch: batch)
+    }
+    try db.transaction {
+      try check(try access().id == grant.id, "Grant changed.")
+      let count = try db.load(AgentProposal.self).filter { $0.client == grant.id && $0.awaitingApproval() }.count
+      try check(count + proposals.count <= 50, "Pending limit")
+      for proposal in proposals { try db.save(proposal) }
+    }
+    for key in ids { candidates[key] = nil }
+    let status = "Awaiting approval in Floppy"
+    if args["ids"] != nil { return ["proposals": proposals.map { $0.id.uuidString }, "status": status] as [String: Any] }
+    return ["proposal": proposals[0].id.uuidString, "status": status]
   }
   guard let id = args["id"] as? String else { throw Problem("Missing id") }
   let request: AgentProposal
@@ -116,22 +185,32 @@ while let line = readLine() {
     case "tools/list":
       response["result"] = [
         "tools": methods.map { name -> [String: Any] in
-          let takesID = name != "scan" && name != "list_candidates"
-          let schema: [String: Any] = [
+          let takesID = !["scan", "list_candidates", "list_guides"].contains(name)
+          var schema: [String: Any] = [
             "type": "object", "additionalProperties": false,
             "properties": takesID ? ["id": ["type": "string"]] : [:],
             "required": takesID ? ["id"] : [],
           ]
+          if name == "propose_trash" {
+            schema["properties"] = [
+              "id": ["type": "string"],
+              "ids": ["type": "array", "items": ["type": "string"], "minItems": 1,
+                      "maxItems": 20, "uniqueItems": true] as [String: Any]
+            ]
+            schema["required"] = [String]()
+          }
           let descriptions = [
+            "list_guides": "List built-in Floppy help topics. No access to personal files.",
+            "read_guide": "Read one built-in guide by ID from list_guides. No file access.",
             "scan":
-              "Refresh the 500 largest file IDs and sizes under the grant. Filenames only when permitted. Replaces previous IDs.",
+              "Refresh the 500 largest file IDs and sizes under the grant. Optional names and cleanup details (kind, modification date and exact matches from 1 MB) require permission. Replaces previous IDs.",
             "list_candidates": "List existing candidate IDs, largest first. Call scan first.",
             "propose_organization":
               "Request a move by file ID into a folder by type. Requires approval in Floppy.",
             "propose_offload":
               "Request a verified copy by file ID to the approved destination. Keeps the original. Requires approval in Floppy.",
             "propose_trash":
-              "Request moving one file ID to Trash without backup. Requires approval in Floppy.",
+              "Send either id or ids (1–20 unique IDs) for review in Floppy. Never include a duplicate marked keep. No file moves without approval.",
             "request_undo":
               "Request undo by completed organization or Trash proposal ID. Requires approval in Floppy.",
           ]
@@ -145,6 +224,7 @@ while let line = readLine() {
     case "tools/call":
       guard let params = rpc["params"] as? [String: Any], let name = params["name"] as? String
       else { throw Problem("Missing method") }
+      try check(params["arguments"] == nil || params["arguments"] is [String: Any], "Invalid arguments")
       let value = try invoke(name, args: params["arguments"] as? [String: Any] ?? [:])
       let data = try JSONSerialization.data(withJSONObject: value)
       response["result"] = [

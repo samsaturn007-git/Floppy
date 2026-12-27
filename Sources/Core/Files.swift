@@ -196,7 +196,7 @@ public struct Receipt: Codable, Identifiable {
     var st = stat()
     try check(
       lstat(source.path, &st) == 0 && st.st_nlink == 1 && st.st_mode & 0o111 == 0
-        && st.st_flags == 0 && onlySystemProvenance(source),
+        && st.st_flags == 0 && allowedFileAttributes(source, reviewedLocalMove: false),
       "Linked, executable or metadata-rich file. Keep the original.")
     let a = try digest(source, progress: progress)
     let b = try digest(target, progress: progress)
@@ -263,19 +263,41 @@ public func copyVerified(
     location: location)
 }
 
-private func onlySystemProvenance(_ url: URL) -> Bool {
+private func allowedFileAttributes(_ url: URL, reviewedLocalMove: Bool) -> Bool {
   let n = listxattr(url.path, nil, 0, XATTR_NOFOLLOW)
   if n == 0 { return true }
   guard n > 0 && n < 1024 else { return false }
   var names = [CChar](repeating: 0, count: n)
   guard listxattr(url.path, &names, n, XATTR_NOFOLLOW) == n else { return false }
-  return names == "com.apple.provenance".utf8CString.map { $0 }
+  // Moving an original into the local Trash preserves these attributes.
+  // Copies, offloads and agent proposals keep the stricter provenance check.
+  if !reviewedLocalMove { return names == "com.apple.provenance".utf8CString.map { $0 } }
+  let allowed: Set<String> = [
+    "com.apple.provenance", "com.apple.quarantine", "com.apple.metadata:kMDItemWhereFroms",
+    "com.apple.metadata:kMDItemDownloadedDate", "com.apple.metadata:kMDItemIsScreenCapture",
+    "com.apple.metadata:kMDItemScreenCaptureType", "com.apple.metadata:kMDItemScreenCaptureGlobalRect",
+  ]
+  return names.split(separator: 0).allSatisfy { allowed.contains(String(decoding: $0.map(UInt8.init(bitPattern:)), as: UTF8.self)) }
 }
-public func eligibleForTrash(_ url: URL) -> Bool {
+
+// Apply the same exclusions to individual files and whole cache trees.
+public func protectedCleanupName(_ url: URL) -> Bool {
+  ["pem", "p12", "pfx", "p8", "ppk", "keychain", "keychain-db", "floppykit", "kdbx"]
+    .contains(url.pathExtension.lowercased())
+    || ["id_rsa", "id_dsa", "id_ed25519", "id_ecdsa"].contains(url.name.lowercased())
+}
+
+public func eligibleForTrash(_ url: URL, reviewedLocalMove: Bool = false) -> Bool {
+  let path = url.standardizedFileURL.pathComponents.map { $0.lowercased() }
+  guard !protectedCleanupName(url),
+    !path.contains(where: { $0 == ".ssh" || $0 == ".gnupg" || $0.hasSuffix(".photoslibrary")
+      || $0.hasSuffix(".photolibrary") || $0.hasSuffix(".app") }),
+    !["system", "bin", "sbin", "usr", "library"].contains(path.dropFirst().first ?? "")
+  else { return false }
   var s = stat()
   guard lstat(url.path, &s) == 0, s.st_nlink == 1, s.st_mode & S_IFMT == S_IFREG,
     s.st_mode & 0o111 == 0, s.st_flags == 0,
-    s.st_uid == getuid(), onlySystemProvenance(url)
+    s.st_uid == getuid(), allowedFileAttributes(url, reviewedLocalMove: reviewedLocalMove)
   else { return false }
   let acl = acl_get_file(url.path, ACL_TYPE_EXTENDED)
   if let a = acl {

@@ -29,6 +29,10 @@ elif [[ ${1:-} == --packaged ]]; then
     else
         "$app/Contents/MacOS/Floppy" --check-cloud-search
     fi
+    # Keep live tests opt-in and pass the actual bundled helper to the read-only test.
+    if [[ ${2:-} == --google-browse || ${2:-} == --google-rapid ]]; then
+        shift
+    fi
 else
     helper=$(Scripts/cloud-helper.sh)
 fi

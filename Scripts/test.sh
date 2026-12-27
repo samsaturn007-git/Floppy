@@ -16,10 +16,10 @@ for flag in "$@"; do
         Scripts/build.sh
     fi
 done
-swift build
+swift build -j 3
 bin=$(swift build --show-bin-path)
 "$bin/Checks" --cli "$@"
 if [[ -f "$bin/Core.o" ]]; then
-    xcrun swiftc -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" Sources/Floppy/{Model,DiskUsage,Design,WorkspaceDesign,Scenery,CanvasArtwork,ActionArtwork,Naming,Organization,FinderOrganize,Discovery,Applications,ReviewedTrash,ApplicationTools,SettingsBackup,Browsing,GlassTabs,SearchAndTime,Schedules,Desktop,Media,Network,CloudForm,SharePanel}.swift Scripts/FlowCheck.swift -o .build/FlowCheck
+    xcrun swiftc -j 2 -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" Sources/Floppy/{Model,DiskUsage,SpaceMonitor,CacheSchedule,ScanOptions,Design,WorkspaceDesign,Scenery,CanvasArtwork,ActionArtwork,Naming,Organization,FinderOrganize,Discovery,Applications,Maintenance,ProjectCleanup,ReviewedTrash,ApplicationTools,SettingsBackup,Browsing,GlassTabs,SearchAndTime,Schedules,Desktop,Media,Network,CloudForm,SharePanel}.swift Scripts/FlowCheck.swift -o .build/FlowCheck
     .build/FlowCheck
 fi

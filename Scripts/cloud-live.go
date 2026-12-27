@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -48,78 +49,113 @@ func floppyModTime(ctx context.Context, o fs.Object) time.Time {
 	return t.Add(time.Duration(tag) % time.Millisecond)
 }
 
+var errFloppyCached = errors.New("directory already refreshed")
+
 type floppyListing struct {
+	ready   chan struct{}
+	cancel  context.CancelFunc
 	entries fs.DirEntries
 	err     error
 	done    time.Time
 }
 
-// A network retry or a shared OAuth renewal can outlast Finder's NFS
-// deadline. Bound the wait only for a folder we have successfully listed.
-// Keep one request per directory so a large listing can still finish. Only
-// the caller, under d.mu, may apply its result to the directory.
+// Every caller enters and leaves with d.mu held. Never hold it over provider
+// I/O: refreshing the parent, walking the tree or saving a sibling would then
+// wait behind a network retry. One request survives Finder timing out so a
+// large paginated folder can finish without restarting at page one.
 func (d *Dir) floppyList() (fs.DirEntries, error) {
-	ctx, remote, folder := d.vfs.ctx, d.f, d.path
-	if !d.floppyListed {
-		return list.DirSorted(ctx, remote, false, folder)
+	ctx := d.vfs.ctx
+	wait := 3 * time.Second
+	if d.floppyListed {
+		wait = 75 * time.Millisecond
 	}
-	if d.read.IsZero() {
-		d.floppyCancelList()
-	}
-	if d.floppyResult == nil {
-		ch := make(chan floppyListing, 1)
-		d.floppyResult = ch
-		request, cancel := context.WithCancel(ctx)
-		d.floppyCancel = cancel
-		go func() {
-			defer cancel()
-			entries, err := list.DirSorted(request, remote, false, folder)
-			ch <- floppyListing{entries, err, time.Now()}
-		}()
-	}
-	select {
-	case result := <-d.floppyResult:
-		d.floppyCancelList()
-		if result.err == nil && time.Since(result.done) > max(time.Duration(d.vfs.Opt.DirCacheTime), 2*time.Second) {
-			return d.floppyList()
+	deadline := time.Now().Add(wait)
+	for {
+		req := d.floppyRequest
+		if req == nil {
+			// The upstream timer starts at directory discovery, before the
+			// first read. Don't evict an in-flight multi-page response.
+			d.cleanupTimer.Reset(5 * time.Minute)
+			request, cancel := context.WithTimeout(ctx, 2*time.Minute)
+			req = &floppyListing{ready: make(chan struct{}), cancel: cancel}
+			d.floppyRequest = req
+			remote, folder := d.f, d.path
+			go func() {
+				defer cancel()
+				req.entries, req.err = list.DirSorted(request, remote, false, folder)
+				req.done = time.Now()
+				close(req.ready)
+			}()
 		}
-		return result.entries, result.err
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case <-time.After(2 * time.Second):
-		return nil, context.DeadlineExceeded
+		d.mu.Unlock()
+		select {
+		case <-req.ready:
+		case <-ctx.Done():
+		case <-time.After(time.Until(deadline)):
+		}
+		d.mu.Lock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if d.floppyRequest != req {
+			// Another reader installed the result, or a mutation invalidated it.
+			if _, stale := d._age(time.Now()); !stale {
+				return nil, errFloppyCached
+			}
+			if time.Now().After(deadline) {
+				return nil, context.DeadlineExceeded
+			}
+			continue
+		}
+		select {
+		case <-req.ready:
+			d.floppyCancelList()
+			if req.err == nil && time.Since(req.done) > max(time.Duration(d.vfs.Opt.DirCacheTime), 2*time.Second) {
+				continue
+			}
+			return req.entries, req.err
+		default:
+			return nil, context.DeadlineExceeded
+		}
 	}
 }
 
-// A refresh from before a rename, local mutation or eviction cannot be
-// applied to the new directory state. Called with d.mu held.
+// Called under d.mu on eviction, change notification, refresh and mutation.
 func (d *Dir) floppyCancelList() {
-	if d.floppyCancel != nil {
-		d.floppyCancel()
-		d.floppyCancel = nil
-		d.floppyResult = nil
+	if req := d.floppyRequest; req != nil {
+		req.cancel()
+		d.floppyRequest = nil
 	}
 }
 
-// A failed transport must not make a previously listed folder look empty.
-// Only reuse a known listing, never a provider denial or a missing folder.
 func (d *Dir) floppyOffline(err error) bool {
 	var request *url.Error
-	if !d.floppyListed || d.vfs.ctx.Err() != nil || (!errors.As(err, &request) && !errors.Is(err, context.DeadlineExceeded)) {
+	if !d.floppyListed || d.vfs.ctx.Err() != nil {
 		return false
 	}
-	// Retry the listing shortly. A recovery refresh invalidates it immediately.
-	d.read = time.Now().Add(2*time.Second - time.Duration(d.vfs.Opt.DirCacheTime))
+	if !errors.As(err, &request) && !errors.Is(err, context.DeadlineExceeded) {
+		// Once access was denied a later transport error must not expose
+		// the old listing. Only a new successful read restores the fallback.
+		d.floppyListed = false
+		return false
+	}
+	retry := 2 * time.Second
+	if d.floppyRequest != nil {
+		retry = 250 * time.Millisecond
+	}
+	d.read = time.Now().Add(retry - time.Duration(d.vfs.Opt.DirCacheTime))
 	d.cleanupTimer.Reset(5 * time.Minute)
 	return true
 }
 
 type floppySpace struct {
+	Stale bool   `json:"stale,omitempty"`
 	Free  *int64 `json:"free,omitempty"`
 	Total *int64 `json:"total,omitempty"`
 }
 
 type floppyReport struct {
+	Preload   *floppyPreloadStats    `json:"preload,omitempty"`
 	Pending   int                    `json:"pending"`
 	Uploading int                    `json:"uploading"`
 	Retrying  int                    `json:"retrying"`
@@ -132,13 +168,27 @@ func (vfs *VFS) floppySpace(remote string) floppySpace {
 	ctx, cancel := context.WithTimeout(vfs.ctx, 20*time.Second)
 	defer cancel()
 	f, err := cache.Get(ctx, remote+":")
-	if err == nil && f.Features().About != nil {
-		usage, err := f.Features().About(ctx)
-		if err == nil && usage != nil {
-			return floppySpace{Free: usage.Free, Total: usage.Total}
-		}
+	if err != nil {
+		return floppySpace{Stale: true}
 	}
-	return floppySpace{}
+	if f.Features().About == nil {
+		return floppySpace{}
+	}
+	usage, err := f.Features().About(ctx)
+	if err != nil || usage == nil {
+		return floppySpace{Stale: true}
+	}
+	return floppySpace{Free: usage.Free, Total: usage.Total}
+}
+
+// A quota timeout is not an unmount. Preserve the last known figures for
+// that account and label them stale until a fresh request succeeds.
+func (s floppySpace) updated(next floppySpace) floppySpace {
+	if next.Stale {
+		s.Stale = true
+		return s
+	}
+	return next
 }
 
 func publishFloppyReport(dir string, data []byte) error {
@@ -158,7 +208,31 @@ func publishFloppyReport(dir string, data []byte) error {
 	return os.Rename(f.Name(), filepath.Join(dir, "Live.json"))
 }
 
+// Keep the previous complete total if one backend is temporarily unavailable.
+// Never advertise a partial sum while the other accounts are still loading.
+func (vfs *VFS) floppyQuota(remotes []string, space map[string]floppySpace) {
+	var total, free int64
+	for _, remote := range remotes {
+		s := space[remote]
+		if s.Stale || s.Free == nil || s.Total == nil || *s.Free < 0 || *s.Total < *s.Free ||
+			*s.Total > math.MaxInt64-total {
+			return
+		}
+		total += *s.Total
+		free += *s.Free
+	}
+	if total > 0 {
+		vfs.usageMu.Lock()
+		vfs.usage = &fs.Usage{Total: &total, Free: &free}
+		vfs.usageMu.Unlock()
+	}
+}
+
 func (vfs *VFS) floppyStatus(dir string) {
+	// A simultaneous Finder open joins the same listing.
+	if folder := os.Getenv("FLOPPY_FIRST_FOLDER"); folder != "" {
+		go vfs.floppyWarm(folder)
+	}
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	type result struct {
@@ -169,18 +243,25 @@ func (vfs *VFS) floppyStatus(dir string) {
 	results := make(chan result, len(remotes))
 	space := make(map[string]floppySpace)
 	fetching := make(map[string]bool)
+	retrySpace := make(map[string]time.Time)
+	var resumed bool
 	var previous []byte
 	var published, nextSpace time.Time
 	var hadSaves bool
 
 	for {
 		refresh := os.Remove(filepath.Join(dir, "Refresh")) == nil
-		if refresh {
+		recheck := refresh || resumed
+		resumed = false
+		if recheck {
 			// Invalidate listings in place. Keep open handles and pending
 			// virtual files, and never recursively fetch the remote tree.
-			vfs.root.walk(func(d *Dir) { d.read = time.Time{} })
+			vfs.root.walk(func(d *Dir) {
+				d.floppyCancelList()
+				d.read = time.Time{}
+			})
 		}
-		report := floppyReport{Space: space}
+		report := floppyReport{Space: space, Preload: vfs.floppyPreload.stats()}
 		queue := vfs.cache.Queue()["queue"].([]writeback.QueueInfo)
 		for _, item := range queue {
 			if item.Name == ".DS_Store" || item.Name == "._.DS_Store" {
@@ -191,7 +272,7 @@ func (vfs *VFS) floppyStatus(dir string) {
 				report.Uploading++
 			} else if item.Tries > 0 {
 				report.Retrying++
-				if refresh {
+				if recheck {
 					// Only advance failed uploads. Never start an open save early.
 					_ = vfs.cache.QueueSetExpiry(item.ID, time.Now(), 0)
 				}
@@ -201,15 +282,19 @@ func (vfs *VFS) floppyStatus(dir string) {
 			nextSpace = time.Now().Add(15 * time.Second)
 		}
 		hadSaves = report.Pending != 0
-		if refresh || time.Now().After(nextSpace) {
-			nextSpace = time.Now().Add(5 * time.Minute)
-			for _, remote := range remotes {
-				if fetching[remote] {
-					continue
-				}
-				fetching[remote] = true
-				go func() { results <- result{remote, vfs.floppySpace(remote)} }()
+		now := time.Now()
+		all := refresh || now.After(nextSpace)
+		if all {
+			nextSpace = now.Add(5 * time.Minute)
+		}
+		for _, remote := range remotes {
+			due, retry := retrySpace[remote]
+			if fetching[remote] || (!all && (!retry || now.Before(due))) {
+				continue
 			}
+			fetching[remote] = true
+			delete(retrySpace, remote)
+			go func() { results <- result{remote, vfs.floppySpace(remote)} }()
 		}
 		data, err := json.Marshal(report)
 		if err == nil && (refresh || !bytes.Equal(data, previous) || time.Since(published) > 15*time.Second) {
@@ -221,7 +306,16 @@ func (vfs *VFS) floppyStatus(dir string) {
 		case <-vfs.ctx.Done():
 			return
 		case update := <-results:
-			space[update.remote] = update.space
+			prior := space[update.remote]
+			if update.space.Stale {
+				retrySpace[update.remote] = time.Now().Add(time.Minute)
+			} else if prior.Stale {
+				// Provider recovered without a Wi-Fi change. Retry failed saves
+				// once without triggering another round of quota lookups.
+				resumed = true
+			}
+			space[update.remote] = prior.updated(update.space)
+			vfs.floppyQuota(remotes, space)
 			delete(fetching, update.remote)
 		case <-ticker.C:
 		}

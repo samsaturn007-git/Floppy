@@ -106,6 +106,8 @@ struct FileResults {
   static let filters = [
     "All", "100 MB or More", "1 GB or More", "Modified This Week",
     "Not Accessed in 90 Days", "Hard Links", "Sync Folders",
+    CleanupGroup.screenshots.rawValue, CleanupGroup.recordings.rawValue, CleanupGroup.downloads.rawValue,
+    CleanupGroup.installers.rawValue,
   ]
   static func make(
     _ files: [Item], filter: String, query: FileQuery,
@@ -129,6 +131,9 @@ struct FileResults {
         return Calendar.current.isDate(f.modified, equalTo: now, toGranularity: .weekOfYear)
       case "Not Accessed in 90 Days":
         return f.used.map { now.timeIntervalSince($0) >= 90 * 86400 } ?? false
+      case CleanupGroup.screenshots.rawValue, CleanupGroup.recordings.rawValue:
+        return CleanupGroup.capture(f)?.rawValue == filter
+      case CleanupGroup.downloads.rawValue: return CleanupGroup.oldDownload(f, now: now)
       case "Hard Links": return f.linked
       case "Sync Folders": return f.url.isSync
       default: return filter == f.category

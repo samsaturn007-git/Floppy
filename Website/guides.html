@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Storage guides and support · Floppy</title>
+<link rel="icon" href="floppy.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="demo.css">
+<style>
+article input,textarea { width:100%;margin:8px 0 16px }
+details { padding:16px 0;border-bottom:1px solid var(--line) }
+summary { font-weight:600;cursor:pointer;color:var(--ink) }
+details p { margin-top:12px }
+details[open] summary { color:var(--green) }
+#support { margin-top:3rem;border-top:1px solid var(--line) }
+form { margin:24px 0 }
+</style>
+<script src="guides.js" defer></script>
+<script src="help.js" defer></script>
+</head>
+<body>
+<header><a class="brand" href="index.html"><img width="36" height="36" alt="" src="floppy.png">Floppy</a>
+<nav aria-label="Main"><a href="demo.html">Try cleanup</a><a href="#support">Support</a><a href="privacy.html">Privacy</a></nav></header>
+<main><article>
+<p class="eyebrow">Floppy 1.4.0 for Mac · Build 35</p>
+<h1>Storage guides</h1>
+<p>Find a file, check a cleanup or put something back. These guides cover Floppy 1.4.0 for Mac.</p>
+<input type="search" aria-label="Search guides" id="filter" placeholder="Search for duplicates, caches or recovery">
+<div id="guides"></div>
+<p id="count" role="status" class="fine"></p>
+<section id="support">
+<h2>Contact Floppy support</h2>
+<p>Describe the issue without private filenames, account details or recovery keys. Review your message in your mail app before sending it.</p>
+<form id="mail">
+<label>Subject<input required maxlength="90" id="subject" placeholder="What do you need help with?"></label>
+<label>What happened?<textarea rows="5" required maxlength="1200" id="message" placeholder="Include your Floppy build and macOS version."></textarea></label>
+<button class="action" type="submit">Open draft in Mail</button>
+</form>
+<a href="mailto:samsaturn007@gmail.com">samsaturn007@gmail.com</a>
+</section>
+</article></main>
+<footer><a href="demo.html">Try the demo</a><a href="privacy.html">Privacy policy</a></footer>
+</body></html>

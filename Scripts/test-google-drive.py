@@ -18,6 +18,11 @@ class Drive(BaseHTTPRequestHandler):
     changed = False
     updated = False
     interrupted = False
+    slow_requests = 0
+    sizes = dict(small=10, medium=1000, catalog=3000, large=10000)
+    pages = {key: [] for key in sizes}
+    warmed = []
+    downloads = []
     created = {}
     errors = []
 
@@ -46,6 +51,25 @@ class Drive(BaseHTTPRequestHandler):
         path = unquote(url.path.removeprefix('/drive/v3/'))
         if self.headers.get('Authorization') != 'Bearer fixture':
             return self.send_error(401)
+        if self.preload.exists():
+            if query.get('alt') == ['media']:
+                self.downloads.append(path)
+            if path == 'files':
+                tree = {'root-id': ['Branch', '.Hidden'], 'Branch': ['Left', 'Right', '.Hidden'],
+                        'Left': [], 'Right': []}
+                term = query.get('q', [''])[0]
+                parent = next((k for k in tree if f"'{k}' in parents" in term), None)
+                self.warmed.append(parent)
+                if parent is None:
+                    return self.send_error(404)
+                files = [dict(id=k, name=k, parents=[parent], mimeType='application/vnd.google-apps.folder',
+                              modifiedTime='2025-12-01T12:00:00.000Z') for k in tree[parent]]
+                if not files:
+                    files = [dict(self.metadata(), id='leaf-' + parent, parents=[parent])]
+                self.reply(dict(files=files))
+                if 'Left' in self.warmed and 'Right' in self.warmed:
+                    self.preload.with_suffix('.preload.ready').touch()
+                return
         if path == 'files/original/revisions':
             if not self.updated:
                 return self.reply(dict(revisions=[dict(id='base', md5Checksum=md5(b'rival').hexdigest())]))
@@ -59,6 +83,9 @@ class Drive(BaseHTTPRequestHandler):
         if path == 'files/root':
             return self.reply(dict(id='root-id', mimeType='application/vnd.google-apps.folder'))
         if path == 'about':
+            if self.offline.with_suffix('.quota').exists():
+                # Simulate a malformed provider response without interrupting file access.
+                return self.reply(dict(storageQuota='unavailable'))
             return self.reply(dict(storageQuota=dict(limit='10000000000', usage='4000000000',
                                                        usageInDrive='3000000000')))
         if path == 'changes/startPageToken':
@@ -80,8 +107,27 @@ class Drive(BaseHTTPRequestHandler):
                     sleep(12)
                 self.close_connection = True
                 return
-            files = [self.metadata()] + [record for record, _ in self.created.values()]
             term = query.get('q', [''])[0]
+            if "'slow' in parents" in term:
+                Drive.slow_requests += 1
+                sleep(6)
+                return self.reply(dict(files=[dict(self.metadata(), id='ready', name='ready.txt',
+                                                   parents=['slow'])]))
+            for key, size in self.sizes.items():
+                if f"'{key}' in parents" not in term:
+                    continue
+                start = int(query.get('pageToken', ['0'])[0])
+                self.pages[key].append(start)
+                end = min(size, start + 1000)
+                result = dict(files=[dict(self.metadata(), id=f'{key}-{i}', name='document-%04d.txt' % i,
+                                          parents=[key]) for i in range(start, end)])
+                if end < size:
+                    result['nextPageToken'] = str(end)
+                return self.reply(result)
+            folders = [dict(id=key, name=key, parents=['root-id'],
+                            mimeType='application/vnd.google-apps.folder',
+                            modifiedTime='2025-12-01T12:00:00.000Z') for key in [*self.sizes, 'slow']]
+            files = [self.metadata()] + folders + [record for record, _ in self.created.values()]
             if 'name=' in term:
                 files = [f for f in files if "name='%s'" % f['name'] in term]
             return self.reply(dict(files=files))
@@ -140,15 +186,21 @@ class Drive(BaseHTTPRequestHandler):
 if __name__ == '__main__':
     with TemporaryDirectory() as tmp, ThreadingHTTPServer(('127.0.0.1', 0), Drive) as server:
         Drive.offline = Path(tmp) / 'offline'
+        Drive.preload = Drive.offline.with_suffix('.preload')
         Thread(target=server.serve_forever, daemon=True).start()
         try:
             subprocess.run([str(Path(__file__).with_name('test-cloud-drive.sh').resolve()),
-                            '--google-fixture', str(server.server_port)], check=True, timeout=180,
+                            '--google-fixture', str(server.server_port)], check=True, timeout=420,
                            env=dict(os.environ, FLOPPY_FIXTURE_OFFLINE=str(Drive.offline)))
         finally:
             server.shutdown()
     if Drive.errors:
         raise RuntimeError(Drive.errors)
+    if Drive.downloads or sorted(Drive.warmed) != ['Branch', 'Left', 'Right', 'root-id']:
+        raise RuntimeError(('Unexpected speculative requests', Drive.warmed, Drive.downloads))
+    print('PASS metadata only, one listing per visible folder, no hidden folder reads or downloads')
+    if Drive.slow_requests != 1 or Drive.pages != {k: list(range(0, n, 1000)) for k, n in Drive.sizes.items()}:
+        raise RuntimeError(('Repeated or incomplete folder reads', Drive.slow_requests, Drive.pages))
     if not Drive.interrupted:
         raise RuntimeError('Missing transport interruption during directory refresh')
     if not (Drive.changed and Drive.updated and Drive.content == b'from Finder'):

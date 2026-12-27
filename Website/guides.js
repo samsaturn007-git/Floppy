@@ -1,0 +1,108 @@
+// Generated from Sources/Core/Guides.swift by Scripts/export-guides.sh
+globalThis.floppyGuides = [
+  {
+    "id" : "scans",
+    "text" : "In Settings → Files, choose whether to measure storage, scan files and compare matching sizes. Last folder falls back to Downloads. My files covers six personal folders. This Mac reviews visible files across your home folder, skipping apps, Library and installed dependencies. The separate disk measurement estimates system usage. Full Disk Access is optional.",
+    "title" : "Choose a scan at launch"
+  },
+  {
+    "id" : "cleanup",
+    "text" : "Choose Scan My Files in Free Up Space for six personal folders, or choose a folder. Review Files starts with nothing selected. Compare Contents checks matching sizes by reading the files. Set a size minimum in Scan Options. Filter paths, select visible items and press Space for Quick Look. Show Selection reveals any hidden choices. Review Together combines categories, counts files once and lets you keep the oldest or newest exact copy. Review Trash reserves a matching copy. Try Sample Cleanup to practice first.",
+    "title" : "Review files and duplicates"
+  },
+  {
+    "id" : "restore",
+    "text" : "Open Recently Deleted and choose Put Back while the original is in Trash. Resolve name collisions first. For a verified backup, use Activity and Restore To with an empty folder.",
+    "title" : "Put an item back"
+  },
+  {
+    "id" : "storage",
+    "text" : "Overview shows measured categories and scan coverage. Switch between a ring and bars. In Space Map, choose Compare folder to compare file types and large subfolders. Some system areas may stay inaccessible.",
+    "title" : "Understand disk usage"
+  },
+  {
+    "id" : "automation",
+    "text" : "In Automations, set up Cache cleanup. Choose individual tool caches, app caches or idle npm projects. Check the paths before approving weekly runs or daily runs below 20 GB. Running apps and recently modified caches are skipped. Manage shows recent runs and lets you stop future cleanups. Trash is the default. Skip Trash on every scheduled run permanently deletes the selected folders without a new prompt. Only Trash moves can be restored in Recently Deleted.",
+    "title" : "Schedule cache cleanup"
+  },
+  {
+    "id" : "drive",
+    "text" : "Floppy retries interrupted mounts while open. Eject pauses recovery. Restore Shortcuts repairs Finder Favorites and the Desktop alias. Save a separate copy of important edits, check the upload queue and use Refresh Drive after reconnecting. Wait for uploads to finish before ejecting.",
+    "title" : "Recover pending Drive uploads"
+  },
+  {
+    "id" : "large",
+    "text" : "In Free Up Space, scan a folder and choose Large files for items at least 100 MB. Search with >500 to narrow the list. Check the location, preview the file and verify a backup before removing an original.",
+    "title" : "Find large files"
+  },
+  {
+    "id" : "captures",
+    "text" : "Scan Desktop or the folder where you save captures. Open Screenshots or Screen recordings and switch to the gallery. Floppy checks common names and the macOS capture tag. If an edited or renamed capture has lost that tag, try All Files.",
+    "title" : "Review screenshots and recordings"
+  },
+  {
+    "id" : "downloads",
+    "text" : "Scan Downloads. Old downloads uses the last modification date and a 90-day cutoff. Check Installers separately for images and packages. Keep installers you may need offline.",
+    "title" : "Review old downloads and installers"
+  },
+  {
+    "id" : "caches",
+    "text" : "Quit the app first. Choose Applications → Compare Caches or Free Up Space → Caches & System Data. Hover to compare sizes. Click a segment to find the folder. Available only filters by review level and running apps. Conservative requires 30 idle days, Standard requires seven and Advanced can include recent caches. Check paths before confirming. Skip Trash is optional and permanent. Keep it off if you want Put Back.",
+    "title" : "Review app and browser caches"
+  },
+  {
+    "id" : "system",
+    "text" : "Choose Free Up Space → Caches & System Data → System Data. These estimates can be partial. Check backups, simulator data and media caches in the apps that created them.",
+    "title" : "Inspect System Data"
+  },
+  {
+    "id" : "space",
+    "text" : "Trash still occupies space. Check Recently Deleted and choose Show Trash to review other apps’ files. Empty Trash permanently affects connected disks too. Refresh Overview to measure again. Snapshots or other copies may retain blocks.",
+    "title" : "Understand free space after cleanup"
+  },
+  {
+    "id" : "alerts",
+    "text" : "In Settings → Desktop, enable a threshold alert or floating widget. The menu bar shows one hour of readings. Select the graph to see up to 30 days. A weekly reminder offers Review, Tomorrow or Next week while Floppy is open. Turning history off clears the graphs.",
+    "title" : "Set a low-space alert"
+  },
+  {
+    "id" : "activity",
+    "text" : "Open Activity → Last Four Weeks to compare moves to Trash, Put Back actions and permanent cache deletions. Sizes reflect the files at cleanup time. Other apps, snapshots and changes in Finder affect the free space you actually see.",
+    "title" : "Read four weeks of cleanup activity"
+  },
+  {
+    "id" : "urgent",
+    "text" : "Save your work. Check large downloads and installers first. Review Trash in Finder before emptying it. If you need to keep a large file, copy it to another disk, verify the copy and test a restore. Avoid deleting unknown System Data.",
+    "title" : "Free space when the startup disk is almost full"
+  },
+  {
+    "id" : "assistant",
+    "text" : "In Agents, create a client for one folder. File IDs and sizes are the default. Names and cleanup details are separate permissions. Details include dates, types and local duplicate groups from 1 MB. Review up to 20 proposed Trash moves together. Decline unexpected requests and revoke access when finished.",
+    "title" : "Let an assistant suggest a cleanup"
+  },
+  {
+    "id" : "xcode",
+    "text" : "Stop builds and quit Xcode. Review DerivedData under Developer at the Advanced level. The next build may take longer. Review archives and simulators separately in Xcode.",
+    "title" : "Review Xcode storage"
+  },
+  {
+    "id" : "apps",
+    "text" : "Expand an app under Applications and choose Measure Data. Inspect caches and support paths. Quit the app before Uninstall & Review Data. Check documents, sign-ins, name matches and launch agents before moving anything.",
+    "title" : "Review an app and its data"
+  },
+  {
+    "id" : "backups",
+    "text" : "Check the iPhone & iPad backups estimate in System Data. Connect the device and review its backups in Finder. Verify you have another usable backup before removing an older one.",
+    "title" : "Inspect local device backups"
+  },
+  {
+    "id" : "npm",
+    "text" : "Scan the project, then open Caches & System Data → Developer → Advanced. Close Node.js first. Floppy checks for 30 idle days and a matching npm lockfile. Prefer Put Back for local edits. Reinstalling with npm ci can download packages and run scripts.",
+    "title" : "Review idle node_modules"
+  },
+  {
+    "id" : "preload",
+    "text" : "Enable Preload Google Drive folder names under Cloud Drive → Finder & Spotlight. It takes effect at the next mount. Floppy fetches metadata ahead of navigation. On a mounted account, choose Folder Speed to measure listings and repeats. A quick click or a folder outside that window can still require a network request.",
+    "title" : "Browse nested Google Drive folders"
+  }
+]

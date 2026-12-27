@@ -39,9 +39,16 @@ enum AppInventory {
         guard isApp, seen.insert(url).inserted else { continue }
         let used = try? url.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate
         let bundle = Bundle(url: url)?.bundleIdentifier ?? ""
-        let support = AppRemoval.paths(
+        var support = AppRemoval.paths(
           bundle, name: url.deletingPathExtension().name, library: library, extended: false
         ).map(\.0)
+        if AppRemoval.validID(bundle) {
+          for relative in MaintenanceEntry.cachePaths(bundle).dropFirst() {
+            if let cache = try? library.parent.safeChild(relative), (try? Stamp(cache, directory: true)) != nil {
+              support.append(cache)
+            }
+          }
+        }
         apps.append(Installed(id: url, size: nil, bundle: bundle, support: support, used: used))
       }
     }
@@ -156,6 +163,7 @@ enum AppGroup: String, CaseIterable {
 
 struct AppsPage: View {
   @EnvironmentObject var m: Model
+  @Local private var compareCaches = false
   @Local private var backup: Installed?
   @Local private var removal: Installed?
   @Local private var order = AppOrder.largest
@@ -219,8 +227,8 @@ struct AppsPage: View {
           : (sizes.count == rows.count ? count : "\(sizes.count) of \(count) measured")
             + " · App data excluded")
       HStack {
-        Label("Expand an app to inspect its data or archive a copy.", systemImage: "chevron.right.circle")
-          .font(.callout).foregroundStyle(FloppyStyle.muted)
+        Button("Compare Caches…", systemImage: "chart.bar.xaxis") { compareCaches = true }
+          .help("Compare cache sizes across installed apps and review closed apps")
         Spacer()
         if m.checkingApps {
           ScanIndicator(
@@ -301,6 +309,7 @@ struct AppsPage: View {
         }
       }
     }.padding(22).searchScope("Search apps", available: !m.apps.isEmpty)
+      .sheet(isPresented: $compareCaches) { MaintenanceView().sheetStyle() }
       .sheet(item: $removal) { app in RemovalReview(app: app).sheetStyle() }
       .sheet(item: $backup) { app in BackupView(application: app).sheetStyle() }
       .onAppear { updateRunning() }
@@ -324,6 +333,7 @@ private struct AppDetails: View {
   @Local private var loading = false
   @Local private var checked = false
   @Local private var measurement: Task<Void, Never>?
+  @Local private var selectedPath: URL?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
@@ -375,11 +385,20 @@ private struct AppDetails: View {
             }
           }.disabled(loading).help("macOS may ask for access to app data")
         }
+        if checked {
+          AppDataBreakdown(app: a, sizes: sizes)
+        }
         ForEach(a.support, id: \.self) { u in
           HStack {
-            Button(u.parent.name) { reveal(u) }.buttonStyle(.link).help(u.path)
+            Button(u.pathComponents.contains("Caches") ? "Caches" : u.parent.name) {
+              selectedPath = selectedPath == u ? nil : u
+            }.buttonStyle(.link).help(u.path).accessibilityLabel("Show path for " + u.name)
             Spacer()
             if checked { Text(sizes[u].map(bytes) ?? "Unavailable").monospacedDigit() }
+            Button("Reveal in Finder", systemImage: "folder") { reveal(u) }.labelStyle(.iconOnly)
+          }
+          if selectedPath == u {
+            Text(u.path).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
           }
         }
         Text(
@@ -392,5 +411,56 @@ private struct AppDetails: View {
         measurement?.cancel()
         loading = false
       }
+  }
+}
+
+struct AppDataBreakdown: View {
+  @Local private var highlight: String?
+  let app: Installed
+  let sizes: [URL: Int64]
+  private struct Part: Identifiable {
+    let id: String, bytesUsed: Int64, color: Color
+  }
+  var body: some View {
+    let cache = sizes.filter { $0.key.pathComponents.contains("Caches") }.values.reduce(0, +)
+    let data = sizes.values.reduce(0, +) - cache
+    let parts = [
+      Part(id: "Application", bytesUsed: app.size ?? 0, color: FloppyStyle.jade),
+      Part(id: "Caches", bytesUsed: cache, color: FloppyStyle.amber),
+      Part(id: "Other data", bytesUsed: data, color: CleanupGroup.copies.color),
+    ].filter { $0.bytesUsed > 0 }
+    let total = parts.reduce(Int64(0)) { $0 + $1.bytesUsed }
+    VStack(alignment: .leading, spacing: 9) {
+      HStack {
+        Text(bytes(total) + " measured").font(.headline)
+        if app.size == nil || sizes.count != app.support.count {
+          Text("Partial results").font(.callout).foregroundStyle(.secondary)
+        }
+      }
+      GeometryReader { frame in
+        HStack(spacing: 0) {
+          ForEach(parts) { part in
+            Rectangle().fill(part.color)
+              .frame(width: frame.size.width * CGFloat(part.bytesUsed) / CGFloat(max(1, total)))
+              .opacity(highlight == nil || highlight == part.id ? 1 : 0.26)
+              .onHover { inside in highlight = inside ? part.id : nil }
+              .help(part.id + " · " + bytes(part.bytesUsed))
+          }
+        }.clipShape(Capsule())
+      }.frame(height: 9).accessibilityHidden(true)
+      HStack(spacing: 14) {
+        ForEach(parts) { part in
+          VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 5) {
+              Circle().fill(part.color).frame(width: 8, height: 8)
+              Text(part.id)
+            }.font(.callout)
+            Text(bytes(part.bytesUsed)).monospacedDigit().font(.headline)
+          }.accessibilityElement(children: .combine)
+            .foregroundStyle(highlight == part.id ? FloppyStyle.link : FloppyStyle.ink)
+            .onHover { inside in highlight = inside ? part.id : nil }
+        }
+      }
+    }.padding(12).card()
   }
 }

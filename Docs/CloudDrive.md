@@ -1,4 +1,4 @@
-# Cloud Drive in Floppy 1.3.2
+# Cloud Drive in Floppy 1.4.0
 
 Open **Overview → Cloud Drive → Add Account** and choose a provider. Floppy suggests the provider or folder name and numbers extra accounts automatically. Enter an optional Finder name before choosing a provider to use a custom name. Floppy mounts a writable volume named **Floppy** by default. Each account is a top-level folder. Adding or removing an account remounts the volume. Close files first. You can add several accounts without restarting the app.
 
@@ -18,11 +18,86 @@ Open **Floppy → Google Drive** in Finder and save a small document there. Make
 | A save from your Mac | The helper normally starts the upload about two seconds after the last write closes. Large uploads, provider limits and retries can take longer. Close editors before ejecting. |
 | An edit from another device | The helper asks supported providers for changes on a five-second interval. It also rechecks folder listings on access after ten seconds. Finder and editors can keep their own caches. These intervals do not guarantee end-to-end delivery times. |
 | Refresh Drive | Expire directory listings for the next access, check account space and retry failed uploads. Open files and pending copies remain in place. Spotlight’s filename index has its own **Refresh Index** control. |
-| Offline or awaiting retry | Leave Floppy running. It requests a refresh after wake or network recovery. Check your connection, provider space and account access. Uncached data requires the provider. For a complete pending file, choose **Local cache → Unsent copies → Save As** to preserve a separate copy. This leaves the original upload queued. |
+| Offline or awaiting retry | Leave Floppy running. It requests a refresh after wake or network recovery. Check your connection, provider space and account access. Uncached data requires the provider. For a complete pending file, choose **Unsent copies → Save As** to preserve a separate copy. In 1.4.0 this appears below the connection status. Earlier versions show it under **Local cache**. This leaves the original upload queued. |
 
-If the connection drops, Floppy can reuse a recently loaded folder listing. Starting with build 20, a refresh that stalls for two seconds can continue in the background while Finder uses that listing. The listing may be stale. A folder opened for the first time still needs a connection. Use **Keep Offline** to retain files you need without a connection.
+If the connection drops, Floppy can reuse a recently loaded folder listing. If a refresh takes more than 75 ms, Finder can use the last complete listing while the request continues in the background. The listing may be stale. A folder opened for the first time still needs a connection. Use **Keep Offline** to retain files you need without a connection.
 
 If an editor reports a failed save, **save a copy outside the mount before closing the editor**. A rejected save may never have reached the upload queue. Keep a separate copy before working offline, avoid simultaneous edits when possible and wait for pending saves to clear before ejecting.
+
+## Connection recovery
+
+Floppy 1.4.0 adds a **Finder Favorites** entry using the volume name and a **Desktop alias** called “Floppy Drive” for the default name. These lead to the mounted root, including all accounts. An existing Desktop item is preserved. If macOS asks, grant Desktop access to use the alias. The named shortcuts keep the private socket server out of Finder’s Locations list. Floppy leaves Finder’s global server settings alone. Use **Cloud Drive → Finder & Spotlight** to switch them off or **Restore Shortcuts** to try again. Finder’s older Favorites API can be unavailable. In that case drag the named drive into Favorites. The account menu offers **Open by Default**, **Copy Finder Path** and, for Google accounts, **Folder Speed**.
+
+While Floppy is open, network recovery or wake refreshes the volume in place. After a helper exits unexpectedly, the app checks for a stopped mount, preserves the upload cache and retries after approximately 2, 5, 10, 20, 40, 60 and then 120 seconds between attempts. A successful minute resets the delay. A network outage pauses cloud remount attempts. A missing activity report alone never triggers a forced eject. Only a verified stopped helper with a matching mount record permits forced detachment. A denied Keychain request needs user action.
+
+Space checks normally run every five minutes. When a provider fails to report available space, **Last known** marks the previous reading. Floppy checks the affected account again after about a minute. Once the provider responds, Floppy refreshes folder listings and retries failed uploads even if the Mac stayed on the same network. A successful space check alone does not confirm a save. Wait for pending uploads to clear.
+
+Choose **Retry Now** to try sooner or **Stop Retrying** to pause. Eject deliberately to keep the drive disconnected until your next manual mount. Under **Cloud Drive → Finder & Spotlight**, turn on **Restore mounted drive at launch** to reconnect when Floppy opens. This replaces **Mount at launch and resume uploads** and preserves your previous choice. It starts on for new settings. **Launch at login** is separate. Use **Move to Menu Bar** to close the workspace and keep the helper supervised. Quitting Floppy normally ejects the drive. Revoked credentials, provider outages and disk failures can still require intervention. Check unsent files before removing any account.
+
+## Finder browsing
+
+At mount time Floppy requests the first Google account’s top-level names. **Cloud Drive → Finder & Spotlight → Preload Google Drive folder names** lets it look two levels ahead while you browse any Google account. The helper reads metadata for up to six folders at an account root, up to four inside an opened folder and up to two children of each. It skips dot-prefixed folders and skips lookahead from listings with more than 512 entries. File contents stay on demand.
+
+Six workers share a budget of 24 speculative listings per ten-second window across accounts. A listing can require multiple pages. A failed background read pauses new suggestions for 30 seconds. Finder can join an in-flight request. This is a bounded in-memory optimization. A new mount, a fast click, a folder outside the window or an expired listing may still need a provider response. Turn the option off to reduce background traffic on a metered connection. Changes take effect on the next mount.
+
+**Cloud Drive → Google Drive → ••• → Folder Speed** measures the current mount on demand. Choose **Run Check** to list the account root, up to four top-level folders and two nested folders in each. It looks for visible folders in the first 50 entries at each level. The panel shows median listing times, the slowest nested sample and the number under 100 ms. The check uses metadata only. Repeats can use existing caches. Finder drawing and downloads are outside the timing. The preload status is the number of completed background listings across Google accounts since mounting. Listings can expire.
+
+Concurrent lookups share one provider request. Finder’s space checks reuse asynchronous account reports, so capacity can lag. A paginated directory read reuses an in-memory snapshot of names and attributes for up to 15 seconds. The snapshot cache is bounded at 32 folders and 65,536 total entries. Larger folders can still take longer.
+
+When a refresh exceeds 75 ms the helper can return the last complete listing while the request continues. A reported access denial disables this fallback. For a new folder, the helper waits up to three seconds per listing attempt. Finder may show a temporary error or retry. The original request can continue for up to two minutes. Reopen the folder after the connection recovers. Finder, NFS retries and the provider can add delay. Reading previews or file contents still requires cached bytes or network access.
+
+### Local measurements
+
+On December 27, 2026 the test enumerated the same 3,000 names through a macOS NFS mount backed by a loopback Drive API serving three pages. The table shows one baseline run and three successful preview runs. This measures directory enumeration, without thumbnail rendering or internet latency.
+
+| Listing through the mount | 1.3.2 baseline | First preview | Second run | Third run |
+|---|---:|---:|---:|---:|
+| First open | 2.177 s | 0.099 s | 0.123 s | 0.162 s |
+| Immediate repeat | 2.066 s | 0.0012 s | 0.0012 s | 0.0013 s |
+
+In the third run a six-second response returned a temporary error after 3.002 seconds and the next read recovered the entry. A cached read and local save during a 12-second stall took 0.196 seconds. Upload completion was checked separately after reconnection. Reproduce with `Scripts/test-google-drive.py`. Run `GOFLAGS=-race Scripts/cloud-helper.sh --test-browse` for concurrent reads, quota and page handling and `Scripts/test-cloud-drive.sh` for the isolated local mount and recovery tests.
+
+The December 28 loopback test checked every name and its ordering on repeat. Each provider page was requested exactly once. A six-second first response returned control at 3.001 seconds and then recovered. Reading the cached document and creating a new file during the stalled refresh took 88 ms. The fixture verified the saved data and both competing edits independently. A separate read-only phase waited for the server to observe two nested listings before navigating to either folder. Each visible folder was listed once. The server observed no hidden-folder requests or file downloads during this phase.
+
+| Entries | First listing | Repeat |
+|---:|---:|---:|
+| 10 | 1.74 ms | 0.11 ms |
+| 1,000 | 25.00 ms | 0.32 ms |
+| 3,000 | 35.26 ms | 0.45 ms |
+| 10,000 | 79.49 ms | 1.10 ms |
+
+### Read-only live account check
+
+In the initial tests on December 27–28 the installed version and three preview mounts were sampled on the same Mac and Google account. The installed version used a long-running writable mount with a read-only workload. Each preview used a fresh read-only mount and a two-second pause at the root to let preloading run. These are individual observations under different cache and network conditions.
+
+| Folder operation | Installed version | One level ahead | One nested child | Two nested children |
+|---|---:|---:|---:|---:|
+| Initial root read | 493 ms | 553 ms | 505 ms | 711 ms |
+| Four top-level folders | 545–1,223 ms | 0.31–0.76 ms | 0.29–0.84 ms | 0.64–1.47 ms |
+| Four nested folders | 485–563 ms | 502–748 ms | 0.26–0.84 ms | 0.41–0.96 ms |
+| Root after 11 seconds idle | 987 ms | 77 ms | 76 ms | 77 ms |
+
+Both nested trials opened the first visible nested folder in each of four branches. With one child preloaded, median first open was 0.38 ms and the sample 95th percentile was 0.84 ms. With two children preloaded, median first open was 0.73 ms and p95 was 0.96 ms. For 20 immediate repeats in the latter trial, the median was 0.09 ms and p95 was 0.19 ms. All 27 concurrent listings completed and the temporary mount ejected with zero queued writes. The second child was verified separately in the loopback test.
+
+On December 28 a second test expanded the sample to two nested folders in each of four branches. The build 32 helper, also packaged in build 33, took 505 ms to read the account root on a separate read-only mount. After two seconds at the root, seven of eight first nested listings took less than 100 ms. The median was 2.45 ms and the slowest took 140.49 ms. Forty repeats had a median of 0.06 ms and p95 of 0.24 ms. All 39 concurrent directory reads completed. The root took 77 ms after 11 seconds idle. The temporary mount ejected with zero queued writes.
+
+An earlier build 31 trial without the two-second pause had four of eight first nested reads below 100 ms, a median of 103.40 ms and a slowest read of 643.94 ms. Timing and preload concurrency changed between these tests. Neither sample isolates the impact of concurrency alone.
+
+#### Installed build 33 on December 28
+
+The original Google account was remounted from the installed app with folder preloading on. A read-only timing script started as soon as the normal Finder volume appeared. It read names immediately, without the two-second wait. Five of eight first nested listings finished in under 100 ms. Three were still waiting for Google and took 511–586 ms. The median was 1.33 ms. All 40 repeats took less than 15 ms, with a median of 0.05 ms, and all 39 concurrent listings completed. After 11 seconds idle the median across the twelve top-level and nested folders was 77.45 ms and the slowest took 145.14 ms.
+
+On the same mount, **Cloud Drive → Folder Speed** showed eight of eight nested listings under 100 ms with a 0.2 ms median and 0.7 ms maximum once cached. Two sibling folders opened successfully in Finder. A later check after navigating between them showed eight of eight under 100 ms with a 76.4 ms median and 77.9 ms maximum. Floppy reported no pending uploads. No file contents were requested by the timing script.
+
+These figures measure mounted directory reads. They exclude Finder drawing, thumbnail generation and downloads. A small sample cannot predict all accounts. Further stress testing on larger accounts and across sleep and wake is needed.
+
+With the account owner's authorization, run `Scripts/test-cloud-drive.sh --google-browse` to test the first configured Google account. Use `Scripts/test-cloud-drive.sh --packaged --google-browse` to check the bundled helper after a two-second root pause. Substitute `--google-rapid` for `--google-browse` to descend without the pause. Both sample up to eight nested folders and repeat each five times. The command uses a temporary directory with a copy of the encrypted configuration and asks Keychain for the existing app key. Both the helper and mount are read-only. It reports entry counts and timings without printing names. It does not eject the existing mount. Use the simulated test above for saves, conflicts and interrupted writes.
+
+### Measuring helper disk activity
+
+In Activity Monitor, identify the PID of the mounted Floppy app’s rclone helper. Run `swift Scripts/MeasureDrive.swift <PID> 60` with that number. Repeat for the same duration while browsing in list view, then in icon view with previews. Record other activity such as saves or downloads. The script reads macOS counters at the start and end, checks that the same helper is running and reports its physical memory footprint and local disk I/O. It does not open any mounted files or read process arguments. These counters cannot tell how much data Google transferred or which operation caused a write.
+
+In two one-minute observations the installed helper wrote 16 KiB to local disk in each interval. The first interval had no test reads. In the second, three rounds of metadata-only navigation across nine folders completed all 81 concurrent reads. The physical footprint increased by about 0.8 MiB during browsing. This short check does not cover thumbnails, downloads or prolonged use.
 
 ## Games and projects
 

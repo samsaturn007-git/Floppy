@@ -8,7 +8,7 @@ struct GlassTabs: View {
   @Binding var first: Bool
   let leading: (String, String)
   let trailing: (String, String)
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  @ReducedMotion private var reduceMotion: Bool
   @Environment(\.accessibilityReduceTransparency) private var opaque
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.layoutDirection) private var direction

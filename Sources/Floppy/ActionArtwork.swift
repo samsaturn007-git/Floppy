@@ -15,7 +15,7 @@ struct ActionArtwork: View {
   }
   let kind: Kind
   var raised = false
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   private var lifted: Bool { raised && !reduce }
 
   var body: some View {

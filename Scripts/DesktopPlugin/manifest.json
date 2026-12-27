@@ -1,0 +1,17 @@
+{
+  "manifest_version": "0.3",
+  "name": "floppy",
+  "display_name": "Floppy for Mac",
+  "version": "1.0.0",
+  "description": "Read local cleanup guides and review files in one approved folder. Configure the desktop plugin in Floppy’s Agents page. All changes need a separate approval in Floppy.",
+  "author": { "name": "Floppy" },
+  "server": {
+    "type": "binary",
+    "entry_point": "server/floppy-agent",
+    "mcp_config": {
+      "command": "server/floppy-agent",
+      "args": ["--desktop-plugin"]
+    }
+  },
+  "compatibility": { "platforms": ["darwin"] }
+}

@@ -443,6 +443,437 @@ typealias Local<T> = SwiftUI.State<T>
     print("PASS signed third-party app copy and isolated preferences restored from Trash. Installed bundle intact.")
   }
 
+  @MainActor static func checkPersonalScan(_ home: URL) async throws {
+    for name in PersonalFolders.names + ["Library", "Other"] {
+      let folder = home.child(name)
+      try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+      try Data("fixture".utf8).write(to: folder.child(name + ".pkg"))
+    }
+    let model = Model(state: home.child(".state"))
+    model.scanOptions.excluded = [home.child("Documents").path]
+    try model.journal?.save(Location(home.child("Movies"), sync: true))
+    try model.reload()
+    let roots = try PersonalFolders(home: home, excluded: model.storageExclusions)
+    try check(Set(roots.skipped) == ["Documents", "Movies"], "Excluded and synced roots must stay out")
+    model.startScan(home, personal: true)
+    await model.work?.value
+    await model.ideasTask?.value
+    let expected = Set(["Downloads", "Desktop", "Music", "Pictures"])
+    try check(model.personalScan && model.scan.files.count == 4
+      && Set(model.scan.files.map(\.parentName)) == expected
+      && model.ideas.reviewPlan?.items.count == 4, "Local scan included an unrelated path or lost a root")
+    model.startScan(home, stay: true)
+    await model.work?.value
+    try check(model.personalScan && model.scan.files.count == 4, "Rescan expanded beyond the original folders")
+    model.startScan(home.child("Downloads"))
+    await model.work?.value
+    try check(!model.personalScan && model.scan.files.count == 1, "Folder choice did not replace personal scope")
+    let deps = home.child("Other/node_modules")
+    try fm.createDirectory(at: deps, withIntermediateDirectories: true)
+    try Data("fixture".utf8).write(to: deps.child("not-a-candidate.pkg"))
+    let renamed = home.child("Other/Trip.png")
+    try Data("tagged".utf8).write(to: renamed)
+    try check(setxattr(renamed.path, "com.apple.metadata:kMDItemIsScreenCapture", "1", 1, 0, XATTR_NOFOLLOW) == 0,
+      "Unable to tag a screen capture")
+    model.startScan(home, mac: true)
+    await model.work?.value
+    await model.ideasTask?.value
+    try check(model.macScan && !model.personalScan && model.scan.files.count == 6
+      && model.ideas.review[.screenshots]?.count == 1
+      && Set(model.scan.files.map(\.parentName)) == expected.union(["Other"]), "Mac review scope")
+    model.startScan(home, stay: true)
+    await model.work?.value
+    try check(model.macScan && model.scan.files.count == 6, "Mac rescan lost its scope")
+    let launch = Model(state: home.child(".state"))
+    launch.scanOptions = model.scanOptions
+    launch.scanOptions.compareLocal = true
+    launch.scanOptions.minimumMB = 1
+    launch.prepareStartupFolder(base: home, scope: .mac)
+    await launch.folderTask?.value
+    await launch.localComparison?.value
+    try check(launch.macScan && launch.scan.files.count == 6 && launch.compared && launch.duplicates.isEmpty,
+      "Launch scope or minimum comparison size ignored")
+    launch.scanOptions.minimumMB = nil
+    launch.compareLocalIfRequested()
+    await launch.localComparison?.value
+    try check(launch.duplicates.count == 5, "Expected local matches across visible folders")
+    print("PASS broad home review, dependency pruning, renamed captures, launch scan and duplicate minimum")
+    print("PASS personal folder scan, sync and custom exclusions, review and rescan scope")
+  }
+
+  static func checkCleanup(_ home: URL) throws {
+    let folder = home.child("Downloads")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let names = ["Screenshot 2026-05-15 at 10.30.00.png", "Screen Recording 2026-05-15.mov",
+                 "Screenshotting.png", "Installer.dmg", "secret.pem", "Notes.txt"]
+    for (index, name) in names.enumerated() {
+      try Data(repeating: UInt8(index), count: 1024).write(to: folder.child(name))
+    }
+    let files = try names.map { try Item(folder.child($0)) }
+    let later = Date().addingTimeInterval(91 * 86400)
+    let ideas = FileIdeas.compute(files, duplicates: [:], now: later)
+    try check(ideas.review[.downloads]?.count == files.count && ideas.review[.installers]?.count == 1
+      && ideas.review[.screenshots]?.count == 1 && ideas.review[.recordings]?.count == 1,
+      "Wrong review totals")
+    for group in [CleanupGroup.screenshots, .recordings, .downloads, .installers] {
+      let results = FileResults.make(files, filter: group.rawValue, query: FileQuery(""),
+        sort: [FileOrder.name.comparator], grouping: .none, matches: [:], now: later)
+      try check(results.rows.count == ideas.review[group]?.count, "Category filter differs from review")
+    }
+    try check(!eligibleForTrash(files[4].url), "A key file was allowed")
+    let copies = try ["original.txt", "copy.txt", "extra.txt"].map { name in
+      let file = folder.child(name)
+      try Data("same bytes".utf8).write(to: file)
+      return try Item(file)
+    }
+    let all = files + copies
+    let groups = try Scan.duplicates(all)
+    let summary = FileIdeas.compute(all, duplicates: groups, now: later, root: folder)
+    let candidates = summary.reviewPlan?.items ?? []
+    try check(candidates.count == 7 && !candidates.contains { $0.name == "secret.pem" }
+      && summary.reviewBytes == candidates.reduce(0) { $0 + $1.allocated }
+      && summary.rankedGroups.first == .downloads, "Cleanup summary double counted files or included protected copies")
+    var dated = copies
+    for i in dated.indices { dated[i].stamp.modified += i * 60 }
+    for preference in CopyPreference.allCases {
+      let combined = try CleanupSelection.combined(root: folder, files: files + dated, matches: groups,
+        now: later, groups: [.copies, .downloads, .installers, .screenshots], preference: preference)
+      let expected = preference == .oldest ? dated[0].id : dated[2].id
+      try check(combined.items.count == 7 && Set(combined.items.map(\.id)).count == 7 &&
+        !combined.items.contains { $0.id == files[4].id || $0.id == expected } &&
+        combined.keeper(dated[1].id)?.id == expected, "Combined review lost its keeper or counted an overlap")
+    }
+    let justCopies = try CleanupSelection.combined(root: folder, files: all, matches: groups,
+      now: later, groups: [.copies], preference: .newest)
+    try check(try justCopies.parts(Set(justCopies.items.map(\.id)), knownSync: []).count == 2,
+              "Combined review did not preserve exactly one match")
+    print("PASS combined categories, unique selections, excluded keys and oldest/newest duplicate preferences")
+    let selection = CleanupSelection(root: folder, items: copies + [files[5]], scan: all, matches: groups)
+    let ids = Set(selection.items.map(\.id))
+    guard let keep = selection.keeper(copies[0].id) else { throw Problem("Missing bulk keeper") }
+    try check((try? selection.parts(ids, knownSync: [])) == nil,
+              "Bulk Trash accepted every copy in a match group")
+    let remaining = ids.subtracting([keep.id])
+    try check(try selection.parts(remaining, knownSync: []).count == 3,
+              "Mixed batch could not preserve its keeper")
+    let filtered = CleanupSelection(root: folder, items: [copies[1]], scan: all, matches: groups)
+    try check(filtered.keeper(copies[1].id)?.id != copies[1].id, "Hidden keeper ignored")
+    try Data("changed".utf8).write(to: keep.id)
+    try check((try? selection.parts(remaining, knownSync: [])) == nil && copies.allSatisfy { $0.url.exists },
+              "Changed keeper was accepted")
+
+    let bundle = "org.example.CleanupFixture"
+    let policy = home.child("Policies").child(NSUserName()).child(bundle + ".plist")
+    try fm.createDirectory(at: policy.parent, withIntermediateDirectories: true)
+    try Data().write(to: policy)
+    try check(!AppRemoval.unmanaged(bundle, policies: policy.parent.parent)
+      && !AppRemoval.unmanaged("com.apple.Finder")
+      && AppRemoval.unmanaged("org.example.Other", policies: policy.parent.parent),
+      "Managed or protected app was eligible")
+    let cache = home.child("Library/Caches/" + bundle)
+    let backup = home.child("Library/Application Support/MobileSync/Backup")
+    let project = home.child("Projects/Example")
+    let dependencies = project.child("node_modules/demo")
+    for dir in [cache, backup, dependencies] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+    try Data("{}".utf8).write(to: project.child("package.json"))
+    try Data("example".utf8).write(to: dependencies.child("index.js"))
+    try Data("test cache".utf8).write(to: cache.child("test"))
+    try Data("backup".utf8).write(to: backup.child("file"))
+    let app = Installed(id: home.child("Apps/Example.app"), bundle: bundle, support: [], used: nil)
+    let apps = try MaintenanceEntry.scan(.apps, home: home, apps: [app], files: [], excluded: [])
+    guard apps.count == 1, let entry = apps.first else { throw Problem("No cache found") }
+    let part = try entry.removal(home: home, excluded: [])
+    let db = try Journal(home.child("State"))
+    try TrashRecord.move(part, title: entry.title, batch: UUID(), db: db)
+    guard let record = try db.load(TrashRecord.self).first else { throw Problem("Missing cache receipt") }
+    try record.restore(db)
+    try check(try Data(contentsOf: cache.child("test")) == Data("test cache".utf8), "Cache restore failed")
+    let rescanned = try MaintenanceEntry.scan(.apps, home: home, apps: [app], files: [], excluded: [])
+    try Data("next cache".utf8).write(to: cache.child("test"))
+    try check(rescanned.count == 1 && (try? rescanned[0].removal(home: home, excluded: [])) == nil,
+              "A nested file changed without invalidating the cache review")
+    try fm.createSymbolicLink(at: cache.child("escape"), withDestinationURL: backup)
+    let linked = try MaintenanceEntry.scan(.apps, home: home, apps: [app], files: [], excluded: [])
+    try check(linked.allSatisfy { $0.snapshot == nil }, "Symlinked cache was removable")
+    try check(try MaintenanceEntry.scan(.apps, home: home, apps: [app], files: [], excluded: [cache]).isEmpty,
+              "Included a connected sync folder")
+    let browser = Installed(id: home.child("Apps/Chrome.app"), bundle: "com.google.Chrome", support: [], used: nil)
+    let chrome = home.child("Library/Caches/Google/Chrome")
+    let profile = home.child("Library/Application Support/Google/Chrome")
+    for dir in [chrome, profile] {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+      try Data("example".utf8).write(to: dir.child("test"))
+    }
+    let browserRows = try MaintenanceEntry.scan(.apps, home: home, apps: [browser], files: [], excluded: [])
+    let multiple = try MaintenanceEntry.scan(.apps, home: home, apps: [browser, browser], files: [], excluded: [])
+    try check(try browserRows.count == 1 && multiple.isEmpty
+      && browserRows[0].removal(home: home, excluded: []).id.path == chrome.path,
+      "Browser cache match included profiles or an ambiguous installation")
+    let report = try MaintenanceEntry.scan(.system, home: home, apps: [], files: [], excluded: [])
+    try check(report.count == 1 && (try? report[0].removal(home: home, excluded: [])) == nil,
+              "A backup appeared as a removable cache")
+    let projectFiles = try Scan.run([project], inside: true).files
+    let old = try MaintenanceEntry.scan(.tools, home: home, apps: [], files: projectFiles, excluded: [], now: later)
+    let active = try MaintenanceEntry.scan(.tools, home: home, apps: [], files: projectFiles, excluded: [])
+    try check(old.count == 1 && old[0].snapshot == nil && active.isEmpty, "Project age or protection failed")
+    let modules = dependencies.parent, bin = modules.child(".bin")
+    try fm.createDirectory(at: bin, withIntermediateDirectories: false)
+    try fm.createSymbolicLink(atPath: bin.child("demo").path, withDestinationPath: "../demo/index.js")
+    let lockfile = project.child("package-lock.json")
+    let package = project.child("package.json")
+    try Data(#"{"packageManager":"npm@11.0.0","dependencies":{"demo":"1"}}"#.utf8).write(to: package)
+    let lock = Data(#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"demo":"1"}},"node_modules/demo":{"version":"1.0.0"}}}"#.utf8)
+    try lock.write(to: lockfile)
+    func review() throws -> MaintenanceEntry {
+      let rows = try MaintenanceEntry.scan(.tools, home: home, apps: [], files: projectFiles,
+                                           excluded: [], now: later)
+      guard let row = rows.first else { throw Problem("Missing project") }
+      return row
+    }
+    let npm = try review()
+    try check(npm.project != nil && !CacheReviewLevel.standard.allows(npm, now: later)
+      && CacheReviewLevel.advanced.allows(npm, now: later), "npm review level")
+    try check((try? npm.removal(home: home, excluded: [], now: later) { ["node"] }) == nil
+      && (try? npm.removal(home: home, excluded: [project], now: later) { [] }) == nil
+      && (try? npm.removal(home: home, excluded: [], now: Date()) { [] }) == nil,
+      "Active, excluded or recent project was removable")
+    try Data("edited".utf8).write(to: project.child("README.md"))
+    try check((try? npm.removal(home: home, excluded: [], now: later) { [] }) == nil, "Stale project review")
+    let approved = try review().removal(home: home, excluded: [], now: later) { [] }
+    let receiptID = try TrashRecord.move(approved, title: npm.title, batch: UUID(), db: db)
+    guard let receipt = try db.load(TrashRecord.self).first(where: { $0.id == receiptID }) else {
+      throw Problem("Missing dependency receipt")
+    }
+    try check(try !modules.exists && package.exists && Data(contentsOf: lockfile) == lock, "Moved project files")
+    try check(receipt.presentInTrash && receipt.measuredBytes == approved.size, "Trash status or size missing")
+    try receipt.restore(db)
+    try check(!receipt.presentInTrash, "Put Back left an available Trash item")
+    try check(try Data(contentsOf: bin.child("demo")) == Data("example".utf8), "Dependency restore failed")
+    guard let scheduled = try ScheduledProject(review()) else { throw Problem("Could not schedule project") }
+    var schedule = CacheSchedule()
+    schedule.activate([], frequency: .weekly, now: Date(), home: home, projects: [scheduled])
+    try check(schedule.matchesHome(home) && !schedule.matchesHome(project)
+      && schedule.due(at: later, free: 100, capacity: 200), "Home identity or standalone npm schedule")
+    func runProject(_ running: Set<String>) -> UUID {
+      let batch = UUID()
+      _ = CacheSchedule.execute([], home: home, excluded: [], now: later, batch: batch, control: Control(),
+                                db: db, projects: [scheduled], processes: { running })
+      return batch
+    }
+    _ = runProject(["node"])
+    try check(modules.exists, "Scheduled removal of an active project")
+    let batch = runProject([])
+    guard let moved = try db.load(TrashRecord.self).first(where: { $0.batch == batch }) else {
+      throw Problem("Missing scheduled dependency receipt")
+    }
+    try moved.restore(db)
+    try lock.write(to: lockfile, options: .atomic)
+    _ = runProject([])
+    try check(modules.exists, "Replaced lockfile did not invalidate schedule")
+    try Data("{}".utf8).write(to: package)
+    try check(try review().project == nil, "Accepted inconsistent lockfile")
+    try Data(#"{"dependencies":{"demo":"1"}}"#.utf8).write(to: package)
+    let looseFile = modules.child("personal.txt")
+    try Data("keep".utf8).write(to: looseFile)
+    try check(try review().project == nil, "Accepted a loose file in node_modules")
+    try fm.removeItem(at: looseFile)
+    try fm.createSymbolicLink(at: bin.child("escape"), withDestinationURL: backup)
+    try check(try review().project == nil, "Dependency tree allowed a link outside the project")
+    print("PASS npm lockfile, active tool, exclusions, project changes, bin links, Trash and restoration")
+    print("PASS cleanup categories, protected keys, duplicate keepers, cache review and restore, System Data and old projects")
+  }
+
+  @MainActor static func checkMaintenance(_ root: URL) async throws {
+    let now = Date(), day: TimeInterval = 86400
+    var log = SpaceLog()
+    for i in 0...32 { log.record(Int64(1000 + i), now: now.addingTimeInterval(Double(i - 32) * day)) }
+    log.record(2000, now: now)
+    try check(log.points.count == 31 && log.points.last?.free == 2000, "History retention or coalescing")
+    let monitor = SpaceMonitor(defaults: nil)
+    monitor.alerts = true
+    monitor.update(free: 10, capacity: 100)
+    try check(monitor.shouldDisplay, "Low space alert missing")
+    monitor.hide()
+    monitor.update(free: 5, capacity: 100)
+    try check(!monitor.shouldDisplay, "Repeated low space alert after dismissal")
+    monitor.update(free: 30_000_000_000, capacity: 50_000_000_000)
+    monitor.update(free: 15_000_000_000, capacity: 50_000_000_000)
+    try check(monitor.shouldDisplay, "Alert did not rearm")
+    monitor.recording = false
+    try check(monitor.history.points.isEmpty, "Space history retained after disabling")
+    let domain = "local.floppy.monitor.\(UUID())"
+    let settings = UserDefaults(suiteName: domain)!
+    defer { settings.removePersistentDomain(forName: domain) }
+    let weekly = SpaceMonitor(defaults: settings)
+    weekly.remind(inDays: 7, now: now)
+    for i in 0...70 {
+      weekly.update(free: Int64(i), capacity: 100, now: now.addingTimeInterval(Double(i * 60)))
+    }
+    let relaunched = SpaceMonitor(defaults: settings)
+    try check(relaunched.history.hour.count == 60 && relaunched.history.hour.first?.free == 11
+      && !relaunched.due && relaunched.weekly, "Last hour history or reminder lost")
+    let due = relaunched.reminderDate!
+    relaunched.update(free: 80, capacity: 100, now: due)
+    try check(relaunched.due && relaunched.shouldDisplay && relaunched.history.hour.count == 1,
+              "Reminder not due after sleep")
+    relaunched.remind(inDays: 1, now: due)
+    relaunched.update(free: 80, capacity: 100, now: due.addingTimeInterval(3600))
+    try check(!relaunched.shouldDisplay, "Snooze failed")
+    relaunched.recording = false
+    relaunched.reset()
+    try check(relaunched.history.hour.isEmpty && !SpaceMonitor(defaults: settings).weekly,
+              "Reset retained minute readings or weekly reminder")
+    var plan = CacheSchedule()
+    let nextDay = now.addingTimeInterval(day)
+    let later = now.addingTimeInterval(day * 8)
+    try check(!plan.due(at: later, free: 10, capacity: 100), "Opted in without permission")
+    plan.activate([.npm], frequency: .low, now: now)
+    try check(!plan.due(at: now, free: 10, capacity: 100)
+      && !plan.due(at: nextDay, free: 20_000_000_000, capacity: 100_000_000_000)
+      && !plan.due(at: nextDay, free: 0, capacity: 0)
+      && plan.due(at: nextDay, free: 10, capacity: 100), "Daily cleanup threshold")
+    plan.activate([.npm], frequency: .weekly, now: now)
+    try check(!plan.due(at: nextDay, free: 1, capacity: 100)
+      && plan.due(at: later, free: 1, capacity: 100), "Weekly cleanup interval")
+    plan.reserve(at: later)
+    try check(!plan.due(at: later, free: 1, capacity: 100) && !plan.due(at: now, free: 1, capacity: 100),
+              "Repeated a reserved run after wake or clock change")
+    let state = root.child("State")
+    let db = try Journal(state)
+    try db.save(plan)
+    let cache = root.child(CacheTool.npm.rawValue)
+    try fm.createDirectory(at: cache, withIntermediateDirectories: true)
+    let item = cache.child("cached-blob")
+    try Data("cache test".utf8).write(to: item)
+    for name in ["auth.P8", "example.ppk", "vault.kdbx", "id_dsa", "id_ecdsa"] {
+      let protected = cache.child(name)
+      try Data("fixture".utf8).write(to: protected)
+      try check((try? CacheTool.npm.review(home: root, excluded: [], running: [], now: later)) == nil,
+                "Protected file was eligible for scheduled removal")
+      try fm.removeItem(at: protected)
+    }
+    let entry = try CacheTool.npm.review(home: root, excluded: [], running: [], now: later)
+    try check(!CacheReviewLevel.standard.allows(entry, now: now)
+      && CacheReviewLevel.standard.allows(entry, now: later)
+      && !CacheReviewLevel.cautious.allows(entry, now: later)
+      && CacheReviewLevel.advanced.allows(entry, now: now), "Review levels")
+    func run(_ date: Date, _ exclusions: [URL], _ control: Control, _ processes: () -> Set<String>) {
+      _ = CacheSchedule.execute(plan.tools, home: root, excluded: exclusions, now: date, batch: UUID(),
+                                control: control, db: db, processes: processes)
+    }
+    run(now, [], Control()) { [] }
+    run(later, [cache], Control()) { [] }
+    run(later, [], Control()) { ["node"] }
+    let cancel = Control()
+    cancel.cancel()
+    run(later, [], cancel) { [] }
+    var passes = 0
+    run(later, [], Control()) { passes += 1; return passes == 1 ? [] : ["npm"] }
+    try check(try item.exists && db.load(TrashRecord.self).isEmpty, "Scheduled cache protection")
+    run(later, [], Control()) { [] }
+    guard let receipt = try db.load(TrashRecord.self).first else { throw Problem("Missing cache receipt") }
+    try check(!cache.exists, "Cache was not moved")
+    try receipt.restore(db)
+    try check(try Data(contentsOf: item) == Data("cache test".utf8), "Scheduled cache restore")
+    let second = root.child(CacheTool.pip.rawValue)
+    try fm.createDirectory(at: second, withIntermediateDirectories: true)
+    try Data("cache two".utf8).write(to: second.child("data"))
+    let partial = Control(), batchID = UUID()
+    var calls = 0
+    let message = CacheSchedule.execute([.npm, .pip], home: root, excluded: [], now: later,
+                                         batch: batchID, control: partial, db: db, processes: {
+      calls += 1
+      if calls == 3 { partial.cancel() }
+      return []
+    })
+    let moved = try db.load(TrashRecord.self).filter { $0.batch == batchID }
+    try check(message.hasPrefix("Stopped") && moved.count == 1 && !cache.exists && second.exists,
+              "Partial schedule ignored cancellation or missed a receipt")
+    try moved[0].restore(db)
+    try check(try Data(contentsOf: item) == Data("cache test".utf8), "Partial batch restoration")
+    let app = Installed(id: root.child("Example.app"), size: nil, bundle: "org.example.FloppyTest",
+                        support: [], used: nil)
+    try fm.createDirectory(at: app.id, withIntermediateDirectories: true)
+    let directory = root.child("Library/Caches/" + app.bundle)
+    try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    let blob = directory.child("cached-asset")
+    try Data("cache fixture".utf8).write(to: blob)
+    let options = ScheduledAppCache.candidates(home: root, excluded: [], inventory: [app])
+    try check(options.count == 1, "Missing app cache")
+    var appPlan = CacheSchedule()
+    appPlan.activate([], frequency: .weekly, now: now, home: root, appCaches: options)
+    let decoded = try JSONDecoder().decode(CacheSchedule.self, from: JSONEncoder().encode(appPlan))
+    try check(decoded.due(at: later, free: 1, capacity: 100) && decoded.appCaches == options,
+              "Lost the approved app cache")
+    func cleanApp(_ date: Date, _ inventory: [Installed], _ excluded: [URL], _ active: () -> Bool) -> UUID {
+      let batch = UUID()
+      _ = CacheSchedule.execute([], home: root, excluded: excluded, now: date, batch: batch,
+        control: Control(), db: db, appCaches: options, inventory: inventory, appRunning: { _ in active() })
+      return batch
+    }
+    _ = cleanApp(now, [app], []) { false }
+    _ = cleanApp(later, [app, app], []) { false }
+    _ = cleanApp(later, [], []) { false }
+    _ = cleanApp(later, [app], [directory]) { false }
+    _ = cleanApp(later, [app], []) { true }
+    var runningChecks = 0
+    _ = cleanApp(later, [app], []) { runningChecks += 1; return runningChecks > 1 }
+    try check(runningChecks == 2 && blob.exists, "Moved an ineligible app cache")
+    let cacheBatch = cleanApp(later, [app], []) { false }
+    guard let record = try db.load(TrashRecord.self).first(where: { $0.batch == cacheBatch }) else {
+      throw Problem("No receipt for approved app cache")
+    }
+    try check(!blob.exists, "Approved idle cache wasn't moved")
+    try record.restore(db)
+    try Data("update".utf8).write(to: app.id.child("updated"))
+    _ = cleanApp(later, [app], []) { false }
+    try check(try Data(contentsOf: blob) == Data("cache fixture".utf8), "Changed app retained authorization")
+    let sample = try CacheTool.pip.review(home: root, excluded: [], running: [], now: later)
+    let checked = try sample.removal(home: root, excluded: [])
+    let changed = second.child("data")
+    try Data("modified after review".utf8).write(to: changed)
+    try check((try? sample.finish(checked, title: "pip", home: root, excluded: [], permanent: true,
+      batch: UUID(), db: db, control: Control())) == nil && changed.exists,
+      "Permanent cleanup accepted changed content")
+    let deletionBatch = UUID()
+    let logMessage = CacheSchedule.execute([.pip], home: root, excluded: [], now: later,
+      batch: deletionBatch, control: Control(), db: db, permanent: true, processes: { [] })
+    let removed = try db.load(CacheDeletion.self)
+    try check(try !second.exists && removed.count == 1 && removed[0].batch == deletionBatch
+      && !db.load(TrashRecord.self).contains(where: { $0.batch == deletionBatch })
+      && logMessage.contains("1 permanently deleted") && item.exists && blob.exists,
+      "Permanent cleanup scope or receipt: " + logMessage)
+    let weeks = CleanupWeek.summarize(try db.load(TrashRecord.self), releases: [], deletions: removed, now: Date())
+    try check(weeks.count == 4 && weeks.last?.deletions == 1 && weeks.last?.restores == 3
+      && weeks.last?.moves == 3 && weeks.last?.deletedBytes == removed[0].size, "Weekly activity counts")
+    print("PASS opt-in permanent cleanup, stale tree rollback, scoped receipts and weekly totals")
+    print("PASS scheduled closed-app cache review, late launch, duplicate copies, changed app and Put Back")
+    let folder = root.child("Files"), excluded = folder.child("Excluded")
+    try fm.createDirectory(at: excluded, withIntermediateDirectories: true)
+    for url in [folder.child("One.txt"), folder.child("Two.txt"), excluded.child("Three.txt")] {
+      try Data("duplicate".utf8).write(to: url)
+    }
+    let prefs = ScanOptions(compareLocal: true, excluded: [excluded.path])
+    try db.save(prefs)
+    let model = Model(state: state)
+    try check(model.cacheSchedule.enabled && model.cacheSchedule.records.count == 1, "Schedule lost after restart")
+    model.disableSchedule()
+    try check(!Model(state: state).cacheSchedule.enabled, "Stopping schedule did not persist")
+    model.startScan(folder)
+    await model.work?.value
+    await model.localComparison?.value
+    try check(model.scan.files.count == 2 && model.duplicates.count == 2 && model.comparedLocalOnly
+              && model.storageExclusions.contains(excluded.path), "Excluded folder or automatic local comparison")
+    try check(try Scan.run([excluded], excludedFolders: prefs.excluded).files.isEmpty,
+              "A direct root bypassed exclusions")
+    let aliases = ScanExclusions(["/private/var/example/Private"])
+    try check(aliases.covers("/var/EXAMPLE/PRIVATE/file") && !aliases.covers("/var/example/private2"),
+              "Exclusions missed an alternate path or matched an unrelated folder")
+    try check(try Scan.run([folder], excludedFolders: [excluded.path.uppercased()]).files.count == 2,
+              "Case variant bypassed a nested exclusion")
+    print("PASS history and alert controls, timed cleanup, cancellation, tool launch, restore, exclusions and local comparison")
+  }
+
   static func checkRemoval(_ root: URL) throws {
     let library = root.child("Library")
     let app = root.child("Applications/Film Lab.app")
@@ -475,22 +906,29 @@ typealias Local<T> = SwiftUI.State<T>
     sign.waitUntilExit()
     try check(sign.terminationStatus == 0, "signing test app")
     let installed = Installed(id: app, bundle: bundle, support: [], used: nil)
+    let agent = library.child("LaunchAgents/" + bundle + ".plist")
+    try fm.createDirectory(at: agent.parent, withIntermediateDirectories: true)
+    let wrong = ["Label": bundle, "Program": "/usr/bin/true"]
+    try PropertyListEncoder().encode(wrong).write(to: agent)
+    try check(AppRemoval.agent(installed, library: library) == nil, "Matched an unrelated launch agent")
+    let owned = ["Label": bundle, "Program": macOS.child("FilmLab").path]
+    try PropertyListEncoder().encode(owned).write(to: agent)
     let parts = try AppRemoval.review(installed, library: library)
     try AppRemoval.authorize(installed, parts: parts, folders: [app.parent], library: library)
     try check(
-      Set(parts.map(\.id.path)) == Set([app, support, nameOnly, containers, settings].map(\.path))
+      Set(parts.map(\.id.path)) == Set([app, support, nameOnly, containers, settings, agent].map(\.path))
         && parts.filter(\.byName).map(\.id.path) == [nameOnly.path]
         && !AppRemoval.validID("..") && !AppRemoval.validID("Com.Apple.Mail"),
       "unsafe app-data review")
     let db = try Journal(root.child("Journal"))
     let batch = UUID()
-    for part in parts where !part.byName {
+    for part in parts where AppRemoval.initiallySelected(part) {
       try TrashRecord.move(part, title: "Film Lab", bundle: bundle, batch: batch, db: db)
     }
     let records = try db.load(TrashRecord.self)
     try check(
       records.count == 4 && !app.exists && !support.exists && link.exists && shared.exists
-        && nameOnly.exists && unrelated.exists && !settings.exists, "Trash scope")
+        && nameOnly.exists && agent.exists && unrelated.exists && !settings.exists, "Trash scope")
     let fixture = records.first { $0.original.path == settings.path }!
     try Data("conflict".utf8).write(to: settings)
     var blocked = false
@@ -573,8 +1011,11 @@ typealias Local<T> = SwiftUI.State<T>
     try fm.createDirectory(at: dest, withIntermediateDirectories: false)
     try checkDiskUsage(root.child("DiskUsage"))
     try await checkDiscovery(root.child("Discovery"))
-    try await checkDownloads(root.child("Smart"))
+    try checkCleanup(root.child("Cleanup"))
+    try await checkPersonalScan(root.child("Personal"))
+    try await checkMaintenance(root.child("Maintenance"))
     try checkRemoval(root.child("Removal"))
+    try await checkDownloads(root.child("Smart"))
     if let source = ProcessInfo.processInfo.environment["FLOPPY_APP_FIXTURE"] {
       try checkCopiedApp(root.child("Third party"), installedAt: URL(fileURLWithPath: source))
     }

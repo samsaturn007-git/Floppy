@@ -1,6 +1,10 @@
 --- a/vfs/vfs.go
 +++ b/vfs/vfs.go
-@@ -283,6 +283,13 @@
+@@ -180,1 +180,2 @@
+-type VFS struct {
++type VFS struct {
++	floppyPreload *floppyPreload
+@@ -283,6 +284,14 @@
  
  	// This can take some time so do it after the Pin
  	vfs.SetCacheMode(vfs.Opt.CacheMode)
@@ -9,11 +13,26 @@
 +			// Never fall back to direct writes when the recovery cache fails.
 +			os.Exit(1)
 +		}
++		vfs.floppyStartPreload()
 +		go vfs.floppyStatus(dir)
 +	}
  
  	return vfs
  }
+--- a/vfs/vfs.go
++++ b/vfs/vfs.go
+@@ -717,1 +717,6 @@
+-	doAbout := vfs.f.Features().About
++	doAbout := vfs.f.Features().About
++	// Finder must not block on serial quota requests to every account.
++	// floppyStatus supplies these from the asynchronous per-account reports.
++	if os.Getenv("FLOPPY_STATUS_DIR") != "" {
++		doAbout = nil
++	}
+@@ -901,1 +906,2 @@
+-	sort.Slice(list, func(i, j int) bool { return list[i].Name() < list[j].Name() })
++	sort.Slice(list, func(i, j int) bool { return list[i].Name() < list[j].Name() })
++	floppySuggest(vfs.floppyPreload, dirname, list)
 --- a/vfs/dir.go
 +++ b/vfs/dir.go
 @@ -13,7 +13,6 @@
@@ -24,7 +43,7 @@
  	"github.com/rclone/rclone/fs/log"
  	"github.com/rclone/rclone/fs/object"
  	"github.com/rclone/rclone/fs/operations"
-@@ -31,13 +30,16 @@
+@@ -31,13 +30,15 @@
  	f            fs.Fs       // read only
  	cleanupTimer *time.Timer // read only: timer to call cacheCleanup
  
@@ -39,8 +58,7 @@
 +	parent       *Dir         // parent, nil for root
 +	path         string
 +	entry        fs.Directory
-+	floppyResult chan floppyListing
-+	floppyCancel func()
++	floppyRequest *floppyListing
 +	floppyListed bool              // have a complete listing to fall back on
 +	read         time.Time         // time directory entry last read
 +	items        map[string]Node   // directory entries - can be empty but not nil
@@ -109,7 +127,7 @@
  		// We treat directory not found as empty because we
  		// create directories on the fly
  	} else if err != nil {
-+		if d.floppyOffline(err) {
++		if err == errFloppyCached || d.floppyOffline(err) {
 +			return nil
 +		}
  		return err
@@ -169,6 +187,12 @@
  	// fs.Debugf(d, "BEFORE\n%s", d.dump())
  	if d.vfs.Opt.ReadOnly {
  		return EROFS
+--- a/vfs/dir.go
++++ b/vfs/dir.go
+@@ -275,1 +275,2 @@
+-		if !dir.read.IsZero() {
++		dir.floppyCancelList()
++		if !dir.read.IsZero() {
 --- a/vfs/file.go
 +++ b/vfs/file.go
 @@ -407,7 +407,7 @@

@@ -10,6 +10,10 @@ dist/
 BoxService/.wrangler/
 BoxService/.dev.vars*
 BoxService/.env*
+GuideService/.wrangler/
+GuideService/.dev.vars*
+GuideService/.env*
+GuideService/node_modules/
 
 Windows/node_modules/
 Windows/build/

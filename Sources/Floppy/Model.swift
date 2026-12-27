@@ -69,9 +69,32 @@ func choose(_ prompt: String, directories: Bool = true, files: Bool = false, mul
 func confirm(_ title: String, _ info: String, _ action: String, destructive: Bool = false) -> Bool {
   let alert = NSAlert()
   alert.messageText = title
-  alert.informativeText = info
-  alert.addButton(withTitle: action).hasDestructiveAction = destructive
-  alert.addButton(withTitle: "Cancel")
+  if info.count > 480 || info.split(separator: "\n").count > 7 {
+    // Long approval lists must leave both confirmation buttons reachable.
+    let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 204))
+    scroll.hasVerticalScroller = true
+    scroll.borderType = .bezelBorder
+    let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    text.isEditable = false
+    text.isRichText = false
+    text.isVerticallyResizable = true
+    text.autoresizingMask = [.width]
+    text.textContainer?.widthTracksTextView = true
+    text.textContainerInset = NSSize(width: 6, height: 6)
+    text.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+    text.string = info
+    scroll.documentView = text
+    alert.accessoryView = scroll
+  } else {
+    alert.informativeText = info
+  }
+  let accept = alert.addButton(withTitle: action)
+  accept.hasDestructiveAction = destructive
+  let cancel = alert.addButton(withTitle: "Cancel")
+  if destructive {
+    accept.keyEquivalent = ""
+    cancel.keyEquivalent = "\r"
+  }
   return alert.runModal() == .alertFirstButtonReturn
 }
 func reveal(_ url: URL) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
@@ -183,16 +206,28 @@ final class Control: @unchecked Sendable {
   var folderGeneration = 0
   var accessHint: Task<Void, Never>?
   @Published var folderIssue: String?
+  @Published var personalScan = false
+  @Published var macScan = false
+  var scanTitle: String { macScan ? "This Mac" : personalScan ? "My files" : selectionRoot?.name ?? "Find files to review" }
   @Published var ideas = FileIdeas()
   @Published var fileFilter = "All"
   var referenceDate = Date()
   var appTask: Task<Void, Never>?, folderTask: Task<Void, Never>?, ideasTask: Task<Void, Never>?
   var scanRevision = 0
   @Published var compared = false
+  @Published var comparedLocalOnly = false
+  @Published var comparingLocal = false
+  @Published var comparisonBytes: Int64 = 0
+  var comparisonRevision = 0
+  var localComparison: Task<Void, Never>?
+  @Published var scanOptions = ScanOptions()
+  @Published var welcome = false
   @Published var scan = Scan() {
     didSet {
+      cancelLocalComparison()
       scanRevision &+= 1
       compared = false
+      comparedLocalOnly = false
       refreshIdeas()
     }
   }
@@ -224,8 +259,15 @@ final class Control: @unchecked Sendable {
   var diskGeneration = 0
   @Published var capacity: Int64 = 0
   @Published var free: Int64 = 0
+  let space: SpaceMonitor
+  @Published var showingSpaceHistory = false
+  @Published var cacheDeletions = [CacheDeletion]()
+  @Published var cacheSchedule = CacheSchedule()
+  @Published var editingSchedule = false
   @Published var skipped = 0
   @Published var trashRecords = [TrashRecord]()
+  @Published var trashRevision = 0
+  @Published var emptyingTrash = false
   @Published var appArchives = [AppArchive]()
   @Published var preferences = [PreferencePlan]()
   @Published var jobs = [FolderJob]()
@@ -298,6 +340,7 @@ final class Control: @unchecked Sendable {
     return current?.title ?? "Locations"
   }
   var idle: Bool {
+    if emptyingTrash { alert = "Wait for Finder to finish emptying Trash."; return false }
     if busy != nil {
       alert =
         "Wait for the current operation to finish or choose Cancel at the bottom of the window."
@@ -306,6 +349,16 @@ final class Control: @unchecked Sendable {
     return true
   }
   init(state: URL? = nil) {
+    space = SpaceMonitor(defaults: state == nil ? .standard : nil)
+    if state == nil {
+      let preferences = UserDefaults.standard
+      if preferences.object(forKey: "needsScanWelcome") == nil {
+        let history = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+          .child("Floppy/history.sqlite")
+        preferences.set(!history.exists, forKey: "needsScanWelcome")
+      }
+      welcome = preferences.bool(forKey: "needsScanWelcome")
+    }
     offlineRoot =
       (state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
       .child("Offline")
@@ -314,10 +367,13 @@ final class Control: @unchecked Sendable {
         state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
       journal = db
       summary = try db.load(ScanSummary.self).first
+      cacheDeletions = try db.load(CacheDeletion.self)
       trashRecords = try db.load(TrashRecord.self).filter(\.canPutBack)
       appArchives = try db.load(AppArchive.self)
       preferences = try db.load(PreferencePlan.self)
       jobs = try db.load(FolderJob.self)
+      if let schedule = try db.load(CacheSchedule.self).first { cacheSchedule = schedule }
+      if let options = try db.load(ScanOptions.self).first { scanOptions = options }
       interrupted = try db.load(MoveIntent.self)
       drives = try db.load(Location.self)
       receipts = try db.load(Receipt.self)
@@ -326,6 +382,7 @@ final class Control: @unchecked Sendable {
     refresh()
   }
   func refresh() {
+    trashRevision &+= 1
     refreshCapacity()
     if let id = current?.id { browse(id) }
   }
@@ -349,6 +406,7 @@ final class Control: @unchecked Sendable {
     }
     receipts = try journal.load(Receipt.self)
     pending = try journal.load(Pending.self)
+    cacheDeletions = try journal.load(CacheDeletion.self)
     trashRecords = try journal.load(TrashRecord.self).filter(\.canPutBack)
     appArchives = try journal.load(AppArchive.self)
     preferences = try journal.load(PreferencePlan.self)
@@ -380,6 +438,10 @@ final class Control: @unchecked Sendable {
         do {
           try self.reload()
           self.notice = try result.get()
+          if UserDefaults.standard.bool(forKey: "operationSounds"),
+             !NSWorkspace.shared.isVoiceOverEnabled {
+            NSSound(named: "Pop")?.play()
+          }
           done?()
         } catch is CancellationError {
           self.notice = "Cancelled · completed items are in Activity."
@@ -551,7 +613,7 @@ final class Control: @unchecked Sendable {
         self.alert = "Unlock this vault in Locations."
         return
       }
-      self.startScan(u, stay: stay)
+      self.startScan(u, stay: stay, personal: false)
     }
     if let window {
       picker.beginSheetModal(for: window, completionHandler: finish)
@@ -559,8 +621,28 @@ final class Control: @unchecked Sendable {
       picker.begin(completionHandler: finish)
     }
   }
-  func startScan(_ folder: URL, stay: Bool = false) {
+  func scanPersonalFiles() {
     guard idle else { return }
+    route = .page(.clean)
+    startScan(home, personal: true)
+  }
+
+  func scanThisMac() {
+    guard idle else { return }
+    route = .page(.clean)
+    measureStorage()
+    startScan(home, mac: true)
+  }
+
+  func startScan(_ folder: URL, stay: Bool = false, focus: CleanupGroup? = nil, personal: Bool? = nil,
+                 mac: Bool? = nil) {
+    guard idle else { return }
+    guard !scanOptions.excludes(folder) else { alert = "This folder is excluded in Scan Options."; return }
+    // Rescans after a move, Put Back or settings change must preserve scope.
+    let wide = mac ?? (personal == nil && macScan && folder == selectionRoot)
+    let combined = !wide && (personal ?? (personalScan && folder == selectionRoot))
+    let exclusions = wide ? LaunchScan.localExclusions(home: folder, excluded: storageExclusions)
+      : combined ? storageExclusions : scanOptions.excluded
     guard journal != nil else {
       alert = "Activity database unavailable."
       return
@@ -568,12 +650,14 @@ final class Control: @unchecked Sendable {
     stopStartupFolder()
     beginFolderAccess(folder)
     fileFilter = "All"
+    personalScan = combined
+    macScan = wide
     selectionRoot = folder
     scan = Scan()
     duplicates = [:]
     selected = []
     if !stay && route != .page(.organize) { route = .page(.clean) }
-    run("Scanning \(folder.name)") { c, _ in
+    run(wide ? "Scanning this Mac" : combined ? "Scanning personal folders" : "Scanning \(folder.name)") { c, _ in
       var completed = false
       defer {
         let interrupted = !completed
@@ -582,25 +666,40 @@ final class Control: @unchecked Sendable {
           if interrupted {
             self.scan = Scan()
             self.selectionRoot = nil
-            self.folderIssue = "Scan incomplete. Choose the folder to retry."
+            self.personalScan = false
+            self.macScan = false
+            self.folderIssue = self.folderIssue ?? "Scan incomplete. Choose the folder to retry."
           }
         }
       }
-      try Self.checkFolderAccess(folder)
+      let scope: PersonalFolders?
+      do {
+        try Self.checkFolderAccess(folder)
+        scope = combined ? try PersonalFolders(home: folder, excluded: exclusions) : nil
+      }
+      catch {
+        let issue = error.localizedDescription
+        DispatchQueue.main.async { self.folderIssue = issue }
+        throw error
+      }
       DispatchQueue.main.async { self.folderPhase = .scanning(0) }
       let started = Date()
       var last = Date.distantPast
       var buffer = [Item]()
-      let result = try Scan.run([folder], inside: true) { batch in
+      var allocated: Int64 = 0
+      let result = try Scan.run(scope?.roots ?? [folder], inside: !combined, localOnly: combined || wide,
+                                excludedFolders: exclusions, skipDependencies: wide) { batch in
         try c.checkpoint()
         buffer += batch
         if Date().timeIntervalSince(last) > 0.25 {
           let group = buffer
+          allocated += group.reduce(0) { $0 + ($1.linked ? 0 : $1.allocated) }
+          let size = allocated
           buffer = []
           last = Date()
           DispatchQueue.main.async {
             self.scan.files += group
-            self.folderPhase = .scanning(self.scan.files.count)
+            self.folderPhase = .scanning(self.scan.files.count, allocated: size)
           }
         }
       }
@@ -610,12 +709,24 @@ final class Control: @unchecked Sendable {
         count: result.files.count, skipped: result.skipped,
         milliseconds: Int(Date().timeIntervalSince(started) * 1000))
       DispatchQueue.main.async {
+        self.endFolderAccess()
         self.scan = result
-        self.rememberFolder(folder)
+        if let scope {
+          if !scope.skipped.isEmpty { self.folderIssue = "Skipped folders · " + scope.skipped.joined(separator: ", ") }
+        } else if !wide { self.rememberFolder(folder) }
         self.summary = metrics
         try? self.journal?.save(metrics)
       }
       return "\(result.files.count) files found · \(result.skipped) skipped"
+    } done: {
+      if focus != .copies { self.compareLocalIfRequested() }
+      guard let focus, self.route == .page(.clean), self.selectionRoot == folder,
+        self.query.isEmpty, self.fileFilter == "All" else { return }
+      if focus == .copies && !self.scan.files.isEmpty {
+        self.requestComparison()
+      } else {
+        self.fileFilter = focus.rawValue
+      }
     }
   }
   func requestComparison() {
@@ -633,7 +744,10 @@ final class Control: @unchecked Sendable {
     findDuplicates()
   }
   func findDuplicates() {
-    let files = scan.files
+    cancelLocalComparison()
+    comparedLocalOnly = false
+    let minimum = scanOptions.minimumBytes
+    let files = scan.files.filter { $0.size >= minimum }
     run("Checking exact duplicates") { c, _ in
       let groups = try Scan.duplicates(files, progress: c.tick)
       DispatchQueue.main.async {

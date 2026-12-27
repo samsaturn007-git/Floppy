@@ -48,7 +48,7 @@ import re, sys
 helper = Path(sys.argv[1]).read_bytes()
 if b'FLOPPY_STATUS_DIR' not in helper or re.search(rb'http://127\.0\.0\.1:\d+/drive/v3/', helper):
     sys.exit('Expected the live Cloud Drive helper without a fixture endpoint')
-if any(marker not in helper for marker in (b'netid=ticotsord', b'Floppy requires a private socket directory')):
+if any(marker not in helper for marker in (b'netid=ticotsord', b'FLOPPY_GOOGLE_FOLDERS', b'Floppy requires a private socket directory')):
     sys.exit('Expected the private Unix socket mount in the packaged helper')
 print(f"PASS {sys.argv[2]} helper uses private mounts, includes status reporting and excludes the test server")
 PYTHON
@@ -61,7 +61,10 @@ PYTHON
     ditto -x -k "$tmp/mac/Floppy.app/Contents/Resources/Floppy-Desktop.zip" "$tmp/plugin"
     cmp "$tmp/plugin/floppy-agent" "$tmp/floppy-agent"
     for manifest in plugin.json mcp.json; do cmp "Scripts/DesktopPlugin/$manifest" "$tmp/plugin/$manifest"; done
-    python3 - "$tmp/plugin" <<'PYTHON'
+    ditto -x -k "$tmp/mac/Floppy.app/Contents/Resources/Floppy.mcpb" "$tmp/mcpb"
+    cmp Scripts/DesktopPlugin/manifest.json "$tmp/mcpb/manifest.json"
+    cmp "$tmp/mcpb/server/floppy-agent" "$tmp/floppy-agent"
+    python3 - "$tmp/plugin" "$tmp/mcpb" <<'PYTHON'
 from pathlib import Path
 import json, subprocess, sys
 root = Path(sys.argv[1])
@@ -73,11 +76,31 @@ command = config['command'].replace('${PLUGIN_ROOT}', str(root))
 assert Path(command) == root/'floppy-agent'
 calls = ''.join(json.dumps(dict(jsonrpc='2.0', id=i, method=m, params={}))+'\n'
                 for i, m in enumerate(('initialize', 'tools/list'), 1))
+calls += ''.join(json.dumps(dict(jsonrpc='2.0', id=i, method='tools/call',
+                                 params=dict(name=name, arguments=args)))+'\n'
+                 for i, (name, args) in enumerate([('list_guides', {}), ('read_guide', {'id': 'npm'})], 3))
 process = subprocess.run([command, *config['args']], input=calls, capture_output=True,
                          text=True, timeout=10, check=True)
-init, tools = [json.loads(line)['result'] for line in process.stdout.splitlines()]
-assert init['serverInfo']['name'] == 'Floppy' and len(tools['tools']) == 6
-print("PASS desktop plugin manifest, packaged helper, MCP handshake and six tools")
+init, tools, topics, article = [json.loads(line)['result'] for line in process.stdout.splitlines()]
+assert init['serverInfo']['name'] == 'Floppy' and len(tools['tools']) == 8
+assert {'read_guide','list_guides'} <= {item['name'] for item in tools['tools']}
+guides = json.loads(topics['content'][0]['text'])
+assert len(guides) == len({g["id"] for g in guides}) >= 17
+assert 'npm ci' in json.loads(article['content'][0]['text'])['text']
+bundle = Path(sys.argv[2])
+manifest = json.loads((bundle/'manifest.json').read_text())
+server = manifest["server"]
+assert server["type"] == "binary"
+mcp = server["mcp_config"]
+assert mcp["command"] == server["entry_point"] == "server/floppy-agent"
+assert mcp["args"] == ["--desktop-plugin"]
+other = subprocess.run([bundle/mcp["command"], *mcp["args"]], input=calls, capture_output=True,
+                       text=True, timeout=10, check=True)
+results = [json.loads(line)['result'] for line in other.stdout.splitlines()]
+assert results[:2] == [init, tools]
+assert json.loads(results[2]['content'][0]['text']) == guides
+assert 'npm ci' in json.loads(results[3]['content'][0]['text'])['text']
+print("PASS desktop plugin and MCP bundle, eight tools and built-in guides")
 PYTHON
     cmp Companion/Floppy-Recovery.html "$tmp/mac/Floppy.app/Contents/Resources/Floppy-Recovery.html"
     cmp "$destination/floppy-recover" "$tmp/recovery/floppy-recover"
@@ -85,8 +108,8 @@ PYTHON
     cmp Companion/Floppy-Recovery.html "$tmp/recovery/Floppy-Recovery.html"
     echo "PASS signed app bundle and recovery archive match release files"
 
-    for item in Package.swift .gitignore README.md BoxService/{README.md,worker.mjs,test.mjs,wrangler.jsonc}; do cmp "$item" "$tmp/source/$item"; done
-    for item in Sources Scripts Docs Samples Companion .github; do
+    for item in Package.swift .gitignore README.md {BoxService,GuideService}/{README.md,worker.mjs,test.mjs,wrangler.jsonc}; do cmp "$item" "$tmp/source/$item"; done
+    for item in Sources Scripts Docs Samples Companion Website .github; do
         diff -qr -x .DS_Store "$item" "$tmp/source/$item"
     done
     for script in Scripts/*.sh Scripts/*.py; do

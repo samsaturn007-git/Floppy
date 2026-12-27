@@ -157,7 +157,7 @@ struct WorkspaceAction: ButtonStyle {
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.controlSize) private var size
   @Environment(\.isEnabled) private var enabled
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
 
   func makeBody(configuration: Configuration) -> some View {
     let palette = scene?.palette
@@ -185,7 +185,7 @@ struct WorkspaceAction: ButtonStyle {
 struct ScanIndicator: View {
   var color = FloppyStyle.jade
   var fraction: Double? = nil
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
 
   var body: some View {
     ZStack {

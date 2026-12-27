@@ -85,7 +85,7 @@ struct Tray: View {
       } else if !shortcut.isEmpty {
         Text(shortcut).font(.callout).foregroundStyle(FloppyStyle.muted).accessibilityHidden(true)
       }
-    }.padding(.horizontal, 10).frame(height: 32)
+    }.padding(.horizontal, 10).frame(height: 28)
   }
 
   @ViewBuilder private var locations: some View {
@@ -161,7 +161,7 @@ struct Tray: View {
   }
 
   private var main: some View {
-    VStack(alignment: .leading, spacing: 2) {
+    VStack(alignment: .leading, spacing: 1) {
       Button {
         show()
       } label: {
@@ -181,6 +181,11 @@ struct Tray: View {
           Image(systemName: "arrow.up.right").foregroundStyle(.secondary)
         }.padding(7)
       }.buttonStyle(RowButton()).help("Open Floppy").accessibilityLabel("Open Floppy")
+      Button {
+        show { m.route = .page(.overview); m.showingSpaceHistory = true }
+      } label: {
+        HourTrend(monitor: m.space).padding(.horizontal, 10).padding(.vertical, 4)
+      }.buttonStyle(RowButton()).help("Free space and cleanup activity")
       Divider().padding(.vertical, 4)
       if m.busy != nil {
         StatusView(compact: true).padding(.horizontal, 7).padding(.vertical, 6)
@@ -198,13 +203,13 @@ struct Tray: View {
             Button {
               hub.openInFinder()
             } label: {
-              Image(systemName: "folder").frame(width: 32, height: 32)
+              Image(systemName: "folder").frame(width: 32, height: 28)
             }.buttonStyle(RowButton()).disabled(hub.busy != nil)
               .accessibilityLabel("Open Cloud Drive in Finder").help("Open Cloud Drive in Finder")
             Button {
               hub.eject()
             } label: {
-              Image(systemName: "eject").frame(width: 28, height: 32)
+              Image(systemName: "eject").frame(width: 28, height: 28)
             }.buttonStyle(RowButton()).disabled(hub.busy != nil || hub.indexing)
               .accessibilityLabel("Eject Cloud Drive").help("Eject Cloud Drive")
           } else if !hub.accounts.isEmpty {
@@ -214,7 +219,7 @@ struct Tray: View {
               hub.connect()
             }
             } label: {
-              Image(systemName: "power").frame(width: 32, height: 32)
+              Image(systemName: "power").frame(width: 32, height: 28)
             }.buttonStyle(RowButton()).disabled(hub.busy != nil)
               .accessibilityLabel("Mount Cloud Drive").help("Mount Cloud Drive")
           }
@@ -233,6 +238,7 @@ struct Tray: View {
           }
         }
         if m.busy == nil {
+          item("Free Up Space", Page.clean.icon) { show { m.route = .page(.clean) } }
           item("Copy Files…", "doc.on.doc", shortcut: "⌘U") {
             show { m.prepare(choose("Review Copy", files: true, multiple: true)) }
           }

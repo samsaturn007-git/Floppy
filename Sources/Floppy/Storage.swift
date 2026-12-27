@@ -318,6 +318,67 @@ struct VaultRow: View {
     }
   }
 }
+private struct TrashActions: View {
+  @EnvironmentObject var m: Model
+
+  var body: some View {
+    Button("Show Trash", systemImage: "folder") {
+      Task {
+        if !(await finder(.show)) {
+          m.alert = "Open Trash from the Dock or allow Finder access in Privacy & Security → Automation."
+        }
+      }
+    }.disabled(m.emptyingTrash)
+    Button(m.emptyingTrash ? "Emptying…" : "Empty Trash…", systemImage: "trash", role: .destructive) {
+      requestEmpty()
+    }.disabled(m.busy != nil || m.emptyingTrash)
+  }
+
+  private enum Action: String, Sendable {
+    case show = "tell application id \"com.apple.finder\" to open trash"
+    case empty = "tell application id \"com.apple.finder\" to empty trash"
+  }
+
+  // Finder shows the combined Trash for connected volumes and owns all
+  // removal and permission prompts. Neither command accepts path input.
+  private func finder(_ action: Action) async -> Bool {
+    await Task.detached {
+      let process = Process()
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+      process.arguments = ["-e", action.rawValue]
+      process.standardOutput = FileHandle.nullDevice
+      process.standardError = FileHandle.nullDevice
+      do { try process.run() } catch { return false }
+      process.waitUntilExit()
+      return process.terminationStatus == 0
+    }.value
+  }
+
+  private func requestEmpty() {
+    guard m.idle else { return }
+    let alert = NSAlert()
+    alert.alertStyle = .critical
+    alert.messageText = "Permanently empty the entire Mac Trash?"
+    alert.informativeText = "Finder will delete everything in your Trash, including files from other apps and connected disks. This applies even to items hidden by a filter. You won’t be able to use Put Back. Vault versions stay in Floppy."
+    alert.addButton(withTitle: "Cancel")
+    alert.addButton(withTitle: "Empty Trash Permanently").hasDestructiveAction = true
+    guard alert.runModal() == .alertSecondButtonReturn, m.idle else { return }
+    m.emptyingTrash = true
+    Task {
+      let success = await finder(.empty)
+      m.emptyingTrash = false
+      m.refresh()
+      if success {
+        m.notice = "Finder finished emptying Trash."
+        m.stopStorage()
+        m.measureStorage()
+      } else {
+        m.alert = "Finder couldn’t confirm completion. Check Trash in the Dock and Finder access in Privacy & Security → Automation."
+      }
+    }
+  }
+}
+
 struct Deleted: View {
   @EnvironmentObject var m: Model
   var body: some View {
@@ -330,6 +391,7 @@ struct Deleted: View {
           "Files sent to the Mac Trash through Floppy appear here. To see deleted vault files, open the vault in Locations and unlock it.",
         identity: .page(.deleted)
       ) {
+        TrashActions()
         Button("Restore Files…", systemImage: "clock.arrow.circlepath") { m.panel = .restore }
           .buttonStyle(WorkspaceAction()).disabled(m.busy != nil)
       }
@@ -354,6 +416,15 @@ struct Deleted: View {
       let count = removed.count + versions.count + trash.count
       WorkspaceBanner(identity: .page(.deleted), title: "\(count) \(count == 1 ? "item" : "items")")
       LazyVStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 10) {
+          HStack {
+            Text("Mac Trash").font(.headline)
+            Spacer()
+            TrashActions()
+          }
+          Text("Files use space until you empty Trash. Check Finder for items from other apps and disks.")
+            .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+        }.padding(16).card()
         if !removed.isEmpty { RemovedItems(records: removed) }
         if m.query.isEmpty || !versions.isEmpty {
           LazyVStack(alignment: .leading, spacing: 10) {
@@ -405,12 +476,13 @@ struct Deleted: View {
   }
 }
 struct History: View {
+  @Local private var showingWeeks = false
   @Local private var filter = ActivityFilter.all
   @Local private var order = StorageOrder.standard
   @Local private var grouping = ActivityGroup.none
   @EnvironmentObject var m: Model
   var body: some View {
-    if m.receipts.isEmpty && m.pending.isEmpty && m.interrupted.isEmpty && m.trashRecords.isEmpty {
+    if m.cacheDeletions.isEmpty && m.receipts.isEmpty && m.pending.isEmpty && m.interrupted.isEmpty && m.trashRecords.isEmpty {
       StartPanel(
         title: "No activity yet",
         detail:
@@ -436,12 +508,20 @@ struct History: View {
            || $0.original.path.localizedCaseInsensitiveContains(m.query)
            || $0.cloudPath?.localizedCaseInsensitiveContains(m.query) == true)
       }
-      let count = matches.count + removed.count
+      let deleted = m.cacheDeletions.filter {
+        (filter == .all || filter == .trash) && (m.query.isEmpty || $0.title.localizedCaseInsensitiveContains(m.query))
+      }
+      let count = matches.count + removed.count + deleted.count
       VStack(alignment: .leading, spacing: 12) {
         let outstanding = m.pending.count + m.interrupted.count
         WorkspaceBanner(
           identity: .page(.activity), title: "\(count) \(count == 1 ? "record" : "records")",
           detail: outstanding == 0 ? "" : "\(outstanding) unfinished")
+        HStack {
+          Button("Last Four Weeks", systemImage: "chart.bar") { showingWeeks = true }
+            .sheet(isPresented: $showingWeeks) { SpaceHistoryView(monitor: m.space, tab: 1).sheetStyle() }
+          Spacer()
+        }
         if !m.receipts.isEmpty {
           ListOptions(filter: $filter, order: $order, grouping: $grouping)
         }
@@ -508,6 +588,18 @@ struct History: View {
                 Button("Forget…", systemImage: "trash") { m.discardJob(p) }
               }.disabled(m.busy != nil)
             }.padding(10)
+          }
+          if !deleted.isEmpty {
+            DisclosureGroup("Permanent cleanup (\(deleted.count))") {
+              ForEach(deleted) { record in
+                HStack {
+                  Text(record.title).lineLimit(1)
+                  Spacer()
+                  Text(bytes(record.size))
+                  Text(record.date.formatted()).foregroundStyle(.secondary)
+                }
+              }
+            }.padding(6)
           }
           if !removed.isEmpty {
             if filter == .trash || matches.isEmpty {

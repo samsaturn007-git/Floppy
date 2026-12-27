@@ -82,6 +82,10 @@ struct DriveAccount: Identifiable, Codable, Equatable {
   }
 }
 
+struct DriveKeyUnavailable: LocalizedError {
+  var errorDescription: String? { "Allow Floppy to read its Cloud Drive key in Keychain, then try again." }
+}
+
 private enum DriveSecrets {
   static func query(_ account: String) -> [String: Any] {
     [
@@ -101,7 +105,7 @@ private enum DriveSecrets {
     }
     guard status == errSecSuccess, let data = result as? Data,
       let value = String(data: data, encoding: .utf8)
-    else { throw Problem("Allow Floppy to read its Cloud Drive key in Keychain, then try again.") }
+    else { throw DriveKeyUnavailable() }
     return value
   }
   static func add(_ account: String, _ value: String) throws {
@@ -125,7 +129,13 @@ struct DriveActivity: Decodable, Equatable {
   struct Space: Decodable, Equatable {
     let free: Int64?
     let total: Int64?
+    var stale: Bool? = nil
   }
+  struct Preload: Decodable, Equatable {
+    let loaded, pending: Int
+    let paused: Bool
+  }
+  var preload: Preload? = nil
   let pending, uploading, retrying: Int
   let space: [String: Space]
 }
@@ -314,7 +324,9 @@ struct CloudDisk {
       )
     }
   }
-  var mount: URL { root.child("Floppy") }
+  // URL.appendingPathComponent(_:) can synchronously stat the target to
+  // infer whether it is a directory. The mount may be asleep or disconnected.
+  var mount: URL { root.appendingPathComponent("Floppy", isDirectory: true) }
   var config: URL { root.child("connections.conf") }
   var cache: URL { root.child("Storage") }
   var accountsURL: URL { root.child("Accounts.json") }
@@ -538,10 +550,15 @@ struct CloudDisk {
   private func task(_ args: [String], using accounts: [DriveAccount]) throws -> Process {
     let process = Process()
     process.executableURL = binary
+    // On a mounted Drive, Finder may save a document and several sidecars
+    // together. Keep low-level retries short so the durable write-back queue
+    // can take over instead of filling Google's shared backoff window.
+    let driveMount = args.first == "nfsmount" && accounts.contains { $0.provider == .google }
     process.arguments = [
       "--config", config.path, "--cache-dir", cache.path,
-      "--contimeout", "12s", "--timeout", "1m", "--retries", "2", "--low-level-retries", "3",
+      "--contimeout", "12s", "--timeout", "1m", "--retries", "2", "--low-level-retries", driveMount ? "2" : "3",
     ]
+    if driveMount { process.arguments?.append(contentsOf: ["--transfers", "2"]) }
     if testKey != nil, let testCA {
       process.arguments?.append(contentsOf: ["--ca-cert", testCA.path])
     }
@@ -783,6 +800,15 @@ struct CloudDisk {
 
   private var ownerFile: URL { root.child("MountOwner.json") }
 
+  var ownerRunning: Bool {
+    guard let data = try? Data(contentsOf: ownerFile),
+      let owner = try? JSONDecoder().decode(MountOwner.self, from: data),
+      owner.pid > 1, let id = owner.socket else { return false }
+    var info = stat()
+    return lstat(Self.socketURL(id).path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK
+      && (kill(owner.pid, 0) == 0 || errno == EPERM)
+  }
+
   // A killed NFS process can leave a mount that cannot reply to normal eject.
   // Never infer death from a slow provider, an old heartbeat or a network outage.
   var stoppedMount: Bool {
@@ -885,9 +911,10 @@ struct CloudDisk {
   static let cacheDurations = [1, 3, 7, 14, 30]
 
   func start(limit: Int, streamReads: Bool = false, volume: FinderVolume = .standard,
-             cacheDays: Int = 7) throws -> Process {
+             cacheDays: Int = 7, readOnly: Bool = false, preload: Bool? = nil) throws -> Process {
     try check(Self.cacheDurations.contains(cacheDays), "Choose a supported cache duration.")
     try detachStoppedMount()
+    try check(!ownerRunning, "Waiting for the previous storage helper to finish.")
     try check(!mounted, "Cloud Drive is already mounted. Eject it in Finder before reconnecting.")
     try prepare()
     // rclone removes corrupt entries on reload. Stop before a damaged
@@ -920,9 +947,10 @@ struct CloudDisk {
     // The export name supplies the volume label without changing the mount path.
     var mountOptions =
       "nobrowse,noexec,nosuid,nodev,locallocks,soft,timeo=50,retrans=4,noappledouble,noapplexattr,actimeo=1,nonegnamecache"
-    // NFS opens a fresh handle for each read. In streaming mode, larger reads
-    // reduce provider round trips without creating a persistent cache file.
-    if streamReads { mountOptions += ",rsize=1048576" }
+    // Batch directory attributes for Finder. Keep file reads bounded for
+    // thumbnail probes while allowing larger reads in streaming mode.
+    mountOptions += ",rdirplus,dsize=131072,rsize=" + (streamReads ? "1048576" : "131072")
+    if readOnly { mountOptions += ",ro" }
     let p = try task(
       [
         "nfsmount", "floppy:", mount.path, "--addr", socket.path,
@@ -935,8 +963,16 @@ struct CloudDisk {
         "--vfs-read-chunk-size", "1Mi", "--vfs-read-chunk-size-limit", "1Mi", "--vfs-read-ahead",
         "0",
         "--poll-interval", "5s", "--dir-cache-time", "10s", "--umask", "077",
-      ], using: items)
+      ] + (readOnly ? ["--read-only"] : []), using: items)
     if streamReads { p.environment?["FLOPPY_RANGE_READS"] = "1" }
+    if let google = items.first(where: { $0.provider == .google }) {
+      p.environment?["FLOPPY_FIRST_FOLDER"] = google.name
+      if preload ?? (testKey == nil && UserDefaults.standard.object(forKey: "prefetchDriveFolders") as? Bool != false) {
+        let folders = items.filter { $0.provider == .google }.map(\.name)
+        p.environment?["FLOPPY_GOOGLE_FOLDERS"] = String(decoding: try JSONEncoder().encode(folders), as: UTF8.self)
+        p.environment?["FLOPPY_WARM_CHILDREN"] = "1"
+      }
+    }
     p.environment?["FLOPPY_EXPORT"] = volume.export
     p.environment?["FLOPPY_STATUS_DIR"] = root.path
     p.environment?["FLOPPY_REMOTES"] = items.map(\.remote).joined(separator: " ")
@@ -1088,5 +1124,56 @@ struct CloudDisk {
       ],
       using: [item], capture: true, timeout: 3600, listing: operation)
     return try JSONDecoder().decode([Name].self, from: data)
+  }
+}
+
+// A bounded, metadata-only sample of the current Finder mount. Return timings,
+// never the names used to navigate, and never follow a symbolic link.
+struct DriveSpeed {
+  var root: Double
+  var branches = [Double]()
+  var nested = [Double]()
+  var repeats = [Double]()
+
+  static func median(_ values: [Double]) -> Double? {
+    let sorted = values.sorted(), n = values.count
+    guard n > 0 else { return nil }
+    return (sorted[(n - 1) / 2] + sorted[n / 2]) / 2
+  }
+
+  static func measure(_ disk: CloudDisk, account: DriveAccount) throws -> Self {
+    try account.validate([])
+    try check(try account.provider == .google && disk.mounted && disk.accounts().contains(account),
+              "Reconnect this Google account and try again.")
+    func read(_ folder: URL, limit: Int = 0) throws -> (Double, [URL]) {
+      try Task.checkCancellation()
+      let start = DispatchTime.now().uptimeNanoseconds
+      let names = try DriveCache.names(in: folder)
+      let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+      var children = [URL]()
+      for name in names.prefix(50) {
+        if children.count == limit { break }
+        try Task.checkCancellation()
+        guard !name.hasPrefix(".") else { continue }
+        let path = folder.appendingPathComponent(name, isDirectory: false)
+        var info = stat()
+        if lstat(path.path, &info) == 0 && info.st_mode & S_IFMT == S_IFDIR {
+          children.append(path)
+        }
+      }
+      return (ms, children)
+    }
+    let (root, branches) = try read(disk.mount.appendingPathComponent(account.name, isDirectory: true), limit: 4)
+    var result = Self(root: root)
+    for branch in branches {
+      let (time, folders) = try read(branch, limit: 2)
+      result.branches.append(time)
+      for folder in folders {
+        result.nested.append(try read(folder).0)
+        result.repeats.append(try read(folder).0)
+      }
+    }
+    try check(disk.mounted, "The drive disconnected during the check.")
+    return result
   }
 }

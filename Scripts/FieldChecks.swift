@@ -384,3 +384,103 @@ extension CloudChecks {
       "PASS external FFmpeg seek, trim and mounted save, AVFoundation verified the uploaded cut")
   }
 }
+
+// Explicit opt-in only. Use the app's existing Keychain flow and an encrypted
+// config copy. The private mount is read-only at both the NFS and VFS layers.
+// Do not include account identifiers, filenames or file contents in the output.
+extension CloudChecks {
+  static func googleBrowse(helper: URL, rapid: Bool) async throws {
+    let saved = CloudDisk.standard
+    guard let google = try saved.accounts().first(where: { $0.provider == .google }) else {
+      throw Problem("No Google Drive account in Floppy.")
+    }
+    let dir = fm.temporaryDirectory.appendingPathComponent("Floppy-Browse-" + UUID().uuidString,
+                                                          isDirectory: true)
+    let disk = CloudDisk(root: dir, binary: helper)
+    try fm.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { if !disk.mounted { try? fm.removeItem(at: dir) } }
+    _ = try Stamp(saved.config)
+    try fm.copyItem(at: saved.config, to: disk.config)
+    try JSONEncoder().encode([google]).write(to: disk.accountsURL)
+    let worker = try disk.start(limit: 1, volume: FinderVolume("Floppy Browse Test"), readOnly: true)
+    defer { if disk.mounted { try? disk.eject() } }
+    var fs = statfs()
+    try check(statfs(disk.mount.path, &fs) == 0 && fs.f_flags & UInt32(MNT_RDONLY) != 0,
+              "Expected a read-only benchmark volume.")
+    print("Mounted a separate read-only Google Drive volume")
+    let root = disk.mount.appendingPathComponent(google.name, isDirectory: true)
+    func list(_ folder: URL) throws -> ([String], Double) {
+      let start = DispatchTime.now().uptimeNanoseconds
+      let names = try DriveCache.names(in: folder)
+      let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+      return (names, ms)
+    }
+    var nestedTimes = [Double](), repeats = [Double]()
+    func sample(_ folder: URL, _ level: String) throws -> [URL] {
+      var read: ([String], Double)
+      do { read = try list(folder) } catch {
+        try check(worker.isRunning, "Helper stopped during a read.")
+        Thread.sleep(forTimeInterval: 2)
+        read = try list(folder)
+        print("Temporary read error recovered")
+      }
+      let expected = Set(read.0)
+      let start = DispatchTime.now().uptimeNanoseconds
+      var children = [URL]()
+      for name in read.0.prefix(50) where !name.hasPrefix(".") {
+        let path = folder.appendingPathComponent(name, isDirectory: false)
+        var info = stat()
+        try check(lstat(path.path, &info) == 0, "A metadata lookup failed.")
+        if info.st_mode & S_IFMT == S_IFDIR {
+          children.append(folder.appendingPathComponent(name, isDirectory: true))
+        }
+      }
+      let attributes = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+      var times = [Double]()
+      for _ in 0..<5 {
+        let (names, time) = try list(folder)
+        try check(Set(names) == expected, "Directory contents changed during the sample.")
+        times.append(time)
+      }
+      if level == "Nested" {
+        nestedTimes.append(read.1)
+        repeats += times
+      }
+      print(level, read.0.count, "entries", String(format: "open %.2f ms · median repeat %.2f ms · attributes %.2f ms",
+        read.1, times.sorted()[2], attributes))
+      return children
+    }
+    let children = try sample(root, "Root")
+    var paths = [root]
+    // Model opening a folder after looking through the account root.
+    print(rapid ? "Immediate descent" : "Two-second root pause")
+    if !rapid { try await Task.sleep(for: .seconds(2)) }
+    for child in children.prefix(4) {
+      paths.append(child)
+      for nested in try sample(child, "Child").prefix(2) {
+        paths.append(nested)
+        _ = try sample(nested, "Nested")
+      }
+    }
+    try check(!nestedTimes.isEmpty, "No nested folders found in the sample.")
+    print("Nested opens under 100 ms", nestedTimes.filter { $0 < 100 }.count, "of", nestedTimes.count)
+    for _ in 0..<3 {
+      try await withThrowingTaskGroup(of: Void.self) { group in
+        for path in paths { group.addTask { _ = try DriveCache.names(in: path) } }
+        try await group.waitForAll()
+      }
+    }
+    for (name, values) in [("Nested first opens", nestedTimes), ("Nested repeats", repeats)] where !values.isEmpty {
+      let sorted = values.sorted(), n = values.count
+      let median = (sorted[(n - 1) / 2] + sorted[n / 2]) / 2
+      print(name, n, String(format: "median %.2f ms · p95 %.2f ms", median, sorted[(95 * n - 1) / 100]))
+    }
+    print("Concurrent listings completed", paths.count * 3)
+    try await Task.sleep(for: .seconds(11))
+    _ = try sample(root, "Expired root")
+    try check(worker.isRunning && disk.activity()?.pending == 0, "Unexpected helper state.")
+    try disk.eject()
+    worker.waitUntilExit()
+    print("PASS Google Drive browsing, no queued writes and clean eject")
+  }
+}

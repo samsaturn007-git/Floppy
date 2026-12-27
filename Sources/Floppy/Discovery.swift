@@ -18,16 +18,63 @@ struct StartupFolder: Codable, Identifiable {
   }
 }
 
+// Use a common root for review and undo, but never enumerate the whole home
+// directory. In particular, Library contains the mounted drive and its cache.
+struct PersonalFolders {
+  static let names = ["Downloads", "Desktop", "Documents", "Movies", "Pictures", "Music"]
+  let roots: [URL]
+  let skipped: [String]
+
+  init(home: URL, excluded: Set<String>) throws {
+    let exclusions = ScanExclusions(excluded)
+    let device = try Stamp(home, directory: true).device
+    var available = [URL](), skipped = [String]()
+    for name in Self.names {
+      try Task.checkCancellation()
+      let folder = home.appendingPathComponent(name, isDirectory: true)
+      guard !exclusions.covers(folder.path), !folder.isSync,
+            let stamp = try? Stamp(folder, directory: true), stamp.device == device,
+            !folder.inVault, let handle = opendir(folder.path) else {
+        skipped.append(name)
+        continue
+      }
+      closedir(handle)
+      available.append(folder)
+    }
+    try check(!available.isEmpty, "No local personal folders available. Check access and Scan Options, or choose a folder.")
+    roots = available
+    self.skipped = skipped
+  }
+}
+
+enum LaunchScan: String, CaseIterable {
+  case last = "Last folder"
+  case personal = "My files"
+  case mac = "This Mac"
+
+  var detail: String {
+    switch self {
+    case .last: "The last local folder you chose, or Downloads."
+    case .personal: "Downloads, Desktop, Documents, Movies, Pictures and Music."
+    case .mac: "Visible files in your home folder, including custom folders. Skips Library, apps, installed dependencies and sync locations."
+    }
+  }
+
+  static func localExclusions(home: URL, excluded: Set<String>) -> Set<String> {
+    excluded.union(["Library", "Applications", "iCloud Drive"].map { home.child($0).path })
+  }
+}
+
 enum FolderPhase: Equatable {
   case checking, waiting
-  case scanning(Int)
+  case scanning(Int, allocated: Int64 = 0)
 
   var label: String {
     switch self {
     case .checking: "Checking folder access…"
     case .waiting: "Waiting for macOS access"
-    case .scanning(0): "Scanning files…"
-    case .scanning(let n): "Scanning · \(n.formatted()) files found"
+    case .scanning(0, _): "Scanning files…"
+    case .scanning(let n, let size): "Scanning · \(n.formatted()) files · \(bytes(size)) on disk"
     }
   }
 }
@@ -70,54 +117,63 @@ extension Model {
     UserDefaults.standard.object(forKey: "autoScanFolder") as? Bool ?? true
   }
 
-  func prepareStartupFolder(base: URL? = nil) {
+  func prepareStartupFolder(base: URL? = nil, scope: LaunchScan? = nil) {
     guard automaticScan, selectionRoot == nil, folderTask == nil else { return }
     let base = base ?? home
-    let remembered = try? journal?.load(StartupFolder.self).first
-    let folder = remembered?.location.url ?? base.child("Downloads")
+    let mode = scope ?? (LaunchScan(rawValue: UserDefaults.standard.string(forKey: "launchScope") ?? "") ?? .last)
+    let remembered = mode == .last ? try? journal?.load(StartupFolder.self).first : nil
+    let folder = mode == .last ? remembered?.location.url ?? base.child("Downloads") : base
+    guard !scanOptions.excludes(folder) else { return }
+    let excluded = mode == .mac ? LaunchScan.localExclusions(home: base, excluded: storageExclusions) : storageExclusions
     let sync = drives.filter(\.sync).map(\.url)
     beginFolderAccess(folder)
     let id = folderGeneration
     folderTask = Task.detached(priority: .utility) {
       let result = Result { () throws -> Scan in
-        guard let checked = StartupFolder(folder, home: base),
-          !sync.contains(where: { folder.within($0) }),
-          remembered == nil || remembered?.location.identity == checked.location.identity
+        let checked = try Location(folder)
+        guard !sync.contains(where: { folder.within($0) }), !checked.sync, !folder.inVault,
+          mode != .last || StartupFolder(folder, home: base) != nil,
+          remembered == nil || remembered?.location.identity == checked.identity
         else { throw Problem("Choose a local folder to start scanning.") }
         try Self.checkFolderAccess(folder)
-        var count = 0
+        let personal = mode == .personal ? try PersonalFolders(home: base, excluded: excluded) : nil
+        var count = 0, allocated: Int64 = 0
         var last = Date()
         // Queued progress from an old scan must not overwrite a replacement scan.
-        let publish: (Int) -> Void = { count in
+        let publish: (Int, Int64) -> Void = { count, size in
           DispatchQueue.main.async {
             guard self.folderTask != nil, self.folderGeneration == id else { return }
-            self.folderPhase = .scanning(count)
+            self.folderPhase = .scanning(count, allocated: size)
           }
         }
-        publish(0)
+        publish(0, 0)
         let result = try Scan.run(
-          [folder], inside: true, localOnly: true,
-          excludedFolders: Set(sync.map { $0.standardizedFileURL.path })
+          personal?.roots ?? [folder], inside: personal == nil, localOnly: true,
+          excludedFolders: excluded, skipDependencies: mode == .mac
         ) { batch in
           try Task.checkCancellation()
           count += batch.count
+          allocated += batch.reduce(0) { $0 + ($1.linked ? 0 : $1.allocated) }
           if Date().timeIntervalSince(last) >= 0.15 {
-            publish(count)
+            publish(count, allocated)
             last = Date()
           }
         }
-        try check(checked.location.connected, "The folder changed. Choose it again.")
+        try check(checked.connected, "The folder changed. Choose it again.")
         return result
       }
       await MainActor.run {
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, self.folderGeneration == id else { return }
         self.endFolderAccess()
         self.folderTask = nil
         guard self.selectionRoot == nil else { return }
         switch result {
         case .success(let scan):
           self.selectionRoot = folder
+          self.personalScan = mode == .personal
+          self.macScan = mode == .mac
           self.scan = scan
+          self.compareLocalIfRequested()
         case .failure(let error): self.folderIssue = error.localizedDescription
         }
       }
@@ -219,7 +275,25 @@ struct FileIdeas {
   }
   var suggestions = [FileFocus: Summary]()
   var categories = [String: Int64]()
+  struct ReviewTotal {
+    var count = 0
+    var allocated: Int64 = 0
+  }
+  var review = [CleanupGroup: ReviewTotal]()
   var possibleMatches = false
+  var reviewPlan: CleanupSelection?
+  var reviewBytes: Int64 = 0
+  var rankedGroups: [CleanupGroup] {
+    CleanupGroup.allCases.sorted {
+      let a = review[$0]?.allocated ?? -1, b = review[$1]?.allocated ?? -1
+      return a > b
+    }
+  }
+
+  private mutating func include(_ group: CleanupGroup, bytes: Int64) {
+    review[group, default: ReviewTotal()].count += 1
+    review[group, default: ReviewTotal()].allocated += bytes
+  }
 
   var ranked: [Summary] {
     suggestions.values.sorted {
@@ -243,7 +317,7 @@ struct FileIdeas {
     return nil
   }
 
-  static func compute(_ files: [Item], duplicates: [URL: Int], now: Date) -> Self {
+  static func compute(_ files: [Item], duplicates: [URL: Int], now: Date, root: URL? = nil) -> Self {
     var result = Self()
     var seen = Set<String>()
     var sizes = Set<Int64>()
@@ -252,6 +326,11 @@ struct FileIdeas {
       if Task.isCancelled { break }
       let unique = seen.insert(file.stamp.key).inserted
       result.categories[file.category, default: 0] += unique ? file.allocated : 0
+      let space = unique ? file.allocated : 0
+      if file.size >= 100_000_000 { result.include(.large, bytes: space) }
+      if file.category == "Installers" { result.include(.installers, bytes: space) }
+      if let group = CleanupGroup.capture(file) { result.include(group, bytes: space) }
+      if CleanupGroup.oldDownload(file, now: now) { result.include(.downloads, bytes: space) }
       guard unique, !file.linked else { continue }
       if !result.possibleMatches && file.size > 0 && !sizes.insert(file.size).inserted {
         result.possibleMatches = true
@@ -259,10 +338,17 @@ struct FileIdeas {
       if file.loose { result.add(.loose, file.allocated) }
       if let group = duplicates[file.id] {
         // One copy per group must remain.
-        result.add(.duplicates, kept.insert(group).inserted ? 0 : file.allocated)
+        let extra = kept.insert(group).inserted ? 0 : file.allocated
+        result.add(.duplicates, extra)
+        result.include(.copies, bytes: extra)
       } else if let kind = reviewKind(file, now: now) {
         result.add(kind, file.allocated)
       }
+    }
+    if let root, !result.review.isEmpty, !Task.isCancelled {
+      result.reviewPlan = try? CleanupSelection.combined(root: root, files: files, matches: duplicates,
+        now: now, groups: Set(result.review.keys), preference: .oldest)
+      result.reviewBytes = result.reviewPlan?.items.reduce(0) { $0 + $1.allocated } ?? 0
     }
     return result
   }
@@ -293,14 +379,15 @@ extension Model {
     ideasTask?.cancel()
     let files = scan.files
     let groups = duplicates
+    let root = selectionRoot
     let now = Date()
     referenceDate = now
-    if files.isEmpty {
+    if files.isEmpty || folderLoading {
       ideas = FileIdeas()
       return
     }
     ideasTask = Task.detached(priority: .utility) {
-      let calculated = FileIdeas.compute(files, duplicates: groups, now: now)
+      let calculated = FileIdeas.compute(files, duplicates: groups, now: now, root: root)
       await MainActor.run {
         guard !Task.isCancelled else { return }
         self.ideas = calculated
@@ -310,5 +397,68 @@ extension Model {
   func show(_ focus: FileFocus) {
     route = .page(focus == .loose ? .organize : .clean)
     fileFilter = focus.rawValue
+  }
+}
+
+// Review groups intentionally overlap. A large recording can be found by
+// either route, so their sizes are never added together as a savings claim.
+enum CleanupGroup: String, CaseIterable, Identifiable {
+  case large = "100 MB or More"
+  case copies = "Duplicates"
+  case screenshots = "Screenshots"
+  case recordings = "Screen recordings"
+  case downloads = "Old downloads"
+  case installers = "Installers"
+
+  var id: String { rawValue }
+  var title: String { self == .large ? "Large files" : rawValue }
+  var description: String {
+    switch self {
+    case .large: "100 MB and larger"
+    case .copies: "Exact content matches"
+    case .screenshots: "Screen captures"
+    case .recordings: "Recorded videos"
+    case .downloads: "Unchanged for 90 days"
+    case .installers: "Disk images and packages"
+    }
+  }
+  var icon: String {
+    switch self {
+    case .large: "doc.text.fill"
+    case .copies: "square.on.square.fill"
+    case .screenshots: "camera.viewfinder"
+    case .recordings: "video.fill"
+    case .downloads: "arrow.down.circle.fill"
+    case .installers: "shippingbox.fill"
+    }
+  }
+  var color: Color {
+    switch self {
+    case .large: Color(light: 0x2657C9, dark: 0x86B3FF)
+    case .copies: Color(light: 0x7642BD, dark: 0xC99BFF)
+    case .screenshots: Color(light: 0x027975, dark: 0x53DBCB)
+    case .recordings: Color(light: 0xAD3B64, dark: 0xF08BAF)
+    case .downloads: FloppyStyle.amber
+    case .installers: FloppyStyle.jade
+    }
+  }
+
+  static func capture(_ f: Item) -> Self? {
+    guard f.category == "Images" || f.category == "Videos" else { return nil }
+    if f.screenCapture { return f.category == "Images" ? .screenshots : .recordings }
+    let name = f.url.deletingPathExtension().name.lowercased()
+    let prefixes = f.category == "Images"
+      ? ["screenshot", "screen shot", "cleanshot", "simulator screenshot"]
+      : ["screen recording", "screenrecording", "cleanshot", "simulator screen recording"]
+    guard prefixes.contains(where: { prefix in
+      guard name.hasPrefix(prefix) else { return false }
+      return name.dropFirst(prefix.count).first.map { " -_(".contains($0) || $0.isNumber } ?? true
+    }) else { return nil }
+    return f.category == "Images" ? .screenshots : .recordings
+  }
+
+  static func oldDownload(_ f: Item, now: Date) -> Bool {
+    now.timeIntervalSince(f.modified) >= 90 * 86400
+      && f.url.pathComponents.dropLast().contains("Downloads")
   }
 }

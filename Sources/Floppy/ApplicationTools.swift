@@ -13,7 +13,7 @@ extension Installed {
       !id.isSync, !id.inVault, (try? Stamp(id, directory: true)) != nil,
       let properties = try? fm.attributesOfItem(atPath: id.path),
       properties[.ownerAccountID] as? UInt32 == getuid(),
-      !CFPreferencesAppValueIsForced("NSGlobalDomain" as CFString, bundle as CFString)
+      AppRemoval.unmanaged(bundle)
     else { return false }
     return ![
       "Library", "Contents/Library", "Contents/XPCServices", "Contents/PlugIns", "Contents/Helpers",

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Practice a cleanup · Floppy</title>
+<link rel="icon" href="floppy.png">
+<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="demo.css">
+<script defer src="demo.js"></script>
+</head>
+<body>
+<header>
+  <a class="brand" href="./index.html"><img src="floppy.png" width="36" height="36" alt="">Floppy</a>
+  <nav aria-label="Main"><a href="guides.html">Storage guides</a><a href="guides.html#support">Support</a></nav>
+</header>
+<main>
+  <section class="intro">
+    <div><p class="eyebrow">Interactive demo</p><h1>Make room on a sample Mac.</h1></div>
+    <button id="reset">↺ Reset demo</button>
+  </section>
+  <div class="desk">
+    <aside>
+      <h2>Sample disk</h2>
+      <div class="ring" id="ring"><div><strong id="free"></strong><small>available</small></div></div>
+      <div class="switch" role="group" aria-label="Compare storage by"><button id="type">Type</button><button id="folder">Folder</button></div>
+      <div id="breakdown"></div>
+      <div class="mascot">
+        <button id="bird" aria-label="Select a suggestion for review"><img width="55" height="55" alt="" src="floppy.png"></button>
+        <span id="hint" role="status">Tap Floppy for a suggestion or drag a sample item here.</span>
+      </div>
+    </aside>
+    <section class="browser">
+      <div id="tabs" class="switch" role="group" aria-label="Sample sections"></div>
+      <div class="caption"><h2 id="heading" tabindex="-1"></h2><input type="search" id="search" aria-label="Filter samples" placeholder="Filter sample items"></div>
+      <p id="tip"></p>
+      <div id="items"></div>
+      <div class="bottom"><span id="status" role="status"></span><button id="primary" class="action">Review</button></div>
+    </section>
+  </div>
+  <p class="fine">This simulation uses invented files. All changes reset when you reload. Your Mac and Finder Trash stay untouched.</p>
+  <dialog aria-labelledby="question" aria-describedby="explain">
+    <form method="dialog">
+      <h2 id="question"></h2>
+      <p id="explain" aria-live="polite"></p>
+      <ul id="paths"></ul>
+      <label id="mode" hidden><input type="checkbox" id="permanent"> Skip Trash for these sample folders</label>
+      <div class="bottom"><button autofocus value="cancel">Cancel</button><button value="confirm" class="action" id="confirm">Move to Sample Trash</button></div>
+    </form>
+  </dialog>
+</main>
+<footer><a href="guides.html#restore">Learn about Put Back</a><a href="privacy.html">Privacy policy</a></footer>
+</body></html>

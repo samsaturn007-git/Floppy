@@ -155,7 +155,7 @@ func agentChecks(_ base: URL) throws {
     try? input.fileHandleForWriting.close()
     proc.waitUntilExit()
   }
-  func request(_ method: String, _ name: String = "", _ arguments: [String: String] = [:]) throws
+  func request(_ method: String, _ name: String = "", _ arguments: [String: Any] = [:]) throws
     -> [String: Any]
   {
     let req: [String: Any] = [
@@ -172,6 +172,10 @@ func agentChecks(_ base: URL) throws {
   }
   try check(try request("initialize")["result"] != nil, "Agent initialization")
   try check(try request("tools/list")["result"] != nil, "Tool listing")
+  try check(try request("tools/call", "list_guides")["result"] != nil
+    && request("tools/call", "read_guide", ["id": "restore"])["result"] != nil
+    && request("tools/call", "read_guide", ["id": "../test"])["error"] != nil,
+    "Built-in help did not confine lookups to guide IDs")
   func scan() throws -> String {
     let scan = try request("tools/call", "scan")["result"] as! [String: Any]
     let text = (scan["content"] as! [[String: String]])[0]["text"]!
@@ -237,6 +241,47 @@ func agentChecks(_ base: URL) throws {
   try db.transaction { try grant.revoke(db) }
   try check(try db.load(AgentProposal.self)[0].status == "Revoked", "Pending grant remained")
   try check(try request("tools/call", "list_candidates")["error"] != nil, "Revoked grant accepted")
+  // A new opt-in session gets dates, types and match IDs without names.
+  let detailed = try AgentGrant(name: "Details", root: root, destination: nil, token: token, cleanupDetails: true)
+  try db.save(detailed)
+  let original = root.child("Confidential-original.mov")
+  let extra = root.child("Confidential-extra.mov")
+  let protected = root.child("Confidential.pem")
+  try Data(repeating: 1, count: 31).write(to: protected)
+  let sample = Data(repeating: 43, count: 1_000_000)
+  try sample.write(to: original)
+  try sample.write(to: extra)
+  try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-10)], ofItemAtPath: original.path)
+  let listing = try request("tools/call", "scan")["result"] as! [String: Any]
+  let body = (listing["content"] as! [[String: String]])[0]["text"]!
+  let rows = try JSONSerialization.jsonObject(with: Data(body.utf8)) as! [[String: Any]]
+  // The restored document can have additional Finder attributes. Pick the fresh
+  // collision fixture by its known byte count, without granting filename access.
+  let fixtureBytes = try Item(fixture).size
+  guard let keep = rows.first(where: { $0["keep"] as? Bool == true })?["id"] as? String,
+        let remove = rows.first(where: { $0["keep"] as? Bool == false })?["id"] as? String,
+        let blocked = rows.first(where: { $0["bytes"] as? Int == 31 })?["id"] as? String,
+        let single = rows.first(where: { $0["bytes"] as? Int64 == fixtureBytes })?["id"] as? String
+  else { throw Problem("Missing agent duplicate details.") }
+  try check(rows.count == 5 && rows.allSatisfy { $0["modified"] != nil && $0["kind"] != nil && $0["name"] == nil },
+            "Metadata grant mismatch.")
+  for invalid in [[single, blocked], [keep, remove], [remove, remove], [], (0...20).map { String($0) }] {
+    try check(try request("tools/call", "propose_trash", ["ids": invalid])["error"] != nil,
+              "Invalid batch accepted")
+  }
+  try check(try db.load(AgentProposal.self).allSatisfy { $0.client != detailed.id },
+            "Part of a rejected batch was queued")
+  try check(try request("tools/call", "propose_trash", ["ids": [single, remove]])["result"] != nil,
+            "Batch failed after rejecting invalid IDs")
+  let proposed = try db.load(AgentProposal.self).filter { $0.client == detailed.id }
+  try check(proposed.count == 2 && proposed[0].batch != nil && proposed[0].batch == proposed[1].batch
+        && proposed.allSatisfy { $0.source.exists }, "Batch was applied before approval")
+  guard let duplicate = proposed.first(where: { $0.keeper != nil }) else { throw Problem("Missing keeper") }
+  try Data("changed".utf8).write(to: original)
+  try mustFail { try duplicate.approve(db) { _,_ in } }
+  try check(extra.exists, "Stale agent keeper allowed removal")
+  try db.transaction { try detailed.revoke(db) }
+  print("PASS private metadata, exact matches, keeper recheck, 20-item limit and atomic batch proposals")
   let plugin = DesktopAgentSession()
   let pluginKey = AgentGrant.token()
   let pairing = try AgentGrant(name: "Plugin", root: root, destination: nil, token: pluginKey,
@@ -253,7 +298,7 @@ func agentChecks(_ base: URL) throws {
   try mustFail { _ = try plugin.access(db) }
   print("PASS desktop session denial, approval, isolation, timeout and revocation")
   print(
-    "PASS MCP all six tools, approval collisions, metadata privacy, invalid path, stale and replayed approvals, undo, revocation"
+    "PASS MCP eight tools, static guides, approval collisions, metadata privacy, invalid path, stale and replayed approvals, undo, revocation"
   )
 }
 

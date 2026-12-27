@@ -3,7 +3,7 @@ import SwiftUI
 
 struct StorageBanner: View {
   @EnvironmentObject var m: Model
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   let compact: Bool
   var short = false
 
@@ -75,24 +75,25 @@ struct StorageBanner: View {
   private var actions: some View {
     HStack(spacing: 16) {
       Button {
-        m.chooseScan()
+        m.route = .page(.clean)
       } label: {
-        Label("Scan Folder…", systemImage: "doc.text.magnifyingglass")
+        Label("Free Up Space", systemImage: "doc.text.magnifyingglass")
+          .lineLimit(1).accessibilityLabel("Free Up Space")
           .font(.headline).foregroundStyle(pine).padding(.horizontal, 15).frame(height: 34)
           .background(.white, in: Capsule())
       }
-      .help("Look for large files and duplicates (⌘O)")
+      .help("Review files, caches and system storage")
       if m.capacity == 0 {
         Button("Refresh") { m.refreshCapacity() }
       } else if m.folderLoading && m.selectionRoot == nil {
         Button("Stop") { m.stopStartupFolder() }
           .help("Stop checking this folder in Floppy")
-      } else if m.selectionRoot != nil {
+      } else {
         Button {
-          m.route = .page(.clean)
+          m.chooseScan()
         } label: {
           HStack(spacing: 5) {
-            Text("View Files")
+            Text(compact ? "Folder…" : "Scan Folder…").lineLimit(1).minimumScaleFactor(0.85)
             Image(systemName: "arrow.right").font(.caption.bold())
           }
         }

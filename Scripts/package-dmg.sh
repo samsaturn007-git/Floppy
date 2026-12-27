@@ -15,6 +15,8 @@ done
 cmp "$destination/floppy-agent" "$app/Contents/MacOS/floppy-agent"
 /usr/bin/unzip -p "$app/Contents/Resources/Floppy-Desktop.zip" floppy-agent |
     cmp - "$app/Contents/MacOS/floppy-agent"
+/usr/bin/unzip -p "$app/Contents/Resources/Floppy.mcpb" server/floppy-agent |
+    cmp - "$app/Contents/MacOS/floppy-agent"
 (cd "$destination" && shasum -a 256 -c SHA256SUMS)
 version=$(plutil -extract CFBundleShortVersionString raw Scripts/Info.plist)
 name="Floppy-$version.dmg"

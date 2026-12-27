@@ -7,7 +7,11 @@ import SwiftUI
 @MainActor
 enum LayoutChecks {
   static func main() {
-    do { try run() } catch {
+    do {
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--drive-recovery" {
+        try DriveRecoveryChecks.run(helper: URL(fileURLWithPath: CommandLine.arguments[2]))
+      } else { try run() }
+    } catch {
       print("FAIL", error.localizedDescription)
       exit(1)
     }
@@ -15,6 +19,13 @@ enum LayoutChecks {
 
   static func run() throws {
     _ = NSApplication.shared
+    // Reopening a menu-only launch has no existing window to order front.
+    let presence = DesktopPresence.shared
+    let initialMode = presence.mode
+    let initialRequest = presence.workspaceRequest
+    try check(!Delegate().applicationShouldHandleReopen(NSApp, hasVisibleWindows: false)
+              && presence.workspaceRequest == initialRequest + 1 && presence.mode == initialMode,
+              "Reopen must request the workspace without changing desktop preferences")
     // Resolve the same dynamic native colors used in the app before testing contrast.
     FloppyAppearance.dark.apply()
     defer { FloppyAppearance.system.apply() }
@@ -253,6 +264,7 @@ enum LayoutChecks {
       let other = DriveAccount(name: "Photos and documents for a second account", provider: .microsoft)
       let hub = CloudHub.shared
       hub.layoutSample(accounts: [google, other], activity: DriveActivity(
+        preload: .init(loaded: 14, pending: 0, paused: false),
         pending: 2, uploading: 1, retrying: 1, space: [
           google.remote: .init(free: 6_000_000_000, total: 15_000_000_000),
           other.remote: .init(free: 0, total: 5_000_000_000),
@@ -299,6 +311,61 @@ enum LayoutChecks {
       try render(route, 1080, 746, prefix: "Data")
       try render(route, 900, 640, prefix: "Data")
     }
+    let originalScan = model.scan
+    let studio = root.child("Design Studio")
+    let screens = studio.child("Screenshots")
+    try fm.createDirectory(at: screens, withIntermediateDirectories: true)
+    for (i, wallpaper) in Wallpaper.allCases.prefix(6).enumerated() {
+      if let data = wallpaper.image?.tiffRepresentation {
+        try data.write(to: screens.child("Screenshot 2026-12-2\(i).tiff"))
+      }
+    }
+    model.selectionRoot = screens
+    model.scan = try Scan.run([screens], inside: true)
+    let galleryScan = model.scan
+    // Give every category a value without allocating large media fixtures.
+    let downloads = studio.child("Downloads")
+    try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
+    let examples = ["Design Kit.dmg", "Screen Recording 2026-12-21.mov", "Presentation.pdf",
+                    "Presentation copy.pdf", "Manual.pdf", "Setup.pkg", "Notes.txt"]
+    var sample = galleryScan
+    for (index, name) in examples.enumerated() {
+      let url = downloads.child(name)
+      try Data(name.utf8).write(to: url)
+      var item = try Item(url)
+      item.stamp.size = [325, 154, 18, 18, 5, 43, 1][index] * 1_000_000
+      item.allocated = item.stamp.size
+      if index.isMultiple(of: 2) { item.stamp.modified -= 100 * 86400 }
+      sample.files.append(item)
+    }
+    model.drives = []
+    model.notice = nil
+    model.selectionRoot = studio
+    model.scan = sample
+    model.duplicates = [downloads.child(examples[2]): 1, downloads.child(examples[3]): 1]
+    model.compared = true
+    model.route = .page(.clean)
+    // Wait for the detached review calculation, even on a busy build host.
+    let reviewDeadline = Date().addingTimeInterval(8)
+    while model.ideas.review.count != CleanupGroup.allCases.count && Date() < reviewDeadline {
+      RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+    }
+    let missingGroups = CleanupGroup.allCases.filter { model.ideas.review[$0] == nil }.map(\.title)
+    try check(missingGroups.isEmpty, "Missing cleanup categories · " + missingGroups.joined(separator: ", "))
+    try check(model.ideas.reviewPlan?.items.count == 12, "Incorrect combined cleanup total")
+    try render(.page(.clean), 760, 540, prefix: "Categories")
+    try render(.page(.clean), 1080, 746, prefix: "Categories")
+    model.drives = [drive]
+    model.duplicates = [:]
+    model.selectionRoot = screens
+    model.scan = galleryScan
+    model.route = .page(.clean)
+    model.fileFilter = CleanupGroup.screenshots.rawValue
+    RunLoop.main.run(until: Date().addingTimeInterval(1.5))
+    try render(.page(.clean), 1080, 746, prefix: "Screens")
+    try render(.page(.clean), 760, 540, prefix: "Screens")
+    model.selectionRoot = folder
+    model.scan = originalScan
     model.duplicates = try Scan.duplicates(model.scan.files)
     model.compared = true
     model.show(.duplicates)
@@ -306,6 +373,8 @@ enum LayoutChecks {
     try render(.page(.clean), 760, 540, prefix: "Match")
     try render(.page(.clean), 1080, 746, prefix: "Match")
     model.selected = Set(model.scan.files.prefix(2).map(\.id))
+    try render(.page(.clean), 760, 540, prefix: "Selection")
+    try render(.page(.clean), 1080, 746, prefix: "Selection")
     model.query = "4.txt"
     try render(.page(.clean), 760, 540, prefix: "Filter")
     try check(model.selected.isEmpty, "Hidden files remained selected after filtering")
@@ -435,7 +504,41 @@ enum LayoutChecks {
       return try DriveWorkspace(path, kind: kind, disk: sampleHub.disk)
     }
     sampleHub.layoutWorkspaces(samples)
+    let meter = SpaceMonitor(defaults: nil)
+    let readings: [Int64] = [41, 43, 39, 38, 36, 40, 39, 45, 42, 41, 38, 36, 35, 33, 31, 37, 38, 40, 40, 42, 41, 39, 44, 46]
+    for (i, gb) in readings.enumerated() {
+      meter.update(free: gb * 1_000_000_000, capacity: 250_000_000_000,
+                   now: Date().addingTimeInterval(Double(i - readings.count + 1) * 3600))
+    }
+    meter.alerts = true
+    let minute = Date()
+    for (i, gb) in readings.enumerated() {
+      let date = minute.addingTimeInterval(Double(i - readings.count + 1) * 60)
+      meter.update(free: gb * 1_000_000_000, capacity: 250_000_000_000, now: date)
+      model.space.update(free: gb * 1_000_000_000, capacity: 250_000_000_000, now: date)
+    }
+    meter.remind(inDays: 7)
+    var practice = PracticeCleanup()
+    practice.section = .apps
+    practice.chosen.formUnion(["Palette.app", "Finder.app", "Studio render cache"])
+    practice.move()
+    try check(practice.trash.count == 3 && !practice.trash.contains("Finder.app"), "Sample locks")
+    practice.restore("Palette.app")
+    practice.empty()
+    try check(PracticeCleanup.size(practice.deleted) == 1810 && practice.trash.isEmpty, "Sample totals")
+    practice.section = .apps
     let suite: [(String, AnyView)] = [
+      ("FreeSpaceHistory", AnyView(SpaceHistoryView(monitor: meter))),
+      ("CleanupActivity", AnyView(SpaceHistoryView(monitor: meter, tab: 1))),
+      ("WidgetOptions", AnyView(SpaceHistoryView(monitor: meter, tab: 2))),
+      ("PracticeApps", AnyView(CleanupWalkthrough(demo: practice))),
+      ("SpaceWidget", AnyView(SpaceWidget(monitor: meter))),
+      ("Schedule", AnyView(CacheScheduleView())),
+      ("ScheduleHistory", AnyView(CacheScheduleView())),
+      ("ScheduleApps", AnyView(CacheScheduleView())),
+      ("ScanOptions", AnyView(ScanOptionsView())),
+      ("ScanWelcome", AnyView(ScanWelcome())),
+      ("Walkthrough", AnyView(CleanupWalkthrough())),
       ("Apps", AnyView(AppsPage().frame(width: 524, height: 520))),
       ("Chosen", AnyView(Sharing(files: model.plan.map(\.url)).frame(width: 524, height: 520))),
       ("SingleDriveMenu", AnyView(Tray())),
@@ -492,6 +595,13 @@ enum LayoutChecks {
       ("ResumeSend", AnyView(SharePanel(cloud: true, resumable: true))),
       ("ResumeReceive", AnyView(SharePanel(cloud: true, resumable: true, receiving: true))),
       ("Folders", AnyView(StorageInsights(files: model.plan))),
+      ("TrashReview", AnyView(TrashReview(review: CleanupSelection(root: folder,
+        items: Array(model.scan.files.prefix(4)), scan: model.scan.files, matches: [:])))),
+      ("Maintenance", AnyView(MaintenanceView())),
+      ("CombinedReview", AnyView(CombinedReview())),
+      ("FolderSpeed", AnyView(FolderSpeedPanel(hub: sampleHub, account: sampleHub.accounts[0],
+        sample: DriveSpeed(root: 76, branches: [12, 42, 29, 54], nested: [18, 16, 35, 115], repeats: [1, 2, 5, 3])))),
+      ("ChartBars", AnyView(StorageChart(height: 185, bars: true).frame(width: 512))),
       (
         "Inspector",
         AnyView(
@@ -511,12 +621,25 @@ enum LayoutChecks {
       ("Backup", AnyView(BackupView(application: installed))),
       ("MissingDestination", AnyView(Review())),
     ]
+    var oversized = [String]()
     let panelWindow = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
       styleMask: [.titled], backing: .buffered, defer: false)
     for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
       panelWindow.appearance = NSAppearance(named: appearance)
       for (name, view) in suite {
+        model.cacheSchedule = CacheSchedule()
+        if name == "ScheduleHistory" {
+          model.cacheSchedule.activate([.pip, .yarn], frequency: .low, now: Date())
+          model.cacheSchedule.reserve(at: Date())
+        }
+        if name == "ScheduleApps" {
+          let cache = ScheduledAppCache(id: URL(fileURLWithPath: "/Users/Example/Library/Caches/local.example.Editor"),
+            app: URL(fileURLWithPath: "/Applications/Editor.app"), bundle: installed.bundle,
+            installation: try Stamp(root, directory: true))
+          model.cacheSchedule.activate([], frequency: .weekly, now: Date(), appCaches: [cache])
+          model.cacheSchedule.reserve(at: Date())
+        }
         model.drives = name == "SingleDriveMenu" ? [cloud] : [drive, location]
         model.plan = name == "Start" ? [] : model.scan.files
         model.destination = name == "MissingDestination" ? nil : drive.id
@@ -528,6 +651,12 @@ enum LayoutChecks {
         } else {
           CloudHub.shared.layoutSample(accounts: [], activity: nil)
         }
+        if name == "CombinedReview" {
+          model.selectionRoot = studio
+          model.scan = sample
+          model.duplicates = [downloads.child(examples[2]): 1, downloads.child(examples[3]): 1]
+          model.compared = true
+        }
         let panel = NSHostingView(
           rootView: view.environmentObject(model).sheetStyle())
         panelWindow.contentView = panel
@@ -536,9 +665,10 @@ enum LayoutChecks {
         let size = panel.fittingSize
         panelWindow.setContentSize(size)
         panel.layoutSubtreeIfNeeded()
-        try check(
-          size.width > 0 && size.width <= 760 && size.height > 0 && size.height <= 540,
-          "Oversized or empty panel \(name) \(size)")
+        try check(size.width > 0 && size.height > 0, "Empty panel \(name)")
+        if size.width > 760 || size.height > 540 {
+          oversized.append("\(mode) \(name) \(size)")
+        }
         guard let image = panel.bitmapImageRepForCachingDisplay(in: panel.bounds)
         else { throw Problem("Could not render \(name)") }
         panel.cacheDisplay(in: panel.bounds, to: image)
@@ -548,7 +678,7 @@ enum LayoutChecks {
         }
         // Check for visible action labels in the footer. Preview has Done at the top.
         // Settings uses a scrolling form with no pinned footer.
-        if !name.hasPrefix("Settings") && !["Apps", "Chosen"].contains(name) {
+        if !name.hasPrefix("Settings") && !["Apps", "Chosen", "ChartBars"].contains(name) {
           let scale = CGFloat(image.pixelsHigh) / size.height
           let start = name == "Preview" ? 10 : Int(size.height) - 48
           var low: CGFloat = 1
@@ -567,6 +697,7 @@ enum LayoutChecks {
         }
       }
     }
+    try check(oversized.isEmpty, "Oversized panels · " + oversized.joined(separator: ", "))
     print("PASS \(count) rendered layouts and \(suite.count * 2) panel checks")
   }
 }

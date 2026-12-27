@@ -86,7 +86,8 @@ struct DiskMeter {
     let inode: ino_t
   }
   private var links = Set<FileID>()
-  var excluded: Set<String> = []
+  private var protectedPaths = ScanExclusions()
+  var excluded: Set<String> = [] { didSet { protectedPaths = ScanExclusions(excluded) } }
   private(set) var usage = DiskUsage()
 
   // APFS reports shared container space through statfs. Use the volume allocations
@@ -199,7 +200,7 @@ struct DiskMeter {
     try Task.checkCancellation()
     var info = stat()
     let name = label ?? url.lastPathComponent
-    guard !excluded.contains(where: { url.path == $0 || url.path.hasPrefix($0 + "/") }),
+    guard !protectedPaths.covers(url.path),
       !url.isSync
     else {
       usage.skipped["Synced folders and vaults", default: 0] += 1
@@ -253,7 +254,7 @@ struct DiskMeter {
             fts_set(tree, node, FTS_SKIP)
             continue
           }
-          if (!excluded.isEmpty && excluded.contains(folder)) || folder.hasSuffix(".floppykit")
+          if protectedPaths.matches(folder) || folder.hasSuffix(".floppykit")
             || folder.hasSuffix("/Dropbox") || folder.hasSuffix("/OneDrive")
             || (entry.fts_level <= 1 && access(folder + "/" + Vault.header, F_OK) == 0)
           {
@@ -323,7 +324,7 @@ struct DiskMeter {
     var info = stat()
     guard lstat(parent.path, &info) == 0, info.st_dev == device,
       info.st_mode & S_IFMT == S_IFDIR, info.st_flags & UInt32(SF_DATALESS) == 0,
-      !excluded.contains(parent.path)
+      !protectedPaths.covers(parent.path)
     else { return [] }
     guard let directory = opendir(parent.path) else {
       usage.failed(parent.name, errno)
@@ -512,7 +513,7 @@ struct DiskMeter {
 
 extension Model {
   var storageExclusions: Set<String> {
-    Set(drives.filter { $0.sync || $0.vault }.map { $0.url.standardizedFileURL.path })
+    Set(drives.filter { $0.sync || $0.vault }.map { $0.url.standardizedFileURL.path }).union(scanOptions.excluded)
   }
   var automaticStorage: Bool {
     UserDefaults.standard.object(forKey: "autoMeasureStorage") as? Bool ?? true

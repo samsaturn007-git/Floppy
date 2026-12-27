@@ -54,6 +54,7 @@ struct Overview: View {
   @EnvironmentObject var m: Model
   @Local private var fits = false
   @Local private var section = 0
+  @AppStorage("showStorageBars") private var bars = false
   @Local private var showingCoverage = false
   private var attention: Int { m.pending.count + m.interrupted.count }
 
@@ -90,12 +91,22 @@ struct Overview: View {
                 Text("Suggestions").tag(2)
               }.pickerStyle(.segmented).labelsHidden().fixedSize()
               Spacer(minLength: 0)
-              if section == 0 { storageStatus(compact: compact) }
+              Button("Free space history", systemImage: "chart.xyaxis.line") {
+                m.showingSpaceHistory = true
+              }.labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
+                .help("Free space history, widget and alerts")
+              if section == 0 {
+                storageStatus(compact: compact)
+                Button(bars ? "Show ring chart" : "Compare sizes as bars",
+                       systemImage: bars ? "chart.pie" : "chart.bar.xaxis") { bars.toggle() }
+                  .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
+                  .help(bars ? "Show ring chart" : "Compare sizes as bars")
+              }
             }.frame(height: 26)
             switch section {
             case 1: StorageDetails()
             case 2: Recommendations()
-            default: StorageChart(height: height)
+            default: StorageChart(height: height, bars: bars)
             }
           }
           quickActions(
@@ -110,6 +121,7 @@ struct Overview: View {
         .frame(maxWidth: .infinity)
       }
       .sheet(isPresented: $showingCoverage) { StorageCoverage().environmentObject(m) }
+      .sheet(isPresented: $m.showingSpaceHistory) { SpaceHistoryView(monitor: m.space).sheetStyle() }
       .scrollBounceBehavior(.basedOnSize)
       .scrollDisabled(fits)
       .onScrollGeometryChange(for: Bool.self) { geometry in
@@ -299,7 +311,7 @@ private struct StorageDetails: View {
       ?? (m.selectionRoot != nil ? summary : "Choose a folder to scan")
     let size = m.selectionRoot == nil || m.folderLoading || measuring ? "" : bytes(total)
     return OverviewRow(
-      title: m.selectionRoot?.name ?? m.folderTarget?.name ?? "Folder scan",
+      title: m.selectionRoot == nil ? (m.folderTarget?.name ?? "Folder scan") : m.scanTitle,
       icon: retry ? "folder.badge.questionmark" : "folder.fill",
       color: retry ? FloppyStyle.amber : Color(light: 0x2074B6, dark: 0x73C3FF),
       detail: m.paused && m.folderLoading ? "Scan paused" : detail,
@@ -352,7 +364,7 @@ private struct OverviewRow: View {
   var warning = false
   var loading = false
   var fraction: Double? = nil
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   let action: () -> Void
   var singleLine = false
 
@@ -423,7 +435,7 @@ private struct Recommendations: View {
       ) { m.show(focus) }
     }
     result.insert(contentsOf: fileIdeas.filter { $0.id != FileFocus.loose.title }, at: 0)
-    if m.ideas.possibleMatches && !m.compared {
+    if m.ideas.possibleMatches && !m.compared && !m.comparingLocal {
       result.append(
         Idea(
           title: "Check for duplicates", icon: "doc.on.doc",

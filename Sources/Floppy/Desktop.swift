@@ -118,6 +118,9 @@ enum DesktopMode: String, CaseIterable {
 @MainActor final class DesktopPresence: ObservableObject {
   static let shared = DesktopPresence()
   @Published private(set) var mode = DesktopMode(defaults: .standard)
+  @Published private(set) var workspaceRequest = 0
+
+  func reopenWorkspace() { workspaceRequest &+= 1 }
 
   func select(_ value: DesktopMode) {
     let policy: NSApplication.ActivationPolicy = value == .menu ? .accessory : .regular
@@ -248,7 +251,7 @@ struct LoginOption: View {
 struct DropDestinations: View {
   @EnvironmentObject var m: Model
   @Environment(\.openWindow) var openWindow
-  @Environment(\.accessibilityReduceMotion) private var reduce
+  @ReducedMotion private var reduce: Bool
   @Environment(\.accessibilityReduceTransparency) private var opaque
   @Environment(\.colorSchemeContrast) private var contrast
   @Local var hover = ""

@@ -5,7 +5,68 @@ import SwiftUI
 
 @MainActor final class CloudHub: ObservableObject {
   static let shared = CloudHub()
-  let disk = CloudDisk.standard
+  let disk: CloudDisk
+  private let preferences: UserDefaults
+  init(disk: CloudDisk = .standard, preferences: UserDefaults = .standard) {
+    self.disk = disk
+    self.preferences = preferences
+    restoreOnLaunch = preferences.object(forKey: "cloudReconnect") as? Bool ?? true
+    showInSidebar = preferences.object(forKey: "cloudSidebar") as? Bool ?? true
+    showOnDesktop = preferences.object(forKey: "cloudDesktop") as? Bool ?? true
+  }
+  @Published var restoreOnLaunch: Bool {
+    didSet { preferences.set(restoreOnLaunch, forKey: "cloudReconnect") }
+  }
+  @Published var showInSidebar: Bool {
+    didSet { preferences.set(showInSidebar, forKey: "cloudSidebar"); updateLinks() }
+  }
+  @Published var showOnDesktop: Bool {
+    didSet { preferences.set(showOnDesktop, forKey: "cloudDesktop"); updateLinks() }
+  }
+  @Published private(set) var linkIssue: String?
+  @Published private(set) var recovery = DriveRetry()
+  @Published private(set) var lastRecovery: Date?
+  private var linkGeneration = 0
+  private var nextNetworkRefresh = Date.distantPast
+  private var missingSince: Date?
+  private var requestedEject: Date?
+  private var lastHeartbeatRefresh = Date.distantPast
+  private var wasRecovering = false
+
+  func updateLinks() {
+    guard disk.testKey == nil, let desktop = fm.urls(for: .desktopDirectory, in: .userDomainMask).first else { return }
+    let links = DriveLinks(disk: disk, desktop: desktop, name: volume.name)
+    let desktopEnabled = connected && showOnDesktop
+    let sidebarEnabled = connected && showInSidebar
+    linkGeneration += 1
+    let generation = linkGeneration
+    DriveLinks.queue.async { [weak self] in
+      var issues = [String]()
+      do { try links.updateSidebar(show: sidebarEnabled) }
+      catch { issues.append("Finder sidebar · " + error.localizedDescription) }
+      do { try links.updateDesktop(show: desktopEnabled) }
+      catch { issues.append("Desktop · " + error.localizedDescription) }
+      let problem = issues.isEmpty ? nil : issues.joined(separator: " ")
+      DispatchQueue.main.async { [weak self] in
+        if self?.linkGeneration == generation { self?.linkIssue = problem }
+      }
+    }
+  }
+
+  func willUnmount(_ url: URL?) {
+    if busy == nil, connected, url?.standardizedFileURL.path == disk.mount.standardizedFileURL.path,
+       !disk.stoppedMount {
+      requestedEject = Date()
+    }
+  }
+
+  func pauseRecovery() {
+    guard busy == nil else { return }
+    recovery = DriveRetry()
+    preferences.set(true, forKey: "cloudEjected")
+    wasRecovering = false
+    error = nil
+  }
   @Published private(set) var accounts = [DriveAccount]()
   @Published private(set) var volume =
     (try? FinderVolume(UserDefaults.standard.string(forKey: "cloudVolume") ?? "")) ?? .standard
@@ -66,8 +127,6 @@ import SwiftUI
   private var nextRefresh = Date.distantPast
   private var polling = false
   private var nextCacheRead = Date.distantPast
-  private var retryLaunch = false
-  private var nextRecovery = Date.distantPast
   private var pendingID: String?
 
   #if LAYOUT_CHECKS
@@ -90,15 +149,21 @@ import SwiftUI
   var offlineBytes: Int64 { offlineCopies.reduce(0) { $0 + $1.size } }
   var offline: Bool { !online && accounts.contains { $0.provider != .folder } }
   var needsAttention: Bool {
-    offline || (activity?.retrying ?? 0) > 0 || (!connected && pending > 0)
+    offline || (activity?.retrying ?? 0) > 0 || recovery.due != nil || (!connected && pending > 0)
   }
   var shortStatus: String {
+    if recovery.due != nil { return offline ? "Offline" : "Reconnecting" }
     if (activity?.retrying ?? 0) > 0 { return "Retrying" }
     if pending > 0 { return "\(pending) pending" }
+    if connected && !offline && activity?.space.values.contains(where: { $0.stale == true }) == true { return "Checking space" }
     if connected { return offline ? "Offline" : "Mounted" }
     return accounts.isEmpty ? "Set Up" : ""
   }
   var status: String {
+    if let due = recovery.due {
+      if offline { return "Waiting for network" }
+      return "Retry at " + due.formatted(date: .omitted, time: .standard)
+    }
     if !connected {
       if pending > 0 { return "\(pending) unsent · Mount to resume" }
       return accounts.isEmpty ? "Add an account" : "Ready to mount"
@@ -115,10 +180,15 @@ import SwiftUI
     accounts.first { $0.id.uuidString == preferredAccount }
   }
 
-  func openInFinder(root: Bool = false) {
+  func openInFinder(root: Bool = false, account: DriveAccount? = nil) {
     guard connected else { return }
-    let target = root ? disk.mount : homeAccount.map { disk.mount.child($0.name) } ?? disk.mount
-    if !NSWorkspace.shared.open(target) { error = "Couldn’t open this folder in Finder." }
+    let folder = root ? nil : (account ?? homeAccount)
+    let target = folder.map { disk.mount.appendingPathComponent($0.name, isDirectory: true) } ?? disk.mount
+    NSWorkspace.shared.open(target, configuration: .init()) { [weak self] _, failure in
+      if failure != nil {
+        Task { @MainActor in self?.error = "Couldn’t open this folder in Finder." }
+      }
+    }
   }
 
   func rename(_ newVolume: FinderVolume) {
@@ -136,18 +206,18 @@ import SwiftUI
   func networkChanged(online: Bool) {
     let restored = !self.online && online
     self.online = online
-    if restored { resume() }
+    // A Wi-Fi to Ethernet/VPN handoff can stay satisfied the whole time.
+    if online && (restored || Date() >= nextNetworkRefresh) { resume() }
   }
 
   func resume() {
+    #if LAYOUT_CHECKS
+      if timer == nil { return }
+    #endif
+    nextNetworkRefresh = Date().addingTimeInterval(10)
+    if online { recovery.expedite() }
     poll()
-    if connected && online {
-      try? disk.refresh()
-    } else if !connected && online && retryLaunch
-      && UserDefaults.standard.bool(forKey: "cloudReconnect")
-    {
-      connect(show: false)
-    }
+    if connected && online && busy == nil { try? disk.refresh() }
   }
 
   func refreshDrive() {
@@ -275,15 +345,19 @@ import SwiftUI
       do { offlineCopies = try disk.recoverOfflineCopies() }
       catch { self.error = error.localizedDescription }
       connected = disk.mounted
-      if homeAccount == nil { preferredAccount = "" }
+      if homeAccount == nil && disk.testKey == nil { preferredAccount = "" }
       guard !accounts.isEmpty else { return }
+      if connected {
+        recovery.mounted()
+        if !disk.stoppedMount { updateLinks() }
+      }
       monitor()
       if connected && disk.legacyMount {
         error = "This older mount can be accessed by other Mac users. After uploads finish, eject and remount to use a private connection."
       } else if connected && disk.showsRawServer {
         error = "Finder is showing an older connection. After uploads finish, eject and remount to use your drive name."
       }
-      if !connected && UserDefaults.standard.bool(forKey: "cloudReconnect") {
+      if !connected && recovery.due == nil && restoreOnLaunch && !preferences.bool(forKey: "cloudEjected") {
         connect(show: false)
       } else if connected && busy == nil && !disk.stoppedMount {
         refreshNames()
@@ -298,10 +372,12 @@ import SwiftUI
       return
     }
     guard timer == nil else { return }
-    poll()
-    timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+    let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
       Task { @MainActor in self?.poll(background: true) }
     }
+    self.timer = timer
+    RunLoop.main.add(timer, forMode: .common)
+    poll()
   }
 
   func poll(background: Bool = false) {
@@ -314,32 +390,60 @@ import SwiftUI
       streamingGame = false
       gameWorker = nil
     }
-    if connected && worker?.isRunning != true && disk.stoppedMount {
-      guard Date() >= nextRecovery else { return }
-      nextRecovery = Date().addingTimeInterval(60)
-      let drive = disk
-      let retry = worker != nil || UserDefaults.standard.bool(forKey: "cloudReconnect")
-      perform("Recovering Cloud Drive…") { [self] in
-        try await Task.detached { try drive.detachStoppedMount() }.value
-        connected = false
-        worker = nil
-        if retry && online {
-          try await start(show: false)
-        } else {
-          retryLaunch = retry
-          error = "The storage helper stopped. Reconnect Cloud Drive to retry pending saves."
-        }
-      }
-      return
-    }
+    let now = Date()
+    let mounted = disk.mounted
+    let stopped = mounted && worker?.isRunning != true && disk.stoppedMount
     var readCache = !background
-    if connected && !disk.mounted {
+    if connected && (stopped || !mounted) {
+      // Finder's unmount notification may arrive before the helper exits.
+      // Never start a second process over the same write-back cache.
+      if !stopped {
+        if missingSince == nil { missingSince = now }
+        if worker?.isRunning == true || disk.ownerRunning || now.timeIntervalSince(missingSince ?? now) < 1 { return }
+      }
+      let ejected = !stopped && (requestedEject.map { now.timeIntervalSince($0) < 12 } == true
+        || (worker?.terminationReason == .exit && worker?.terminationStatus == 0))
+      missingSince = nil
+      requestedEject = nil
       connected = false
       worker = nil
+      cancelRefresh()
+      updateLinks()
       readCache = true
+      if ejected {
+        pauseRecovery()
+      } else {
+        recovery.interrupted(now: now)
+        if stopped {
+          // A dead server can leave Finder blocked even when the Mac is offline.
+          // Recheck the owner, socket and file system ID immediately before detach.
+          let drive = disk
+          perform("Releasing stopped drive…") {
+            try await Task.detached { try drive.detachStoppedMount() }.value
+          }
+        }
+      }
+    } else if mounted && !stopped {
+      missingSince = nil
+      if !connected {
+        connected = true
+        recovery.mounted()
+        updateLinks()
+      }
+    }
+    if busy == nil && !connected && !accounts.isEmpty && !indexing && recovery.ready(online: !offline)
+      && worker?.isRunning != true && !disk.ownerRunning {
+      connect(show: false)
+      return
     }
     if connected {
       let live = disk.activity()
+      // A stale heartbeat may just mean sleep. Wake the existing helper
+      // without killing it or detaching an active writer.
+      if live == nil && online && now.timeIntervalSince(lastHeartbeatRefresh) > 30 {
+        lastHeartbeatRefresh = now
+        try? disk.refresh()
+      }
       if live != activity {
         if live?.pending != activity?.pending { readCache = true }
         activity = live
@@ -350,7 +454,7 @@ import SwiftUI
     guard
       readCache
         || (connected && nextCacheRead < Date()
-          && (Model.shared.route == .page(.cloudDrive)
+          && ((disk.testKey == nil && Model.shared.route == .page(.cloudDrive))
             || (cache?.pending ?? 0) > 0))
     else { return }
     guard !polling else {
@@ -384,7 +488,6 @@ import SwiftUI
         self.error = error.localizedDescription
         self.pendingID = nil
       }
-      connected = disk.mounted
       busy = nil
       monitor()
       poll()
@@ -395,14 +498,14 @@ import SwiftUI
   private func confirmMount() -> Bool {
     confirm(
       "Mount Cloud Drive on this Mac?",
-      "Floppy uses a private connection on this Mac. Apps running as you can access mounted files. Edits and deletions sync to the cloud. Cached data stays on this Mac.",
+      "Apps running as you can access mounted files. Edits and deletions sync to the cloud. Floppy retries interruptions until you eject. Manage Finder and Desktop shortcuts under Finder & Spotlight.",
       "Mount Drive")
   }
 
   func connect(show: Bool = true) {
     guard !connected, !accounts.isEmpty, busy == nil, !show || confirmMount() else { return }
-    retryLaunch = !show
-    perform("Connecting to Finder…") { [self] in try await start(show: show) }
+    wasRecovering = recovery.due != nil
+    perform(wasRecovering ? "Reconnecting to Finder…" : "Connecting to Finder…") { [self] in try await start(show: show) }
   }
   private func start(show: Bool) async throws {
     let drive = disk
@@ -410,11 +513,26 @@ import SwiftUI
     let streaming = streamReads
     let label = volume
     let days = cacheDays
-    worker = try await Task.detached {
-      try drive.start(limit: size, streamReads: streaming, volume: label, cacheDays: days)
-    }.value
-    retryLaunch = false
+    do {
+      worker = try await Task.detached {
+        try drive.start(limit: size, streamReads: streaming, volume: label, cacheDays: days)
+      }.value
+    } catch {
+      if error is DriveKeyUnavailable {
+        recovery = DriveRetry() // user action needed, never repeat a Keychain prompt
+      } else {
+        recovery.interrupted()
+      }
+      throw error
+    }
+    lastRecovery = wasRecovering ? Date() : nil
+    wasRecovering = false
+    recovery.mounted()
+    preferences.set(false, forKey: "cloudEjected")
+    missingSince = nil
+    requestedEject = nil
     connected = true
+    updateLinks()
     nextRefresh = .distantPast
     if show && openAfterMount && pendingID == nil { openInFinder() }
   }
@@ -424,7 +542,11 @@ import SwiftUI
       error = "Wait for Spotlight to finish refreshing."
       return
     }
-    perform("Ejecting…") { [self] in try await stop() }
+    perform("Ejecting…") { [self] in
+      try await stop()
+      recovery = DriveRetry()
+      preferences.set(true, forKey: "cloudEjected")
+    }
   }
   private func stop() async throws {
     try check(!disk.gameDisk.mounted, "Quit the game and choose End Stream in Workspaces first.")
@@ -436,6 +558,8 @@ import SwiftUI
     }.value
     connected = false
     worker = nil
+    updateLinks()
+    if recovery.wanted { recovery.interrupted() }
   }
 
   @Published private(set) var signInURL: URL?
@@ -469,7 +593,6 @@ import SwiftUI
     signInURL = nil
     defer {
       busy = nil
-      connected = disk.mounted
       signInURL = nil
       finishingSignIn = false
       signingInTo = ""
@@ -564,10 +687,9 @@ import SwiftUI
         fileCount = 0
       }
       accounts = try await Task.detached { try drive.remove(item) }.value
-      if homeAccount == nil { preferredAccount = "" }
-      retryLaunch = false
+      if homeAccount == nil && disk.testKey == nil { preferredAccount = "" }
       if accounts.isEmpty {
-        UserDefaults.standard.set(false, forKey: "cloudReconnect")
+        recovery = DriveRetry()
       } else if reconnect {
         try await start(show: false)
       }
@@ -653,7 +775,7 @@ import SwiftUI
         }
         return try file.resolve(in: search.disk, accounts: sources)
       }.value
-      try check(NSWorkspace.shared.open(url), "Choose an application to open this file in Finder.")
+      _ = try await NSWorkspace.shared.open(url, configuration: .init())
     }
   }
 
@@ -760,8 +882,13 @@ import SwiftUI
       defer {
         let process = started
         Task { @MainActor in
-          if let process { self.worker = process }
-          self.connected = drive.mounted
+          if let process {
+            self.worker = process
+            self.recovery.mounted()
+            self.preferences.set(false, forKey: "cloudEjected")
+            self.connected = true
+            self.updateLinks()
+          }
           self.busy = nil
           self.nextRefresh = .distantPast
           self.refreshDrive()
@@ -799,6 +926,7 @@ import SwiftUI
         do {
           try disk.eject()
           connected = false
+          updateLinks()
           return true
         } catch { self.error = error.localizedDescription }
       }

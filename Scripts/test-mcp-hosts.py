@@ -84,7 +84,7 @@ if CommandLine.arguments.count == 3 {
         thread=rpc('thread/start',{'cwd':str(work),'ephemeral':True})['thread']['id']
         result=rpc('mcpServerStatus/list',{'threadId':thread,'serverName':'floppy'})
         server=next(s for s in result['data'] if s['name']=='floppy')
-        assert len(server['tools'])==6, list(server['tools'])
+        assert len(server['tools'])==8, list(server['tools'])
         return thread
     signal.alarm(45)
     try:
@@ -93,6 +93,12 @@ if CommandLine.arguments.count == 3 {
             reply=rpc('mcpServer/tool/call',dict(threadId=thread,server='floppy',tool=name,arguments=args))
             assert not reply.get('isError')
             return json.loads(reply['content'][0]['text'])
+        guides = call("list_guides")
+        assert {"npm", "restore", "space", "preload"} <= {g["id"] for g in guides}
+        for g in guides:
+            guide = call("read_guide", id=g["id"])
+            assert guide["title"] == g["title"] and guide["text"]
+        assert "Put Back" in call("read_guide",id="restore")["text"]
         files=call("scan")
         assert len(files)==1 and set(files[0])=={'id','bytes'} and files==call("list_candidates")
         original=root/'Downloads/Sample.txt'
@@ -104,7 +110,19 @@ if CommandLine.arguments.count == 3 {
         assert not original.exists()
         sp.run([fixture,undo['proposal']],cwd=root,check=True)
         assert original.read_text()=='Sample'
-        print("PASS Codex host listed six tools, scanned without names, queued a move and undo, both waited for approval")
+        print("PASS Codex host listed eight tools, read every guide, scanned without names and requested approval for a move and undo")
+        # Use fresh test files. Finder attributes may protect the restored document.
+        batch = [root/'Downloads'/name for name in ('Draft.txt', 'Notes.txt')]
+        for size, path in enumerate(batch, start=128):
+            path.write_bytes(b'x' * size)
+        entries = call("scan")
+        assert all(set(row)=={'id','bytes'} for row in entries)
+        ids = [row['id'] for row in entries if row['bytes'] in (128,129)]
+        assert len(ids)==2
+        request = call("propose_trash", ids=ids)
+        assert len(set(request['proposals']))==2 and request['status']=='Awaiting approval in Floppy'
+        assert all(path.read_bytes()==b'x'*size for size,path in enumerate(batch,start=128))
+        print("PASS Codex requested two Trash approvals together and both files stayed in place")
     finally:
         signal.alarm(0)
         if host.poll() is None:
@@ -124,7 +142,7 @@ if CommandLine.arguments.count == 3 {
     signal.alarm(45)
     try:
         connect()
-        print('PASS Codex installed the exported local plugin and discovered all six tools')
+        print('PASS Codex installed the exported local plugin and discovered all eight tools')
     finally:
         signal.alarm(0)
         if host.poll() is None:

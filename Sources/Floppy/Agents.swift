@@ -9,6 +9,21 @@ struct AgentAccess: View {
   @Local var requests = [AgentProposal]()
   @Local var error = ""
   @Local var timer = Timer.publish(every: 5, on: .main, in: .common).autoconnect()
+  private func approve(_ group: [AgentProposal]) {
+    let paths = group.map { request in
+      request.source.path + " · " + bytes(request.stamp.size) + (request.keeper.map { "\nKeeping " + $0.path } ?? "")
+    }.joined(separator: "\n\n")
+    guard confirm("Move \(group.count) files to Trash?",
+      "No backup will be made. Restore before emptying Trash.\n\n" + paths,
+      "Move to Trash", destructive: true) else { return }
+    m.run("Applying reviewed Trash requests") { control, db in
+      for request in group {
+        try control.checkpoint()
+        try request.approve(db, progress: control.tick)
+      }
+      return "\(group.count) moved to Trash · restore in Recently Deleted"
+    } done: { reload() }
+  }
   func reload() {
     do {
       grants = try m.journal?.load(AgentGrant.self) ?? []
@@ -73,7 +88,7 @@ struct AgentAccess: View {
               }
             }
             WorkspacePath(title: "Folder", path: g.root.url.path)
-            Label(g.names ? "Includes filenames" : "File IDs and sizes only", systemImage: "eye")
+            Label((g.names ? "Includes filenames" : "File IDs and sizes") + (g.cleanupDetails == true ? " · Cleanup details" : ""), systemImage: "eye")
               .font(.callout).foregroundStyle(FloppyStyle.muted)
             if g.desktopPlugin == true { DesktopPluginExport() }
           }.padding(8)
@@ -97,6 +112,7 @@ struct AgentAccess: View {
               .bold()
               WorkspacePath(title: "From", path: p.source.path, query: m.query)
               WorkspacePath(title: "To", path: p.target.path, query: m.query)
+              if let keeper = p.keeper { WorkspacePath(title: "Keep", path: keeper.path) }
               let expired = p.status == "Pending" && !p.awaitingApproval()
               Text(
                 bytes(p.stamp.size) + " · " + p.stamp.date.formatted() + " · "
@@ -105,6 +121,13 @@ struct AgentAccess: View {
               .foregroundStyle(.secondary)
               if p.status == "Pending" && !expired {
                 HStack {
+                  if let batch = p.batch, m.query.isEmpty {
+                    let group = requests.filter { $0.batch == batch && $0.client == p.client
+                      && $0.action == "propose_trash" && $0.awaitingApproval() }
+                    if group.first?.id == p.id && (2...20).contains(group.count) {
+                      Button("Review All (\(group.count))…") { approve(group) }
+                    }
+                  }
                   Button("Decline", systemImage: "xmark") {
                     do {
                       if let db = m.journal {
@@ -158,20 +181,29 @@ private struct DesktopPluginExport: View {
           reveal(target.child("Setup.txt"))
         } catch { problem = error.localizedDescription }
       }.buttonStyle(WorkspaceAction())
-      Button("Save Portable ZIP…", systemImage: "square.and.arrow.down") {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Floppy-Desktop.zip"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-          guard let source = Bundle.main.url(forResource: "Floppy-Desktop", withExtension: "zip")
-          else { throw Problem("Open the packaged Floppy app to export the plugin.") }
-          try fm.copyItem(at: source, to: url)
-          problem = nil
-          reveal(url)
-        } catch { problem = error.localizedDescription }
+      HStack {
+        Button("Save Portable ZIP…", systemImage: "square.and.arrow.down") {
+          save("Floppy-Desktop", ext: "zip")
+        }
+        Button("Save for Claude Desktop…", systemImage: "shippingbox") {
+          save("Floppy", ext: "mcpb")
+        }
       }
       if let problem { Text(problem).foregroundStyle(FloppyStyle.amber) }
     }
+  }
+
+  private func save(_ name: String, ext: String) {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = name + "." + ext
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    do {
+      guard let source = Bundle.main.url(forResource: name, withExtension: ext)
+      else { throw Problem("Open the packaged Floppy app to export the plugin.") }
+      try fm.copyItem(at: source, to: url)
+      problem = nil
+      reveal(url)
+    } catch { problem = error.localizedDescription }
   }
 }
 
@@ -181,6 +213,7 @@ struct AgentSetup: View {
   @Local var client = ""
   @Local var root: URL?
   @Local var names = false
+  @Local var details = false
   @Local var target: UUID?
   @Local var configuration = ""
   @Local var error = ""
@@ -200,8 +233,8 @@ struct AgentSetup: View {
           icon: Page.agents.icon, color: FloppyStyle.slate)
         if configuration.isEmpty {
           Picker("Connection", selection: $desktop) {
-            Text("Claude, Cursor or other MCP client").tag(false)
-            Text("ChatGPT Desktop or Codex").tag(true)
+            Text("Manual MCP configuration").tag(false)
+            Text("Desktop plugin").tag(true)
           }.pickerStyle(.segmented).labelsHidden()
           if desktop {
             Text(
@@ -224,13 +257,18 @@ struct AgentSetup: View {
             }
           }
           Toggle("Allow filenames", isOn: $names)
+          Toggle("Share types, dates and exact matches", isOn: $details)
+          if details {
+            Text("Each scan compares matching local files from 1 MB among the largest 500. Contents stay on this Mac.")
+              .font(.callout).foregroundStyle(.secondary)
+          }
           Text(
             "The client may send metadata to its provider. File contents, absolute paths and secrets are excluded from the protocol. Grant one client at a time."
           ).foregroundStyle(.secondary)
         } else if desktop {
           DesktopPluginExport()
           Text(
-            "Save the local plugin and open Setup.txt for installation steps. Choose the ZIP for hosts that accept portable plugins. Approve a session only when you requested it."
+            "For Codex, save the local plugin and open Setup.txt. For Claude Desktop, open Floppy.mcpb. Choose ZIP for compatible hosts. Approve only sessions you requested."
           )
           Text(
             "Availability depends on the host and workspace. Cloud chats cannot start this local helper."
@@ -255,7 +293,7 @@ struct AgentSetup: View {
               let grant = try AgentGrant(
                 name: desktop ? "Desktop plugin" : client, root: root,
                 destination: m.drives.first { $0.id == target },
-                token: token, names: names, desktopPlugin: desktop)
+                token: token, names: names, desktopPlugin: desktop, cleanupDetails: details)
               let tool = Bundle.main.executableURL!.parent.child("floppy-agent")
               try check(tool.exists, "Use the packaged build to configure a client.")
               if desktop {

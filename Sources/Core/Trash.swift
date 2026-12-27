@@ -16,15 +16,17 @@ public struct RemovalPart: Identifiable {
     self.size = size
   }
 
-  public static func files(_ items: [Item], root: URL, knownSync: [URL]) throws -> [RemovalPart] {
+  public static func files(_ items: [Item], root: URL, knownSync: [URL], reviewedLocalMove: Bool = false) throws -> [RemovalPart] {
     try items.map { item -> RemovalPart in
       try check(
-        item.url.within(root) && item.stamp.matches(item.url) && eligibleForTrash(item.url)
+        item.url.within(root) && item.stamp.matches(item.url) && eligibleForTrash(item.url, reviewedLocalMove: reviewedLocalMove)
           && !knownSync.contains { item.url.within($0) } && !item.url.inVault
           && !["Developer", "Caches & logs"].contains(item.category)
           && (try? item.url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true,
         "\(item.name) changed or is protected. Use Finder for managed, synced or special files.")
-      return try RemovalPart(item.url, "File", directory: false, size: item.allocated)
+      let part = try RemovalPart(item.url, "File", directory: false, size: item.allocated)
+      try check(part.stamp == item.stamp, "The file changed during review.")
+      return part
     }
   }
   public func checkCurrent() throws {
@@ -45,6 +47,15 @@ public struct TrashRecord: Identifiable, Codable {
   public var cloudPath: String?
   private var offlineCopy: Receipt?
   private var placeholder: Stamp?
+  public private(set) var measuredBytes: Int64?
+
+  public var presentInTrash: Bool {
+    guard canPutBack, destination.pathComponents.contains(".Trash")
+        || destination.pathComponents.contains(".Trashes"),
+      let current = try? Stamp(destination, directory: directory) else { return false }
+    return current.key == stamp.key && current.modified == stamp.modified && current.nanos == stamp.nanos
+      && (directory || current.size == stamp.size)
+  }
   public var canPutBack: Bool {
     guard restored == nil else { return false }
     // A crash before the atomic exchange leaves the original where it was.
@@ -73,7 +84,7 @@ public struct TrashRecord: Identifiable, Codable {
     let record = TrashRecord(
       original: part.id, destination: target, stamp: part.stamp, parentKey: part.parentKey,
       directory: part.directory, title: title, bundle: bundle, batch: batch, cloudPath: cloudPath,
-      offlineCopy: offlineCopy)
+      offlineCopy: offlineCopy, measuredBytes: part.size)
     do {
       if let copy = offlineCopy {
         try db.transaction {
@@ -118,7 +129,7 @@ public struct TrashRecord: Identifiable, Codable {
     let record = TrashRecord(
       original: part.id, destination: destination, stamp: part.stamp, parentKey: part.parentKey,
       directory: false, title: title, bundle: nil, batch: batch, cloudPath: cloudPath,
-      offlineCopy: nil, placeholder: shortcut)
+      offlineCopy: nil, placeholder: shortcut, measuredBytes: part.size)
     // The recorded destination is fixed before swapping. After a crash the
     // original is either at its original path or at this exact Trash path.
     try db.save(record)

@@ -29,10 +29,21 @@ patch -s "$src/lib/oauthutil/oauthutil.go" < Scripts/cloud-pkce.patch
 patch -s "$src/backend/onedrive/onedrive.go" < Scripts/cloud-onedrive.patch
 patch -s -d "$src" -p1 < Scripts/cloud-vfs.patch
 patch -s -d "$src" -p1 < Scripts/cloud-socket.patch
+cp Scripts/cloud-warm.go "$src/vfs/floppy_warm.go"
 cp Scripts/cloud-live.go "$src/vfs/floppy.go"
+cp Scripts/cloud-pages.go "$src/cmd/serve/nfs/floppy_pages.go"
 cp Scripts/cloud-game.go "$src/vfs/floppy_game.go"
 cp Scripts/cloud-writeback.go "$src/vfs/vfscache/floppy.go"
 cp Scripts/cloud-revisions.go "$src/backend/drive/floppy.go"
+if [[ ${1:-} == --test-browse ]]; then
+    # Only the isolated helper sources and Floppy tests are needed. The
+    # upstream integration suites import every optional storage backend.
+    rm -f "$src/vfs/"*_test.go "$src/cmd/serve/nfs/"*_test.go
+    cp Scripts/cloud-browse_test.go "$src/vfs/floppy_browse_test.go"
+    cp Scripts/cloud-pages_test.go "$src/cmd/serve/nfs/floppy_pages_test.go"
+    (cd "$src" && go test -mod=readonly -run '^TestFloppy(Browse|Quota|Pages)' ./vfs ./cmd/serve/nfs)
+    exit
+fi
 if [[ ${1:-} == --test-game ]]; then
     cp Scripts/cloud-game_test.go "$src/vfs/floppy_game_test.go"
     (cd "$src" && go test -mod=readonly -run '^TestFloppyGame' ./vfs)
