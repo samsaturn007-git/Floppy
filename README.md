@@ -9,8 +9,8 @@
 <p align="center">
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe"><strong>Download EXE</strong></a> &nbsp;·&nbsp;
-  <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#mac-demo">Watch demo</a> &nbsp;·&nbsp;
+  <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
   <a href="#shortcuts">Shortcuts</a>
 </p>
@@ -18,6 +18,42 @@
 **Floppy shows you what’s filling your disk and helps you decide what to keep.** Find the second copy of a photo, sort a folder of scans, or move a finished project to a cloud drive. After copying a file, Floppy reads it back and compares it with the original.
 
 Try a [first restore](#try-a-restore) with the sample files. You can do it offline, without connecting a cloud account.
+
+## Mac demo
+
+Follow Aurora.jpg from Space Map to Restore Files. Choose which of two identical photos to keep, then watch Floppy verify the backup byte by byte.
+
+<p align="center">
+  <a href="https://github.com/samsaturn007-git/Floppy/raw/refs/heads/main/Docs/Media/Floppy-Mac-Demo.mp4"><img src="Docs/Media/mac-demo.webp" width="100%" alt="Floppy finds two copies of Aurora.jpg, backs up the selected photo, and shows the verified copy in Restore Files."></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/samsaturn007-git/Floppy/raw/refs/heads/main/Docs/Media/Floppy-Mac-Demo.mp4"><strong>Download the demo with sound</strong></a> &nbsp;·&nbsp; 24 seconds &nbsp;·&nbsp; 1080p MP4
+</p>
+
+<details>
+<summary>Full Mac tour and walkthrough (48 seconds)</summary>
+
+[![Watch Floppy for Mac compare photos, suggest filenames, connect cloud accounts, verify a copy, and prepare an encrypted share.](Docs/Media/demo.webp)](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-Mac-Tour.mp4)
+
+<p align="center">
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-Mac-Tour.mp4"><strong>Download the full Mac demo with sound</strong></a> &nbsp;·&nbsp; 48 seconds &nbsp;·&nbsp; 1080p &nbsp;·&nbsp; 60 fps
+</p>
+
+The film uses Floppy’s Mac interface with sample files, storage figures, and accounts. The pointer and transitions are animated. The inline preview is silent.
+
+| Time | On screen |
+| --- | --- |
+| 0:00 | The Floppy bird appears over a lake at sunrise. |
+| 0:04 | Overview opens into Space Map. Media occupies the biggest bubble. |
+| 0:10 | Free Up Space finds two copies of Summit.jpg. The review marks one to keep. Both remain on disk. |
+| 0:16 | Organize suggests names and folders for three scans. The first suggestion is September Invoice.txt in the Invoices folder. |
+| 0:24 | Cloud Drive shows three accounts mounted in Finder, then opens Add an Account. |
+| 0:32 | Copy & Verify checks Pacific coast.jpg. Restore Files shows the verified copy in Archive. |
+| 0:40 | Sharing opens the encrypted file panel. Send the key separately. |
+| 0:44 | The film closes with the project address and available platforms. |
+
+</details>
 
 ## Features
 
@@ -63,32 +99,6 @@ Try a [first restore](#try-a-restore) with the sample files. You can do it offli
   <a href="Docs/CloudDrive.md#account-setup">Connect an account</a> &nbsp;·&nbsp;
   <a href="Docs/Recovery.md">Recover a vault</a>
 </p>
-
-## Mac demo
-
-[![Watch Floppy for Mac compare photos, suggest filenames, connect cloud accounts, verify a copy, and prepare an encrypted share.](Docs/Media/demo.webp)](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-Mac-Tour.mp4)
-
-<p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0/Floppy-Mac-Tour.mp4"><strong>Download the full Mac demo with sound</strong></a> &nbsp;·&nbsp; 48 seconds &nbsp;·&nbsp; 1080p &nbsp;·&nbsp; 60 fps
-</p>
-
-<details>
-<summary>Read the walkthrough</summary>
-
-The film uses Floppy’s Mac interface with sample files, storage figures, and accounts. The pointer and transitions are animated. The inline preview is silent.
-
-| Time | On screen |
-| --- | --- |
-| 0:00 | The Floppy bird appears over a lake at sunrise. |
-| 0:04 | Overview opens into Space Map. Media occupies the biggest bubble. |
-| 0:10 | Free Up Space finds two copies of Summit.jpg. The review marks one to keep. Both remain on disk. |
-| 0:16 | Organize suggests names and folders for three scans. The first suggestion is September Invoice.txt in the Invoices folder. |
-| 0:24 | Cloud Drive shows three accounts mounted in Finder, then opens Add an Account. |
-| 0:32 | Copy & Verify checks Pacific coast.jpg. Restore Files shows the verified copy in Archive. |
-| 0:40 | Sharing opens the encrypted file panel. Send the key separately. |
-| 0:44 | The film closes with the project address and available platforms. |
-
-</details>
 
 ## Play and build from a cloud folder
 
