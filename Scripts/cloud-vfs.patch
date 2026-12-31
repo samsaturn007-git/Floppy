@@ -267,12 +267,18 @@
  }
  
  // Items are a slice of *Item ordered by ATime
-@@ -212,18 +213,24 @@
+@@ -211,19 +212,39 @@
+ //
  // call with the lock held
  func (item *Item) _save() (err error) {
++	return item._writeMeta(item.info.Dirty)
++}
++
++func (item *Item) _writeMeta(durable bool) (err error) {
  	osPathMeta := item.c.toOSPathMeta(item.name) // No locking in Cache
 -	out, err := os.Create(osPathMeta)
-+	// Keep the previous complete record until the replacement is closed.
++	// Clean range metadata is expendable. Fully flush dirty checkpoints
++	// and the transition back to clean without stalling cache-only reads.
 +	// Stage outside the tree that is scanned for pending saves.
 +	out, err := os.CreateTemp(filepath.Dir(item.c.metaRoot), ".floppy-meta-*")
  	if err != nil {
@@ -283,6 +289,9 @@
  	encoder := json.NewEncoder(out)
  	encoder.SetIndent("", "\t")
  	err = encoder.Encode(item.info)
++	if err == nil && durable {
++		err = floppyStage(out)
++	}
 +	closeErr := out.Close()
  	if err != nil {
  		return fmt.Errorf("vfs cache item: failed to encode metadata: %w", err)
@@ -291,11 +300,17 @@
 +	if closeErr != nil {
 +		return closeErr
 +	}
-+	return os.Rename(out.Name(), osPathMeta)
++	if err := os.Rename(out.Name(), osPathMeta); err != nil {
++		return err
++	}
++	if !durable {
++		return nil
++	}
++	return floppyCommit(osPathMeta)
  }
  
  // truncate the item to the given size, creating it if necessary
-@@ -648,17 +655,28 @@
+@@ -648,17 +669,31 @@
  		return fmt.Errorf("vfs cache: failed to find cache file: %w", err)
  	}
  
@@ -322,6 +337,9 @@
  		unlockMutexForCall(&item.mu, func() {
 -			o, err = operations.Copy(ctx, item.c.fremote, o, name, cacheObj)
 +			o, conflict, err = floppyStore(ctx, item.c.fremote, o, name, base, cacheObj, revision, remember)
++			if err == nil && conflict {
++				err = floppyRecordConflict(ctx, item.c.metaRoot, name, cacheObj)
++			}
  		})
  		if err != nil {
 -			if errors.Is(err, fs.ErrorCantUploadEmptyFiles) {
@@ -331,7 +349,7 @@
  			return fmt.Errorf("vfs cache: failed to transfer file from cache to remote: %w", err)
  		}
  		item.o = o
-@@ -677,11 +695,20 @@
+@@ -677,11 +712,20 @@
  		item.mu.Lock()
  	}
  
@@ -345,15 +363,34 @@
 +	}
  	// Show item is clean and is eligible for cache removal
  	item.info.Dirty = false
- 	err = item._save()
- 	if err != nil {
+-	err = item._save()
+-	if err != nil {
 -		fs.Errorf(item.name, "vfs cache: failed to write metadata file: %v", err)
++	err = item._writeMeta(true)
++	if err != nil {
 +		item.info = uploaded
 +		return fmt.Errorf("vfs cache: failed to record upload: %w", err)
  	}
  
  	return nil
-@@ -925,9 +952,8 @@
+@@ -712,0 +757,6 @@
++		if item.info.Dirty && item.fd != nil {
++			if err := floppyStage(item.fd); err != nil {
++				return err
++			}
++			return item._save()
++		}
+@@ -811,0 +862,4 @@
++		if item.info.Dirty {
++			checkErr(floppyStage(item.fd))
++			checkErr(floppySyncDirectory(filepath.Dir(item.fd.Name())))
++		}
+@@ -818,0 +873,4 @@
++	if item.info.Dirty && err != nil {
++		// Do not retire or hand off a save whose durable close failed.
++		return err
++	}
+@@ -925,9 +983,8 @@
  					fs.Debugf(item.name, "vfs cache: remote object has changed but local object modified - keeping it (remote fingerprint %q != cached fingerprint %q)", remoteFingerprint, item.info.Fingerprint)
  				}
  			}
@@ -365,7 +402,7 @@
  			item.info.Fingerprint = remoteFingerprint
  		}
  		item.info.Size = o.Size()
-@@ -1344,7 +1370,9 @@
+@@ -1344,7 +1401,9 @@
  func (item *Item) setModTime(modTime time.Time) {
  	// defer log.Trace(item.name, "modTime=%v", modTime)("")
  	item.mu.Lock()
@@ -376,6 +413,13 @@
  	item._setModTime(modTime)
  	item.info.ModTime = modTime
  	err := item._save()
+--- a/vfs/vfscache/item.go
++++ b/vfs/vfscache/item.go
+@@ -990 +990,3 @@
+-		item.info.Size = o.Size()
++		if !item.info.Dirty {
++			item.info.Size = o.Size()
++		}
 --- a/backend/combine/combine.go
 +++ b/backend/combine/combine.go
 @@ -1195,3 +1195,12 @@
@@ -408,10 +452,137 @@
 @@ -257,1 +262,8 @@
 -func (fh *ReadFileHandle) readAt(p []byte, off int64) (n int, err error) {
 +func (fh *ReadFileHandle) readAt(p []byte, off int64) (int, error) {
-+	if gameStream && fh.file.VFS().Opt.ReadOnly && !fh.sizeUnknown && off >= 0 {
-+		return fh.gameReadAt(p, off)
++	if (gameStream && fh.file.VFS().Opt.ReadOnly || finderStream && fh.size > gameBlockSize) && !fh.sizeUnknown && off >= 0 {
++		return fh.windowReadAt(p, off)
 +	}
 +	return fh.sourceReadAt(p, off)
 +}
 +
 +func (fh *ReadFileHandle) sourceReadAt(p []byte, off int64) (n int, err error) {
+--- a/vfs/file.go
++++ b/vfs/file.go
+@@ -238,0 +239,18 @@
++	// Editors often create a temporary sibling, then rename it onto the
++	// file they opened. Bind that replacement to Finder's known version.
++	// Never bless a newer version by fetching it at write-back time.
++	var replacement fs.Object
++	if oldPath != newPath && d.vfs.cache != nil {
++		resolved, dest, err := destDir.floppyReplacement(newName, !fs.GetConfig(ctx).NoUnicodeNormalization)
++		if err != nil {
++			return err
++		}
++		if dest != nil && dest != f {
++			newPath = path.Join(destDir.Path(), resolved+strings.TrimPrefix(newCacheName, newName))
++			newName = resolved
++			replacement, _ = dest.DirEntry().(fs.Object)
++		}
++		if d.vfs.cache.DirtyItem(newPath) != nil {
++			return errors.New("destination has a pending edit")
++		}
++	}
+@@ -276,0 +295,3 @@
++			if newObject == nil && replacement != nil {
++				newObject = replacement
++			}
+@@ -278 +299 @@
+-				fs.Infof(f.Path(), "File.Rename failed in Cache: %v", err)
++				return fmt.Errorf("could not preserve the renamed cache entry: %w", err)
+--- a/vfs/vfscache/item.go
++++ b/vfs/vfscache/item.go
+@@ -1647,0 +1648,4 @@
++	if err == nil && item.info.Dirty && newObj != nil {
++		// Persist the destination baseline across a restart before upload.
++		err = item._save()
++	}
+--- a/fs/fshttp/http.go
++++ b/fs/fshttp/http.go
+@@ -730,0 +731,3 @@
++	if err = floppyBeforeRequest(); err != nil {
++		return nil, err
++	}
+@@ -734,0 +738 @@
++	floppyHTTPResult(traceReq, resp, err)
+--- a/vfs/vfs.go
++++ b/vfs/vfs.go
+@@ -387,1 +387,1 @@
+-		cache, err := vfscache.New(ctx, vfs.f, &vfs.Opt, vfs.AddVirtual)
++		cache, err := vfscache.New(ctx, vfs.f, &vfs.Opt, vfs.floppyReloadEntry)
+@@ -951,1 +951,10 @@
+-func (vfs *VFS) AddVirtual(remote string, size int64, isDir bool) (err error) {
++func (vfs *VFS) AddVirtual(remote string, size int64, isDir bool) error {
++	_, err := vfs.floppyReloadEntry(remote, size, isDir)
++	return err
++}
++
++// A restored virtual file must learn its committed object. Otherwise a
++// Finder open before the listing refresh sees a nil object, invalidates
++// the clean cache as remotely deleted and can return zero-filled bytes.
++func (vfs *VFS) floppyReloadEntry(remote string, size int64, isDir bool) (vfscache.StoreFn, error) {
++	var err error
+@@ -962,5 +971,15 @@
+-	if err != nil {
+-		return err
+-	}
+-	dir.AddVirtual(leaf, size, isDir)
+-	return nil
++	if err != nil {
++		return nil, err
++	}
++	dir.AddVirtual(leaf, size, isDir)
++	if isDir {
++		return nil, nil
++	}
++	dir.mu.RLock()
++	file, ok := dir.items[leaf].(*File)
++	dir.mu.RUnlock()
++	if !ok {
++		return nil, os.ErrInvalid
++	}
++	// Never reinsert a removed or renamed entry into its old directory.
++	return file.setObjectNoUpdate, nil
+--- a/vfs/vfscache/cache.go
++++ b/vfs/vfscache/cache.go
+@@ -74,1 +74,1 @@
+-type AddVirtualFn func(remote string, size int64, isDir bool) error
++type AddVirtualFn func(remote string, size int64, isDir bool) (StoreFn, error)
+@@ -910,3 +910,3 @@
+-func (c *Cache) AddVirtual(remote string, size int64, isDir bool) error {
+-	if c.avFn == nil {
+-		return errors.New("no AddVirtual function registered")
++func (c *Cache) AddVirtual(remote string, size int64, isDir bool) (StoreFn, error) {
++	if c.avFn == nil {
++		return nil, errors.New("no AddVirtual function registered")
+--- a/vfs/vfscache/item.go
++++ b/vfs/vfscache/item.go
+@@ -930,15 +930,16 @@
+-	// close the file to execute the writeback if needed
+-	err = item.Close(nil)
+-	if err != nil {
+-		return err
+-	}
+-	// put the file into the directory listings
+-	size, err := item._getSize()
+-	if err != nil {
+-		return fmt.Errorf("reload: failed to read size: %w", err)
+-	}
+-	err = item.c.AddVirtual(item.name, size, false)
+-	if err != nil {
+-		return fmt.Errorf("reload: failed to add virtual dir entry: %w", err)
+-	}
+-	return nil
++	// Register before Close can start writeback. Always close and requeue
++	// even if the parent directory is unavailable during offline startup.
++	item.mu.Lock()
++	size, err := item._getSize()
++	item.mu.Unlock()
++	var stored StoreFn
++	if err == nil {
++		stored, err = item.c.AddVirtual(item.name, size, false)
++	}
++	if closeErr := item.Close(stored); closeErr != nil {
++		return closeErr
++	}
++	if err != nil {
++		return fmt.Errorf("reload: failed to register pending save: %w", err)
++	}
++	return nil

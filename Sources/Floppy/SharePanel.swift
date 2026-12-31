@@ -25,10 +25,12 @@ struct SharePanel: View {
   @Local private var cloud = CloudForm()
   @Local private var plain = false
   init(
-    cloud: Bool = false, resumable: Bool = false, receiving: Bool = false,
+    file: Item? = nil, cloud: Bool = false, resumable: Bool = false, receiving: Bool = false,
     onBack: (() -> Void)? = nil
   ) {
     self.onBack = onBack
+    _source = State(initialValue: file?.url)
+    _selectedStamp = State(initialValue: file?.stamp)
     _send = State(initialValue: !receiving)
     _resumeDownload = State(initialValue: receiving && resumable)
     _remote = State(initialValue: cloud)
@@ -361,7 +363,7 @@ struct SharePanel: View {
       }
     } else {
       Text(
-        "The recipient needs access to this file. Grant read access through the server or send the encrypted file separately."
+        "The recipient needs access to this file. Anyone with the file and key can read it. Revoking server access cannot recall copies."
       )
     }
     if send {

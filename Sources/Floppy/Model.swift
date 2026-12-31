@@ -8,15 +8,25 @@ enum Page: String, CaseIterable, Identifiable {
   case spaceMap = "Space Map"
   case clean = "Free Up Space"
   case apps = "Applications"
-  case organize = "Organize"
+  case organize = "Files"
   case agents = "Agents"
   case automations = "Automations"
   case shared = "Sharing"
   case cloudDrive = "Cloud Drive"
   case activity = "Activity"
   case deleted = "Recently Deleted"
+  static let primary: [Page] = [.overview, .clean, .organize, .cloudDrive, .activity]
+  static let tools: [Page] = [.apps, .automations, .agents]
+  func sidebarPage(pinMap: Bool) -> Page {
+    switch self {
+    case .spaceMap: pinMap ? .spaceMap : .clean
+    case .shared: .organize
+    case .deleted: .activity
+    default: self
+    }
+  }
   static let navigationOrder: [Page] = [
-    .overview, .spaceMap, .clean, .organize, .shared, .cloudDrive, .activity, .deleted, .apps, .automations,
+    .overview, .clean, .organize, .cloudDrive, .activity, .spaceMap, .shared, .deleted, .apps, .automations,
     .agents,
   ]
   var id: String { rawValue }
@@ -26,7 +36,7 @@ enum Page: String, CaseIterable, Identifiable {
     case .spaceMap: "circle.hexagongrid"
     case .clean: "doc.text.magnifyingglass"
     case .apps: "square.grid.2x2"
-    case .organize: "folder.badge.gearshape"
+    case .organize: "folder"
     case .agents: "point.3.connected.trianglepath.dotted"
     case .automations: "bolt.horizontal.circle"
     case .shared: "square.and.arrow.up"
@@ -43,7 +53,7 @@ enum Route: Hashable {
 enum Panel: String, Identifiable {
   case connect, review, finderOrganize, restore, restoreSource, restoreCloud, restoreNetwork, help,
     create, rule,
-    network, cloud
+    network, cloud, tools, utilities, releasePilot
   static let navigationOrder: [Page] = [
     .overview, .spaceMap, .clean, .organize, .shared, .cloudDrive, .activity, .deleted, .apps, .automations,
     .agents,
@@ -66,7 +76,7 @@ func choose(_ prompt: String, directories: Bool = true, files: Bool = false, mul
   defer { window?.makeKeyAndOrderFront(nil) }
   return panel.runModal() == .OK ? panel.urls : []
 }
-func confirm(_ title: String, _ info: String, _ action: String, destructive: Bool = false) -> Bool {
+func confirm(_ title: String, _ info: String, _ action: String, destructive: Bool = false, cancelDefault: Bool = false) -> Bool {
   let alert = NSAlert()
   alert.messageText = title
   if info.count > 480 || info.split(separator: "\n").count > 7 {
@@ -91,7 +101,7 @@ func confirm(_ title: String, _ info: String, _ action: String, destructive: Boo
   let accept = alert.addButton(withTitle: action)
   accept.hasDestructiveAction = destructive
   let cancel = alert.addButton(withTitle: "Cancel")
-  if destructive {
+  if destructive || cancelDefault {
     accept.keyEquivalent = ""
     cancel.keyEquivalent = "\r"
   }
@@ -173,8 +183,37 @@ final class Control: @unchecked Sendable {
 
 @MainActor final class Model: ObservableObject {
   static let shared = Model()
+  private struct Visit {
+    let route: Route
+    let query, filter: String
+    let revision: Int
+    let selection: Set<URL>
+  }
+  private var visits = [Visit]()
+  private var navigatingBack = false
+  var canGoBack: Bool { !visits.isEmpty }
+  func goBack() {
+    while let visit = visits.popLast() {
+      if case .drive(let id) = visit.route, !drives.contains(where: { $0.id == id }) { continue }
+      navigatingBack = true
+      route = visit.route
+      navigatingBack = false
+      if scanRevision == visit.revision {
+        query = visit.query
+        fileFilter = visit.filter
+        selected = visit.selection
+      }
+      break
+    }
+  }
+
   @Published var route: Route? = .page(.overview) {
     didSet {
+      if let oldValue, oldValue != route, !navigatingBack {
+        visits.append(Visit(route: oldValue, query: query, filter: fileFilter,
+                            revision: scanRevision, selection: selected))
+        if visits.count > 32 { visits.removeFirst() }
+      }
       if route != .page(.spaceMap) { initialMapGroup = nil }
       query = ""
       selected = []
@@ -188,14 +227,62 @@ final class Control: @unchecked Sendable {
       }
     }
   }
+  enum ToolPage: String, CaseIterable { case actions = "Quick Actions", find = "Find", shelf = "Shelf" }
+  var toolPage = ToolPage.actions
+  var toolURLs = [URL]()
+  var dropReview: String?
+  var afterTools: (() -> Void)?
+  @Published var shelf = [ShelfEntry]()
+  func openTools(_ urls: [URL] = [], page: ToolPage = .actions) {
+    guard panel == nil, !welcome, idle else { return }
+    toolURLs = urls
+    toolPage = page
+    panel = .tools
+  }
+  func showTools(_ urls: [URL] = [], page: ToolPage = .actions) {
+    if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) {
+      if window.isMiniaturized { window.deminiaturize(nil) }
+      window.makeKeyAndOrderFront(nil)
+    } else { DesktopPresence.shared.reopenWorkspace() }
+    NSApp.activate(ignoringOtherApps: true)
+    openTools(urls, page: page)
+  }
+  func updateShelf(_ files: [Item], replacing: UUID? = nil) throws {
+    guard let journal else { throw Problem("Shelf storage unavailable.") }
+    let entries = try files.map { try ShelfEntry($0, id: replacing ?? UUID(), excluded: storageExclusions) }
+    try journal.transaction {
+      var known = try journal.load(ShelfEntry.self)
+      if let replacing { known.removeAll { $0.id == replacing } }
+      for entry in entries {
+        if known.contains(where: { $0.stamp.key == entry.stamp.key }) {
+          try check(replacing == nil, "This file is already on the shelf.")
+          continue
+        }
+        try journal.save(entry)
+        known.append(entry)
+      }
+    }
+    shelf = try journal.load(ShelfEntry.self).reversed()
+  }
   @Published var panel: Panel?
   @Published var alert: String?
   @Published var notice: String?
   @Published var query = ""
-  @Published var drives = [Location]()
+  @Published var drives = [Location]() {
+    didSet {
+      if oldValue.filter({ $0.sync || $0.vault }).map(\.url) != drives.filter({ $0.sync || $0.vault }).map(\.url) {
+        refreshIdeas()
+      }
+    }
+  }
+  var connectedFolders = [URL]() {
+    didSet { if oldValue != connectedFolders { refreshIdeas() } }
+  }
   @Published var receipts = [Receipt]()
   @Published var pending = [Pending]()
+  @Published var cleanupReceipt: CleanupReceipt?
   @Published var summary: ScanSummary?
+  @Published var scanChange: ScanHistory.Comparison?
   @Published var apps = [Installed]()
   @Published var checkingApps = false
   @Published var appsChecked = 0
@@ -265,6 +352,27 @@ final class Control: @unchecked Sendable {
   @Published var cacheSchedule = CacheSchedule()
   @Published var editingSchedule = false
   @Published var skipped = 0
+  @Published var cloudRemovals = [CloudRemoval]()
+  @Published var placementControl = PlacementControl()
+  @Published var roomPolicy = RoomPolicy() {
+    didSet { if oldValue.ignored != roomPolicy.ignored { refreshIdeas() } }
+  }
+  var pins: [Receipt] { receipts.filter { $0.kind == "Offline" } }
+  var roomPins: Set<URL> {
+    Set(pins.flatMap { [$0.source, $0.target] } + placements.filter { !$0.finished }.map(\.source))
+  }
+  @Published var placements = [CloudPlacement]()
+  @Published var archivePauses = [ArchivePause]()
+  func archivePause(_ account: UUID) -> ArchivePause? {
+    archivePauses.first { $0.account == account }
+  }
+  var outstandingPlacements: Int { placements.lazy.filter { !$0.finished }.count }
+  func updatePlacement(_ row: CloudPlacement) {
+    guard busy != nil else { return }
+    if let index = placements.firstIndex(where: { $0.id == row.id }) {
+      if placements[index].changed <= row.changed { placements[index] = row }
+    } else { placements.insert(row, at: 0) }
+  }
   @Published var trashRecords = [TrashRecord]()
   @Published var trashRevision = 0
   @Published var emptyingTrash = false
@@ -367,15 +475,30 @@ final class Control: @unchecked Sendable {
         state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
       journal = db
       summary = try db.load(ScanSummary.self).first
+      cleanupReceipt = try db.load(CleanupReceipt.self).first
       cacheDeletions = try db.load(CacheDeletion.self)
+      cloudRemovals = try db.load(CloudRemoval.self)
+      placementControl = try PlacementControl.load(db)
+      roomPolicy = try RoomPolicy.load(db)
+      placements = try db.load(CloudPlacement.self)
+      archivePauses = try db.load(ArchivePause.self)
       trashRecords = try db.load(TrashRecord.self).filter(\.canPutBack)
       appArchives = try db.load(AppArchive.self)
       preferences = try db.load(PreferencePlan.self)
       jobs = try db.load(FolderJob.self)
-      if let schedule = try db.load(CacheSchedule.self).first { cacheSchedule = schedule }
+      if var schedule = try db.load(CacheSchedule.self).first {
+        if schedule.enabled && schedule.approval == nil {
+          schedule.enabled = false
+          schedule.records.insert(.init(date: Date(), message: "Paused · review older cleanup rules before enabling."), at: 0)
+          schedule.records = Array(schedule.records.prefix(20))
+          try db.save(schedule)
+        }
+        cacheSchedule = schedule
+      }
       if let options = try db.load(ScanOptions.self).first { scanOptions = options }
       interrupted = try db.load(MoveIntent.self)
       drives = try db.load(Location.self)
+      shelf = try db.load(ShelfEntry.self).reversed()
       receipts = try db.load(Receipt.self)
       pending = try db.load(Pending.self)
     } catch { alert = error.localizedDescription }
@@ -404,15 +527,25 @@ final class Control: @unchecked Sendable {
     guard let journal else {
       throw Problem("Local journal unavailable. Check Application Support permissions.")
     }
+    let previousPins = roomPins
+    let previousFolders = pinnedFolders
+    shelf = try journal.load(ShelfEntry.self).reversed()
     receipts = try journal.load(Receipt.self)
+    cleanupReceipt = try journal.load(CleanupReceipt.self).first
     pending = try journal.load(Pending.self)
     cacheDeletions = try journal.load(CacheDeletion.self)
+    cloudRemovals = try journal.load(CloudRemoval.self)
+    placementControl = try PlacementControl.load(journal)
+    roomPolicy = try RoomPolicy.load(journal)
+    placements = try journal.load(CloudPlacement.self)
+    archivePauses = try journal.load(ArchivePause.self)
     trashRecords = try journal.load(TrashRecord.self).filter(\.canPutBack)
     appArchives = try journal.load(AppArchive.self)
     preferences = try journal.load(PreferencePlan.self)
     jobs = try journal.load(FolderJob.self)
     interrupted = try journal.load(MoveIntent.self)
     drives = try journal.load(Location.self)
+    if roomPins != previousPins || pinnedFolders != previousFolders { refreshIdeas() }
   }
   func run(
     _ label: String, _ body: @escaping (Control, Journal) throws -> String,
@@ -445,6 +578,8 @@ final class Control: @unchecked Sendable {
           done?()
         } catch is CancellationError {
           self.notice = "Cancelled · completed items are in Activity."
+        } catch let failure as ProviderFailure where failure.reason?.temporary == true {
+          self.notice = failure.localizedDescription
         } catch { self.alert = error.localizedDescription }
         self.refresh()
       }
@@ -652,12 +787,13 @@ final class Control: @unchecked Sendable {
     fileFilter = "All"
     personalScan = combined
     macScan = wide
+    scanChange = nil
     selectionRoot = folder
     scan = Scan()
     duplicates = [:]
     selected = []
     if !stay && route != .page(.organize) { route = .page(.clean) }
-    run(wide ? "Scanning this Mac" : combined ? "Scanning personal folders" : "Scanning \(folder.name)") { c, _ in
+    run(wide ? "Scanning this Mac" : combined ? "Scanning personal folders" : "Scanning \(folder.name)") { c, db in
       var completed = false
       defer {
         let interrupted = !completed
@@ -683,6 +819,7 @@ final class Control: @unchecked Sendable {
         throw error
       }
       DispatchQueue.main.async { self.folderPhase = .scanning(0) }
+      let rootStamp = try Stamp(folder, directory: true)
       let started = Date()
       var last = Date.distantPast
       var buffer = [Item]()
@@ -704,20 +841,35 @@ final class Control: @unchecked Sendable {
         }
       }
       try Task.checkCancellation()
-      completed = true
+      let snapshot = try ScanHistory.Snapshot(root: rootStamp, mode: wide ? "mac" : combined ? "personal" : "folder",
+        exclusions: exclusions, scan: result, inaccessible: scope?.skipped.count ?? 0)
+      try check(try Stamp(folder, directory: true).key == rootStamp.key, "The scan folder changed. Scan again.")
+      try Task.checkCancellation()
       let metrics = ScanSummary(
         count: result.files.count, skipped: result.skipped,
         milliseconds: Int(Date().timeIntervalSince(started) * 1000))
+      var comparison: ScanHistory.Comparison?
+      var historyFailed = false
+      do {
+        var history = try db.load(ScanHistory.self).first ?? ScanHistory()
+        comparison = history.record(snapshot)
+        try db.transaction {
+          try db.save(history)
+          try db.save(metrics)
+        }
+      } catch { historyFailed = true }
+      completed = true
+      let change = comparison
       DispatchQueue.main.async {
         self.endFolderAccess()
+        self.scanChange = change
         self.scan = result
         if let scope {
           if !scope.skipped.isEmpty { self.folderIssue = "Skipped folders · " + scope.skipped.joined(separator: ", ") }
         } else if !wide { self.rememberFolder(folder) }
         self.summary = metrics
-        try? self.journal?.save(metrics)
       }
-      return "\(result.files.count) files found · \(result.skipped) skipped"
+      return "\(result.files.count) files found · \(snapshot.skipped) skipped" + (historyFailed ? " · History unavailable" : "")
     } done: {
       if focus != .copies { self.compareLocalIfRequested() }
       guard let focus, self.route == .page(.clean), self.selectionRoot == folder,
@@ -932,6 +1084,16 @@ final class Control: @unchecked Sendable {
       self.duplicates = [:]
     }
   }
+  func undoOutput(_ r: Receipt) {
+    guard r.createdOutput, r.outputUndone == nil,
+          confirm("Undo this output?", "Move only this unmodified output to Trash.\n" + r.target.path,
+                  "Move to Trash", destructive: true) else { return }
+    let excluded = storageExclusions
+    run("Checking output") { control, db in
+      try r.undoOutput(db, excluded: excluded, progress: control.tick)
+      return "Output moved to Trash · Put Back in Recently Deleted"
+    }
+  }
   func undo(_ r: Receipt) {
     if r.kind != "Organize" {
       restore(r, original: true)
@@ -942,17 +1104,10 @@ final class Control: @unchecked Sendable {
         "Undo organization?",
         "Move \(r.target.path) back to \(r.source.path). Conflicts get a numbered name.", "Undo")
     else { return }
+    let excluded = storageExclusions
     run("Undoing move") { c, db in
-      try check(r.after.matches(r.target), "Changed since move. Kept both paths untouched.")
-      let back = try MoveIntent.move(
-        Item(r.target), to: r.source, db: db, kind: "Undo", progress: c.tick)
-      var previous = r
-      previous.restored = back.target
-      try db.transaction {
-        try db.save(previous)
-        try db.save(back)
-      }
-      return "Moved back to \(back.target.name)"
+      try r.undoMove(db, excluded: excluded, progress: c.tick)
+      return "Moved back · check Activity for the restored path"
     } done: {
       if let root = self.selectionRoot, r.source.within(root) || r.target.within(root) {
         self.startScan(root, stay: true)

@@ -15,7 +15,9 @@ import (
 
 func init() {
 	if pass := os.Getenv("FLOPPY_KEY"); pass != "" {
-		os.Unsetenv("FLOPPY_KEY")
+		if os.Getenv("FLOPPY_UPLOAD_STATE") == "" {
+			os.Unsetenv("FLOPPY_KEY")
+		}
 		if err := config.SetConfigPassword(pass); err != nil {
 			os.Exit(1)
 		}

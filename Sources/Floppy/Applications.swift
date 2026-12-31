@@ -1,5 +1,6 @@
 import Core
 import SwiftUI
+import Security
 
 struct Installed: Identifiable {
   let id: URL
@@ -7,6 +8,7 @@ struct Installed: Identifiable {
   let bundle: String
   let support: [URL]
   let used: Date?
+  var teamID: String?
   var name: String { id.deletingPathExtension().name }
   var running: Bool {
     NSWorkspace.shared.runningApplications.contains { $0.bundleURL?.path == id.path }
@@ -17,6 +19,18 @@ struct Installed: Identifiable {
 }
 
 enum AppInventory {
+  // A matching signing team can reveal shared ownership even when
+  // a vendor uses unrelated bundle identifiers. It only adds protection.
+  static func signingTeam(_ url: URL) -> String? {
+    var code: SecStaticCode?
+    var details: CFDictionary?
+    let flags = SecCSFlags(rawValue: kSecCSSigningInformation)
+    guard SecStaticCodeCreateWithPath(url as CFURL, SecCSFlags(), &code) == errSecSuccess,
+          let code, SecCodeCopySigningInformation(code, flags, &details) == errSecSuccess,
+          let info = details as? [String: Any],
+          let team = info[kSecCodeInfoTeamIdentifier as String] as? String, !team.isEmpty else { return nil }
+    return team
+  }
   static let folders = [
     URL(fileURLWithPath: "/Applications"), fm.homeDirectoryForCurrentUser.child("Applications"),
   ]
@@ -49,7 +63,7 @@ enum AppInventory {
             }
           }
         }
-        apps.append(Installed(id: url, size: nil, bundle: bundle, support: support, used: used))
+        apps.append(Installed(id: url, size: nil, bundle: bundle, support: support, used: used, teamID: signingTeam(url)))
       }
     }
     return apps.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
@@ -164,6 +178,7 @@ enum AppGroup: String, CaseIterable {
 struct AppsPage: View {
   @EnvironmentObject var m: Model
   @Local private var compareCaches = false
+  @Local private var care = false
   @Local private var backup: Installed?
   @Local private var removal: Installed?
   @Local private var order = AppOrder.largest
@@ -229,6 +244,7 @@ struct AppsPage: View {
       HStack {
         Button("Compare Caches…", systemImage: "chart.bar.xaxis") { compareCaches = true }
           .help("Compare cache sizes across installed apps and review closed apps")
+        Button("System Tools…", systemImage: "wrench.and.screwdriver") { care = true }
         Spacer()
         if m.checkingApps {
           ScanIndicator(
@@ -309,6 +325,7 @@ struct AppsPage: View {
         }
       }
     }.padding(22).searchScope("Search apps", available: !m.apps.isEmpty)
+      .sheet(isPresented: $care) { SystemTools(tab: .updates).sheetStyle() }
       .sheet(isPresented: $compareCaches) { MaintenanceView().sheetStyle() }
       .sheet(item: $removal) { app in RemovalReview(app: app).sheetStyle() }
       .sheet(item: $backup) { app in BackupView(application: app).sheetStyle() }
@@ -333,6 +350,7 @@ private struct AppDetails: View {
   @Local private var loading = false
   @Local private var checked = false
   @Local private var measurement: Task<Void, Never>?
+  @Local private var reset = false
   @Local private var selectedPath: URL?
 
   var body: some View {
@@ -341,10 +359,24 @@ private struct AppDetails: View {
       if !a.bundle.isEmpty { Text(a.bundle).foregroundStyle(.secondary) }
       Text("Accessed " + (a.used?.formatted() ?? "unknown") + " · access is not launch history")
         .foregroundStyle(.secondary)
+      Text("Updates · " + AppCare.channel(a) + "   ·   " + (Bundle(url: a.id)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "Version unknown"))
+        .foregroundStyle(.secondary)
+      let helpers = AppCare.helpers(a)
+      if !helpers.isEmpty {
+        Text("Running · " + helpers.joined(separator: ", ") + ". Quit the app and helpers before making changes.")
+          .foregroundStyle(FloppyStyle.amber)
+      }
+      if AppCare.service(a, library: m.home.child("Library")) {
+        Text("Login item or service detected. Use the vendor’s uninstaller.").foregroundStyle(FloppyStyle.amber)
+      }
+      if let related = AppCare.sibling(a, in: m.apps) {
+        Text("\(related.name) may share this vendor’s data. Related files are protected.").foregroundStyle(.secondary)
+      }
       ActionRows {
         Button("Archive Copy…", systemImage: "archivebox") { m.archiveApp(a) }
           .disabled(!a.eligible || m.busy != nil)
-        if a.removable {
+        if a.removable && helpers.isEmpty {
+          Button("Reset or Repair…", systemImage: "wrench") { reset = true }.disabled(m.busy != nil)
           Button("Uninstall & Review Data…", systemImage: "trash", role: .destructive) {
             removal = a
           }
@@ -407,6 +439,7 @@ private struct AppDetails: View {
         .foregroundStyle(.secondary).font(.callout)
       }
     }.padding(.vertical, 8)
+      .sheet(isPresented: $reset) { RemovalReview(app: a, reset: true).sheetStyle() }
       .onDisappear {
         measurement?.cancel()
         loading = false

@@ -1,0 +1,4 @@
+LIBRARY FloppyCommand
+EXPORTS
+  DllGetClassObject PRIVATE
+  DllCanUnloadNow PRIVATE

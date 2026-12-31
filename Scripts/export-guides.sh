@@ -14,6 +14,7 @@ SWIFT
 swift "$work/export.swift" > "$work/guides.js"
 if [[ ${1:-} == --check ]]; then
   cmp "$work/guides.js" Website/guides.js
+  echo "PASS generated website guides match the app catalog"
 else
   cp "$work/guides.js" Website/guides.js
 fi

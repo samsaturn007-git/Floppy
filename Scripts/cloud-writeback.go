@@ -1,12 +1,13 @@
-// Compiled in vfscache. Only the mounted Google Drive path opts into this
-// conflict policy. The standalone transfer commands keep their own semantics.
+// Compiled inside the private Finder helper. Google Drive also audits server revisions.
 package vfscache
 
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/rclone/rclone/backend/drive"
 	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/fshttp"
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/operations"
 )
@@ -158,6 +160,22 @@ func floppyConflict(ctx context.Context, g *drive.Fs, local fs.Object, relative 
 }
 
 func floppyStore(ctx context.Context, remote fs.Fs, old fs.Object, name, base string, local fs.Object, revision string, remember func(string) error) (fs.Object, bool, error) {
+	var accounts map[string]string
+	if json.Unmarshal([]byte(os.Getenv("FLOPPY_ACCOUNT_IDS")), &accounts) != nil {
+		return nil, false, errors.New("missing account for save")
+	}
+	top, _, _ := strings.Cut(name, "/")
+	saveCtx, finish, err := fshttp.FloppySave(ctx, accounts[top])
+	if err != nil {
+		return nil, false, err
+	}
+	obj, conflict, err := floppyCommitSave(saveCtx, remote, old, name, base, local, revision, remember)
+	finish(err)
+	fshttp.FloppyEpoch.Add(1)
+	return obj, conflict, err
+}
+
+func floppyCommitSave(ctx context.Context, remote fs.Fs, old fs.Object, name, base string, local fs.Object, revision string, remember func(string) error) (fs.Object, bool, error) {
 	var g *drive.Fs
 	var relative string
 	if combined, ok := remote.(floppyUpstream); ok {
@@ -169,8 +187,7 @@ func floppyStore(ctx context.Context, remote fs.Fs, old fs.Object, name, base st
 		relative = rel
 	}
 	if g == nil {
-		o, err := operations.Copy(ctx, remote, old, name, local)
-		return o, false, err
+		return floppyStoreFile(ctx, remote, name, base, local)
 	}
 	lock, err := floppyWriteLock(ctx, relative)
 	if err != nil {
@@ -267,4 +284,243 @@ func floppyStore(ctx context.Context, remote fs.Fs, old fs.Object, name, base st
 		return head, true, floppyConflict(ctx, g, local, relative)
 	}
 	return head, false, audit(head)
+}
+
+// A backend without server-side revisions can still detect a changed baseline
+// at writeback. Publish a separate, deterministic sibling in that case. The
+// provider may still lack an atomic conditional update between check and PUT.
+func floppyReadback(ctx context.Context, local, remote fs.Object) (bool, error) {
+	if remote == nil || local.Size() != remote.Size() {
+		return false, nil
+	}
+	expected, err := local.Hash(ctx, hash.SHA256)
+	if err != nil || len(expected) != sha256.Size*2 {
+		return false, errors.New("could not checksum the pending save")
+	}
+	in, err := remote.Open(ctx)
+	if err != nil {
+		return false, err
+	}
+	h := sha256.New()
+	n, readErr := io.Copy(h, in)
+	closeErr := in.Close()
+	if readErr != nil {
+		return false, readErr
+	}
+	if closeErr != nil {
+		return false, closeErr
+	}
+	if n != remote.Size() {
+		return false, errors.New("incomplete readback of uploaded save")
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)) == expected, nil
+}
+
+func floppyStoreFile(ctx context.Context, remote fs.Fs, name, base string, local fs.Object) (fs.Object, bool, error) {
+	lock, err := floppyWriteLock(ctx, name)
+	if err != nil {
+		return nil, false, err
+	}
+	defer lock.Close()
+	current, err := floppyLookup(ctx, remote, name)
+	if err != nil {
+		return nil, false, err
+	}
+	destination := name
+	present := current
+	conflict := current != nil && (base == "" || fs.Fingerprint(ctx, current, true) != base)
+	if conflict {
+		// Lost responses leave this same dirty record behind. Never create a
+		// sibling if the selected path already holds the entire local save.
+		identical, err := floppyReadback(ctx, local, current)
+		if err != nil || identical {
+			return current, false, err
+		}
+		sum, err := local.Hash(ctx, hash.MD5)
+		if err != nil || len(sum) != 32 {
+			return nil, false, errors.New("could not name a conflict copy")
+		}
+		destination = floppyConflictName(name, sum)
+		present, err = floppyLookup(ctx, remote, destination)
+		if err != nil {
+			return nil, false, err
+		}
+		if present != nil {
+			ok, err := floppyReadback(ctx, local, present)
+			if err != nil {
+				return nil, false, err
+			}
+			if !ok {
+				return nil, false, errors.New("conflict name occupied, keeping pending save")
+			}
+			return current, true, nil
+		}
+	}
+	if _, err = operations.Copy(ctx, remote, present, destination, local); err != nil {
+		return nil, false, err
+	}
+	head, err := floppyLookup(ctx, remote, destination)
+	if err != nil {
+		return nil, false, err
+	}
+	match, err := floppyReadback(ctx, local, head)
+	if err != nil {
+		return nil, false, err
+	}
+	if !match {
+		return nil, false, errors.New("online save could not be verified")
+	}
+	if conflict {
+		return current, true, nil
+	}
+	return head, false, nil
+}
+
+// Store conflicts outside the evictable range cache. Treat a failed record
+// write as an incomplete transfer, so retries reconcile the same sibling.
+func floppyRecordConflict(ctx context.Context, metaRoot, name string, local fs.Object) error {
+	sum, err := local.Hash(ctx, hash.MD5)
+	if err != nil || len(sum) != 32 {
+		return errors.New("could not identify the conflict copy")
+	}
+	copyName := floppyConflictName(name, sum)
+	var accounts map[string]string
+	if err := json.Unmarshal([]byte(os.Getenv("FLOPPY_ACCOUNT_IDS")), &accounts); err != nil {
+		return errors.New("could not read conflict account mapping")
+	}
+	top, _, ok := strings.Cut(name, "/")
+	account := accounts[top]
+	if !ok || account == "" {
+		return errors.New("could not identify the account for the conflict copy")
+	}
+	folder := filepath.Join(filepath.Dir(filepath.Dir(metaRoot)), "FloppyConflicts")
+	if err := os.MkdirAll(folder, 0700); err != nil {
+		return err
+	}
+	stat, err := os.Lstat(folder)
+	if err != nil || !stat.IsDir() || stat.Mode().Perm()&0077 != 0 {
+		return errors.New("conflict records require private storage")
+	}
+	record, err := os.CreateTemp(folder, ".record-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(record.Name())
+	err = json.NewEncoder(record).Encode(map[string]string{"original": name, "copy": copyName, "account": account})
+	if err == nil {
+		err = record.Sync()
+	}
+	closeErr := record.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	key := sha256.Sum256([]byte(account + "/" + copyName))
+	if err := os.Rename(record.Name(), filepath.Join(folder, fmt.Sprintf("%x.json", key))); err != nil {
+		return err
+	}
+	return floppySyncDirectory(folder)
+}
+
+func floppySyncDirectory(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return floppyStage(d)
+}
+
+// On Darwin File.Sync calls F_FULLFSYNC. Submit file and directory changes
+// first, then perform a single device flush at the published checkpoint.
+func floppyStage(file *os.File) error {
+	for {
+		err := syscall.Fsync(int(file.Fd()))
+		if !errors.Is(err, syscall.EINTR) {
+			return err
+		}
+	}
+}
+
+func floppyCommit(name string) error {
+	if err := floppySyncDirectory(filepath.Dir(name)); err != nil {
+		return err
+	}
+	record, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer record.Close()
+	return record.Sync()
+}
+
+// FloppyRelease consumes a short-lived request in the private mount directory.
+// Only exact entries already known to this cache can be reclaimed. Reuse the
+// cleaner's lock order and checks for open files, dirty writes and grace timers.
+func (c *Cache) FloppyRelease(request string) {
+	info, err := os.Lstat(request)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return
+	}
+	data, err := os.ReadFile(request)
+	if err != nil {
+		return
+	}
+	defer os.Remove(request)
+	var release struct {
+		Until   int64
+		Entries []struct{ Path, Metadata string }
+	}
+	if json.Unmarshal(data, &release) != nil || len(release.Entries) > 1000 {
+		return
+	}
+	for _, entry := range release.Entries {
+		if left := release.Until - time.Now().Unix(); left < 0 || left > 30 {
+			return
+		}
+		c.floppyReleaseOne(entry.Path, entry.Metadata)
+	}
+}
+
+func (c *Cache) floppyReleaseOne(name, metadata string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	item := c.item[name]
+	if item == nil || item.inUse() || !strings.Contains(name, "/") || strings.HasPrefix(name, ".") || strings.Contains(name, "/.") {
+		return
+	}
+	body, err := os.ReadFile(c.toOSPathMeta(name))
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(body)) != metadata {
+		return
+	}
+	var saved struct{ Dirty *bool }
+	if json.Unmarshal(body, &saved) != nil || saved.Dirty == nil || *saved.Dirty {
+		return
+	}
+	c.removeNotInUse(item, 0, false)
+}
+
+// The cache sweeper runs periodically. Check the actual volume at admission,
+// including before truncating an existing pending edit.
+func floppyReserve(dir string, bytes int64) error {
+	if os.Getenv("FLOPPY_STATUS_DIR") == "" {
+		return nil
+	}
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return err
+	}
+	free := uint64(stat.Bavail) * uint64(stat.Bsize)
+	if bytes < 0 || free < 1<<30 || uint64(bytes) > free-(1<<30) {
+		return syscall.ENOSPC
+	}
+	return nil
+}
+
+// Check before creating a virtual inode. Rejecting just the first WriteAt
+// leaves a new, empty dirty object that can otherwise reach the provider.
+func (c *Cache) FloppyAdmitWrite() error {
+	return floppyReserve(c.metaRoot, 1<<20)
 }

@@ -1,17 +1,7 @@
 import Core
 import SwiftUI
 
-struct ScanOptions: Codable, Identifiable {
-  var id = UUID()
-  var compareLocal = false
-  var minimumMB: Int?
-  var minimumBytes: Int64 { Int64(min(100, max(0, minimumMB ?? 0))) * 1_000_000 }
-  var excluded = Set<String>()
-
-  func excludes(_ url: URL) -> Bool {
-    ScanExclusions(excluded).covers(url.standardizedFileURL.path)
-  }
-
+extension ScanOptions {
   // Avoid dataless files and network drives even for a manually requested
   // scan. The explicit Compare Contents action still has its own confirmation.
   static func candidates(_ items: [Item], root: URL, excluded: Set<String>) throws -> [Item] {
@@ -88,8 +78,23 @@ extension Model {
 
   func applyOptions(_ value: ScanOptions) -> Bool {
     guard let journal, busy == nil else { return false }
-    do { try journal.save(value) } catch { alert = error.localizedDescription; return false }
     let changed = scanOptions.excluded != value.excluded
+    do {
+      try journal.transaction {
+        if changed {
+          try journal.remove(ScanHistory.key)
+          if cacheSchedule.enabled {
+            var paused = cacheSchedule
+            paused.enabled = false
+            paused.approval = nil
+            paused.records.insert(.init(date: Date(), message: "Stopped · scan exclusions changed. Review the schedule."), at: 0)
+            paused.records = Array(paused.records.prefix(20))
+            try journal.save(paused)
+          }
+        }
+        try journal.save(value)
+      }
+    } catch { alert = error.localizedDescription; return false }
     if value.minimumBytes != scanOptions.minimumBytes {
       duplicates = [:]
       compared = false
@@ -97,6 +102,10 @@ extension Model {
     }
     scanOptions = value
     if changed {
+      if cacheSchedule.enabled, let saved = try? journal.entry(CacheSchedule.self, id: cacheSchedule.id) {
+        cacheSchedule = saved
+      }
+      scanChange = nil
       if diskTask != nil { stopStorage() }
       diskUsage = DiskUsage()
       if automaticStorage { measureStorage() }
@@ -184,9 +193,6 @@ struct ScanWelcome: View {
       Toggle("Measure storage across this Mac", isOn: $whole)
       Text("Restricted folders stay unmeasured. Full Disk Access is optional and gives Floppy broad file access. Reopen Floppy after a change.")
         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      Button("Open Full Disk Access…", systemImage: "lock.shield") {
-        NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles")!)
-      }.buttonStyle(.link)
       Toggle("Scan files at launch", isOn: $launch)
       if launch {
         Picker("Files to review", selection: $scope) {
@@ -215,7 +221,7 @@ struct ScanWelcome: View {
           m.welcome = false
           if whole { m.measureStorage() }
           if launch { m.prepareStartupFolder(scope: scope) }
-          if !whole { m.route = .page(.clean) }
+          if !whole && !launch { m.route = .page(.overview) }
         }.buttonStyle(WorkspaceAction())
       }
     }.padding(22).frame(width: 540).interactiveDismissDisabled()

@@ -95,7 +95,7 @@ def run(root,ffmpeg):
         def log_message(self,*args): pass
         def handle(self):
             try: super().handle()
-            except (BrokenPipeError, ConnectionResetError, ssl.SSLEOFError): pass
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLError): pass
         def send(self,status,n):
             self.send_response(status)
             self.send_header('Content-Length',str(n))

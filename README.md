@@ -171,7 +171,15 @@ For an encrypted example, try the [sample vault and recovery kit](Samples/Restor
 
 ## Inside Floppy
 
-[Mac improvement milestones](Docs/Milestones.md)
+[Mac PRD](Docs/PRD-Mac.md) · [Windows PRD](Docs/PRD-Windows.md) · [Competitive research and shared requirements](Docs/ProductResearch.md) · [Build 35 milestones](Docs/Milestones.md)
+
+On Mac, [M5 file search and Quick Actions](Docs/Mac-M5.md) adds on-device text search, Finder Services, a persistent file shelf and reviewed CLI proposals. [M6 local tools](Docs/Mac-M6.md) adds image redaction, PDFs, video and audio conversion, print layouts, QR codes and invoices. [M7 System Tools](Docs/Mac-M7.md) adds file explanations, local history auditing, Docker review, reset and repair, update checks and process monitoring. In M7, schedules default to dry runs. Only verified Go build archives can move automatically, always to Trash.
+
+[M8 Desktop Utilities](Docs/Mac-M8.md) adds opt-in clipboard history and a paste queue, screenshots, color sampling, focus and awake timers, screen cleaning and Music controls. Mail, the Chrome companion and a one-file ClamAV review are separate requests. Open **File → Desktop Utilities** in the Mac development build.
+
+[M9 Release Pilot](Docs/Mac-M9.md) adds a local trial walkthrough, test devices, placement limits and a rollback drill in build 36. Open **File → Release Pilot**. Billing and analytics remain off. The [field and independent review](Docs/Mac-M9-Review.md) is still open.
+
+The development builds add **Quick Actions** for a selected file, **Fit image** for local JPEG copies and a cloud-space comparison in **Free Up Space**. Each PRD includes screenshots, current limits and milestones for the remaining work.
 
 Follow a copy from the [Mac review sheet](Sources/Floppy/Connect.swift) to the [transfer code](Sources/Core/Transfer.swift), or inspect the [Windows file engine](Windows/app/engine.js). Both apps use the [same vault format](Docs/Recovery.md).
 

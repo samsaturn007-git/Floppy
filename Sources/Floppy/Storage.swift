@@ -476,19 +476,22 @@ struct Deleted: View {
   }
 }
 struct History: View {
+  @Local private var systemReceipts = false
   @Local private var showingWeeks = false
   @Local private var filter = ActivityFilter.all
   @Local private var order = StorageOrder.standard
   @Local private var grouping = ActivityGroup.none
   @EnvironmentObject var m: Model
   var body: some View {
-    if m.cacheDeletions.isEmpty && m.receipts.isEmpty && m.pending.isEmpty && m.interrupted.isEmpty && m.trashRecords.isEmpty {
+    if m.cacheDeletions.isEmpty && m.receipts.isEmpty && m.pending.isEmpty && m.interrupted.isEmpty && m.trashRecords.isEmpty && m.placements.isEmpty && m.cloudRemovals.isEmpty {
       StartPanel(
         title: "No activity yet",
         detail:
           "See past copies, recover files or undo a move here. Open a vault to see its private history.",
         identity: .page(.activity)
       ) {
+        Button("System receipts", systemImage: "doc.plaintext") { systemReceipts = true }
+          .sheet(isPresented: $systemReceipts) { SystemTools(tab: .receipts).sheetStyle() }
         Button("Copy Files…", systemImage: "doc.on.doc") {
           m.prepare(choose("Review Copy", files: true, multiple: true))
         }
@@ -511,13 +514,23 @@ struct History: View {
       let deleted = m.cacheDeletions.filter {
         (filter == .all || filter == .trash) && (m.query.isEmpty || $0.title.localizedCaseInsensitiveContains(m.query))
       }
-      let count = matches.count + removed.count + deleted.count
+      let cloud = m.placements.filter {
+        filter == .all && (m.query.isEmpty || $0.source.path.localizedCaseInsensitiveContains(m.query)
+          || $0.path.localizedCaseInsensitiveContains(m.query))
+      }
+      let online = m.cloudRemovals.filter {
+        (filter == .all || filter == .trash) && (m.query.isEmpty || $0.path.localizedCaseInsensitiveContains(m.query)
+          || $0.accountName.localizedCaseInsensitiveContains(m.query))
+      }
+      let count = matches.count + removed.count + deleted.count + cloud.count + online.count
       VStack(alignment: .leading, spacing: 12) {
-        let outstanding = m.pending.count + m.interrupted.count
+        let outstanding = m.pending.count + m.interrupted.count + m.outstandingPlacements
         WorkspaceBanner(
           identity: .page(.activity), title: "\(count) \(count == 1 ? "record" : "records")",
           detail: outstanding == 0 ? "" : "\(outstanding) unfinished")
         HStack {
+          Button("System receipts", systemImage: "doc.plaintext") { systemReceipts = true }
+            .sheet(isPresented: $systemReceipts) { SystemTools(tab: .receipts).sheetStyle() }
           Button("Last Four Weeks", systemImage: "chart.bar") { showingWeeks = true }
             .sheet(isPresented: $showingWeeks) { SpaceHistoryView(monitor: m.space, tab: 1).sheetStyle() }
           Spacer()
@@ -526,6 +539,23 @@ struct History: View {
           ListOptions(filter: $filter, order: $order, grouping: $grouping)
         }
         List {
+          if !online.isEmpty {
+            Section("Online removals") {
+              ForEach(online) { item in
+                VStack(alignment: .leading) {
+                  Text(item.accountName + " / " + item.path).lineLimit(1).truncationMode(.middle)
+                  Text(item.date.formatted() + " · " + bytes(item.size) + " · " + (item.confirmed
+                    ? (item.action == "trash" ? "Check provider Trash for recovery" : "Removed online · recovery may be unavailable")
+                    : "Unconfirmed · check the provider before retrying")).roomDetail()
+                }
+              }
+            }
+          }
+          if !cloud.isEmpty {
+            Section("Cloud transfers") {
+              ForEach(cloud) { row in TransferRow(row: row, hub: .shared) }
+            }
+          }
           ForEach(m.interrupted) { job in
             VStack(alignment: .leading) {
               Text("Interrupted move · " + job.source.name).bold()
@@ -623,7 +653,7 @@ struct History: View {
               if !section.id.isEmpty { Text(section.id) }
             }
           }
-          if count == 0 && (!m.receipts.isEmpty || !m.trashRecords.isEmpty) {
+          if count == 0 && (!m.receipts.isEmpty || !m.trashRecords.isEmpty || !m.placements.isEmpty || !m.cloudRemovals.isEmpty) {
             Button("Show All Activity") {
               m.query = ""
               filter = .all
@@ -639,7 +669,9 @@ struct ReceiptDetails: View {
   let r: Receipt
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      WorkspacePath(title: "From", path: r.source.path)
+      if let sources = r.archiveInputs {
+        ForEach(sources, id: \.self) { WorkspacePath(title: "Included", path: $0.path) }
+      } else { WorkspacePath(title: "From", path: r.source.path) }
       WorkspacePath(title: "To", path: r.target.path)
       Text("SHA-256  " + r.hash).font(.system(.caption, design: .monospaced))
       if r.releaseRequested != nil {
@@ -695,7 +727,12 @@ struct ReceiptDetails: View {
             return "Contents match the recorded digest"
           }
         }
-        if r.kind == "Offline" {
+        if r.createdOutput {
+          if r.outputUndone != nil { Text("Undone · check Recently Deleted") }
+          else { Button("Undo to Trash…") { m.undoOutput(r) } }
+        } else if r.kind == "Verification" {
+          Text("Local checksum only").foregroundStyle(.secondary)
+        } else if r.kind == "Offline" {
           Button("Remove Download…") { m.removePin(r) }
         } else if r.kind == "Organize" {
           if r.restored == nil {

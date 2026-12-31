@@ -44,10 +44,19 @@ public struct TrashRecord: Identifiable, Codable {
   public let bundle: String?
   public let batch: UUID
   public var restored: Date?
+  public private(set) var restoredTo: URL?
   public var cloudPath: String?
   private var offlineCopy: Receipt?
   private var placeholder: Stamp?
   public private(set) var measuredBytes: Int64?
+
+  public var hasCloudShortcut: Bool { cloudPath != nil && placeholder != nil }
+  public func matchesShortcut(to target: URL) -> Bool {
+    guard let placeholder, let current = try? Stamp(original, symbolicLink: true),
+          Self.sameFile(current, placeholder),
+          let path = try? fm.destinationOfSymbolicLink(atPath: original.path) else { return false }
+    return path == target.path
+  }
 
   public var presentInTrash: Bool {
     guard canPutBack, destination.pathComponents.contains(".Trash")
@@ -157,7 +166,20 @@ public struct TrashRecord: Identifiable, Codable {
     }
   }
 
-  public func restore(_ db: Journal) throws {
+  // Only ordinary reviewed files may take a numbered path. App data,
+  // offline snapshots and shortcuts have a specific destination contract.
+  public var numberedTarget: URL? {
+    guard !directory, bundle == nil, offlineCopy == nil, placeholder == nil,
+          restored == nil, original.exists, !original.parent.isSync else { return nil }
+    return original.vacant()
+  }
+
+  public func restore(_ db: Journal, numbered: URL? = nil) throws {
+    if let numbered {
+      try check(numberedTarget == numbered && numbered != original && !numbered.exists,
+                "The alternate location changed. Review the restore again.")
+    }
+    let target = numbered ?? original
     try check(
       destination.pathComponents.contains(".Trash")
         || destination.pathComponents.contains(".Trashes"),
@@ -169,7 +191,7 @@ public struct TrashRecord: Identifiable, Codable {
       replacingShortcut = false
     }
     try check(
-      restored == nil && (!original.exists || replacingShortcut),
+      restored == nil && (!target.exists || replacingShortcut),
       "The original location is occupied. Move the new item first.")
     try check(
       try Stamp(original.parent, directory: true).key == parentKey && !original.parent.inVault,
@@ -191,10 +213,11 @@ public struct TrashRecord: Identifiable, Codable {
       }
       try? fm.removeItem(at: destination)
     } else {
-      try publish(destination, original)
+      try publish(destination, target)
     }
     var updated = self
     updated.restored = Date()
+    updated.restoredTo = target
     if var copy = offlineCopy {
       copy.after = try Stamp(original)
       try db.transaction {

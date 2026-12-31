@@ -12,7 +12,10 @@ function clean_drive_checks() {
     fi
 }
 trap clean_drive_checks EXIT
-if [[ ${1:-} == --google-fixture ]]; then
+if [[ "${1:-}" == --auth-fixture ]]; then
+    helper=$(Scripts/cloud-helper.sh --auth-fixture "$2")
+    fixture="$helper"
+elif [[ "${1:-}" == --google-fixture ]]; then
     helper=$(Scripts/cloud-helper.sh --google-fixture "$2")
     fixture="$helper"
 elif [[ ${1:-} == --packaged ]]; then
@@ -48,7 +51,7 @@ for address in '127.0.0.1:0' "$work/shared/test.sock"; do
     fi
 done
 echo "PASS rejected TCP and shared socket directories"
-swift build --target Core
+swift build -j 2 --target Core
 bin=$(swift build --show-bin-path)
 app="$work/CloudChecks.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
@@ -62,7 +65,24 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 </dict></plist>
 PLIST
-xcrun swiftc -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" \
-    Sources/Floppy/Cloud{Disk,Search,Video,Workspace}.swift Sources/Floppy/DriveWorkspace.swift Scripts/{CloudChecks,FieldChecks,WorkspaceChecks}.swift -o "$app/Contents/MacOS/CloudChecks"
+# Keep compiler time out of timed loopback server scenarios. Cache only the
+# test executable. Each invocation gets its own signed bundle and test ID.
+sources=(Sources/Floppy/Cloud{Disk,Finder,Search,Video,Workspace}.swift Sources/Floppy/DriveWorkspace.swift
+         Scripts/{CloudChecks,FinderChecks,ArchiveChecks,FieldChecks,WorkspaceChecks}.swift)
+executable="$app/Contents/MacOS/CloudChecks"
+cache=""
+if [[ ${FLOPPY_REUSE_CHECKS:-0} == 1 ]]; then
+    key=$({ swiftc -version; shasum -a 256 "$bin/Core.o" "${sources[@]}" Scripts/test-cloud-drive.sh; } | shasum -a 256 | cut -d' ' -f1)
+    cache="$PWD/.build/CloudChecks-$key"
+fi
+if [[ -n "$cache" && -x "$cache" && ! -L "$cache" ]]; then
+    cp "$cache" "$executable"
+else
+    xcrun swiftc -j "${FLOPPY_BUILD_JOBS:-2}" -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" "${sources[@]}" -o "$executable"
+    if [[ -n "$cache" ]]; then
+        cp "$executable" "$work/CachedChecks"
+        mv "$work/CachedChecks" "$cache"
+    fi
+fi
 codesign --force --sign - "$app"
 "$app/Contents/MacOS/CloudChecks" "$helper" "$@"

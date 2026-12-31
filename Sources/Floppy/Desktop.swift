@@ -141,6 +141,8 @@ enum DesktopMode: String, CaseIterable {
 
 struct DesktopOptions: View {
   @AppStorage("tray") var tray = false
+  @AppStorage("optionDrag") private var optionDrag = false
+  @AppStorage("commandKey") private var commandKey = "p"
   @ObservedObject private var presence = DesktopPresence.shared
   var body: some View {
     Picker(selection: Binding(get: { presence.mode }, set: presence.select)) {
@@ -154,6 +156,11 @@ struct DesktopOptions: View {
       .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     Toggle(
       "Show drop tray at the top of the screen", systemImage: "tray.and.arrow.down", isOn: $tray)
+    Toggle("Hold Option during a file drag for Quick Actions", isOn: $optionDrag)
+    Picker("Quick Actions shortcut", selection: $commandKey) {
+      ForEach(["p", "j", "l"], id: \.self) { key in Text("⇧⌘" + key.uppercased()) }
+    }
+    FindShortcut()
     LoginOption()
   }
 }
@@ -190,7 +197,7 @@ struct LoginOption: View {
 
 @MainActor final class DropTray {
   static let shared = DropTray()
-  private var timer: Timer?, panel: NSPanel?, entered: Date?, ignored = false
+  private var timer: Timer?, panel: NSPanel?, entered: Date?, ignored = false, optionPanel = false
   func start() {
     guard timer == nil else { return }
     timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
@@ -200,10 +207,19 @@ struct LoginOption: View {
   func dismiss() {
     panel?.orderOut(nil)
     panel = nil
+    optionPanel = false
     entered = nil
   }
+  static func frame(at point: NSPoint, in bounds: NSRect) -> NSRect {
+    let width = min(bounds.width, 352), height = min(bounds.height, 300)
+    return NSRect(x: max(bounds.minX, min(point.x - width / 2, bounds.maxX - width)),
+                  y: max(bounds.minY, min(point.y - height / 2, bounds.maxY - height)),
+                  width: width, height: height)
+  }
   func update() {
-    guard UserDefaults.standard.bool(forKey: "tray"), NSEvent.pressedMouseButtons & 1 != 0 else {
+    let tray = UserDefaults.standard.bool(forKey: "tray")
+    let option = UserDefaults.standard.bool(forKey: "optionDrag") && NSEvent.modifierFlags.contains(.option)
+    guard tray || option, NSEvent.pressedMouseButtons & 1 != 0 else {
       ignored = false
       dismiss()
       return
@@ -219,6 +235,28 @@ struct LoginOption: View {
     let point = NSEvent.mouseLocation
     guard let screen = NSScreen.screens.first(where: { $0.frame.contains(point) }) else { return }
     let rect = screen.visibleFrame
+    if optionPanel != option && panel != nil { dismiss() }
+    if option {
+      if let panel {
+        if !panel.frame.insetBy(dx: -18, dy: -18).contains(point) { ignored = true; dismiss() }
+        return
+      }
+      guard Model.shared.panel == nil, Model.shared.busy == nil, !Model.shared.welcome,
+        NSPasteboard(name: .drag).types?.contains(.fileURL) == true else { return }
+      let frame = Self.frame(at: point, in: rect)
+      let view = NSPanel(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
+                         backing: .buffered, defer: false)
+      view.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+      view.level = .floating
+      view.backgroundColor = .clear
+      view.isOpaque = false
+      view.hasShadow = true
+      view.contentView = NSHostingView(rootView: OptionDropWheel())
+      view.orderFrontRegardless()
+      optionPanel = true
+      panel = view
+      return
+    }
     let zone = NSRect(
       x: rect.midX - 240, y: rect.maxY - 48, width: 480, height: screen.frame.maxY - rect.maxY + 48)
     guard zone.contains(point) || (panel?.frame.insetBy(dx: -25, dy: -25).contains(point) ?? false)
@@ -295,5 +333,36 @@ struct DropDestinations: View {
     } isTargeted: {
       if $0 { hover = key } else if hover == key { hover = "" }
     }
+  }
+}
+
+struct OptionDropWheel: View {
+  @Local private var hover = ""
+  private let actions = ["Actions", "Copy to", "Move to", "Rename", "ZIP", "Duplicate"]
+  var body: some View {
+    ZStack {
+      Circle().fill(.regularMaterial).frame(width: 274, height: 274)
+      Label("Cancel", systemImage: "xmark").font(.headline)
+        .frame(width: 100, height: 96).contentShape(Circle())
+        .dropDestination(for: URL.self) { _, _ in DropTray.shared.dismiss(); return true }
+      ForEach(Array(actions.enumerated()), id: \.offset) { index, name in
+        let angle = Double(index) * .pi / 3
+        VStack(spacing: 4) {
+          Text(name).font(.headline)
+          Text("Review").font(.caption)
+        }.frame(width: 94, height: 62)
+          .background(hover == name ? FloppyStyle.selected : FloppyStyle.surface,
+                      in: RoundedRectangle(cornerRadius: 14))
+          .dropDestination(for: URL.self) { urls, _ in
+            DropTray.shared.dismiss()
+            Model.shared.dropReview = name
+            Model.shared.showTools(urls)
+            return true
+          } isTargeted: { active in
+            if active { hover = name } else if hover == name { hover = "" }
+          }
+          .offset(x: 122 * sin(angle), y: -112 * cos(angle))
+      }
+    }.frame(width: 352, height: 300)
   }
 }

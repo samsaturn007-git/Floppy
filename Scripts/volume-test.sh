@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-swift build -c release --product Checks
-bin=$(swift build -c release --show-bin-path)
+swift build -j 2 -c release --product Checks
+bin=$(swift build -j 2 -c release --show-bin-path)
 tmp=$(mktemp -d)
 mount="$tmp/mount"
 function remove_test_disk() {
@@ -14,3 +14,7 @@ hdiutil create -size 160m -fs APFS -volname FloppyFixture -type SPARSE "$tmp/fix
 hdiutil attach -nobrowse -mountpoint "$mount" "$tmp/fixture.sparseimage" >/dev/null
 touch "$tmp/attached"
 FLOPPY_TEST_IMAGE="$tmp/fixture.sparseimage" "$bin/Checks" --disk "$mount"
+
+if [[ ${1:-} == --cloud ]]; then
+  FLOPPY_TEST_IMAGE="$tmp/fixture.sparseimage" Scripts/test-cloud-drive.sh --packaged --archive
+fi

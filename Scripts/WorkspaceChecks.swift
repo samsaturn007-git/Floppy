@@ -70,7 +70,13 @@ extension CloudChecks {
     try Data(
       """
       #include <stdio.h>
-      int main(void) { FILE *file = fopen("\(marker.path)", "w"); if (!file) return 1; return fclose(file); }
+      #include <sys/resource.h>
+      int main(void) {
+        if (setpriority(PRIO_PROCESS, 0, 19)) return 1;
+        FILE *file = fopen("\(marker.path)", "w");
+        if (!file) return 1;
+        return fclose(file);
+      }
       """.utf8
     ).write(to: source)
     try job.run(
@@ -101,8 +107,16 @@ extension CloudChecks {
       saved.backups.append(snapshot)
       let reloaded = try JSONDecoder().decode(
         DriveWorkspace.self, from: JSONEncoder().encode(saved))
+      var substituted = reloaded
+      substituted.backups[0] = WorkspaceBackup(
+        id: snapshot.id, account: snapshot.account, providerName: snapshot.providerName, date: snapshot.date,
+        filename: snapshot.filename, archiveHash: "invalid", archiveSize: snapshot.archiveSize, tree: snapshot.tree)
+      try check((try? substituted.restore(snapshot, to: backupDestination, disk: disk, job: job)) == nil,
+                "Accepted a snapshot that no longer matches its saved receipt")
       let result = try reloaded.restore(snapshot, to: backupDestination, disk: disk, job: job)
       if entry.kind == .code {
+        let mode = try fm.attributesOfItem(atPath: result.url.child("test.sh").path)[.posixPermissions]
+        try check((mode as? NSNumber)?.intValue == 0o755, "Restore changed executable permissions")
         try git(result.url, "fsck")
         try git(result.url, "push", "origin", "main")
         try job.run(result.url.child("test-link").path, [], phase: "Test restored executable")
@@ -190,6 +204,7 @@ extension CloudChecks {
     try Data(
       """
       #import <AppKit/AppKit.h>
+      #include <sys/resource.h>
       @interface Game : NSObject <NSApplicationDelegate>
       @end
       @implementation Game
@@ -204,6 +219,7 @@ extension CloudChecks {
       }
       @end
       int main(void) {
+        if (setpriority(PRIO_PROCESS, 0, 19)) return 1;
         Game *game = [Game new];
         [NSApplication sharedApplication].delegate = game;
         [NSApp run];

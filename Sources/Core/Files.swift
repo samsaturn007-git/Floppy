@@ -153,6 +153,9 @@ public func digest(_ u: URL, progress: ProgressHandler = { _, _ in }) throws -> 
 public struct Receipt: Codable, Identifiable {
   public var id = UUID(), time = Date(), source: URL, target: URL, before: Stamp, after: Stamp,
     hash: String
+  public var originalParent: String?
+  public var archiveInputs: [URL]?
+  public var outputUndone: Date?
   public var alias: URL?
   public var releaseRequested: Date?
   public var trashedAt: Date?
@@ -215,12 +218,13 @@ public struct Receipt: Codable, Identifiable {
 }
 public func copyVerified(
   _ source: URL, to proposed: URL, stamp: Stamp, kind: String = "Copy", location: Location? = nil,
-  expected: String? = nil, progress: ProgressHandler = { _, _ in }
+  expected: String? = nil, exact: Bool = false, progress: ProgressHandler = { _, _ in }
 ) throws -> Receipt {
   try check(stamp.matches(source), "Source changed since review. Scan again.")
   try check(location?.connected != false, "Destination disconnected or replaced.")
   try check(!proposed.parent.inVault, "Choose a destination outside the private vault.")
-  let target = proposed.vacant()
+  let target = exact ? proposed : proposed.vacant()
+  try check(!target.exists, "Approved name was taken. Review again.")
   let temp = target.parent.child(".floppy-\(UUID().uuidString).part")
   let free = target.parent.free
   try check(free < 0 || free > stamp.size, "Insufficient free space. Choose another drive.")
@@ -251,6 +255,9 @@ public func copyVerified(
   else { throw Problem("Unable to preserve file metadata.") }
   try output.synchronize()
   try output.close()
+  if exact {
+    try check(try digest(temp, progress: progress) == h, "Staged copy failed verification.")
+  }
   try progress(n, "Publishing")
   try publish(temp, target)
   let final = try Stamp(target)
@@ -281,8 +288,16 @@ private func allowedFileAttributes(_ url: URL, reviewedLocalMove: Bool) -> Bool 
 }
 
 // Apply the same exclusions to individual files and whole cache trees.
-public func protectedCleanupName(_ url: URL) -> Bool {
-  ["pem", "p12", "pfx", "p8", "ppk", "keychain", "keychain-db", "floppykit", "kdbx"]
+public func protectedCleanupName(_ url: URL, includePersonal: Bool = true) -> Bool {
+  if includePersonal {
+    let protected = [".ollama", ".lmstudio", ".codex", ".claude", ".gemini", "huggingface",
+                     "com.docker.docker", "docker.raw", "docker.qcow2", "backups.backupdb",
+                     "mobilesync", "mail downloads", "group containers"]
+    if ["gguf", "safetensors", "mlmodel", "mlpackage"].contains(url.pathExtension.lowercased())
+      || url.pathComponents.contains(where: { protected.contains($0.lowercased()) })
+      || url.path.lowercased().contains("/library/mail/") { return true }
+  }
+  return ["pem", "p12", "pfx", "p8", "ppk", "keychain", "keychain-db", "floppykit", "kdbx"]
     .contains(url.pathExtension.lowercased())
     || ["id_rsa", "id_dsa", "id_ed25519", "id_ecdsa"].contains(url.name.lowercased())
 }

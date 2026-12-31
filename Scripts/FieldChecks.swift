@@ -146,26 +146,30 @@ extension CloudChecks {
     try disk.prepare()
     var client = try NextcloudLogin(server: server + "/index.php/apps/files/files/1?dir=/")
     client.useFixture(LocalLoginTransport.self)
-    let browser = Process()
-    defer { if browser.isRunning { browser.terminate() } }
-    let grant = try await client.authorize { url in
-      do {
-        let pipe = Pipe()
-        browser.executableURL = URL(fileURLWithPath: python)
-        browser.arguments = [login, "--approve"]
-        browser.standardInput = pipe
-        try browser.run()
-        try pipe.fileHandleForWriting.write(contentsOf: Data(url.absoluteString.utf8))
-        try pipe.fileHandleForWriting.close()
-        return true
-      } catch { return false }
+    func authenticate() async throws -> NextcloudLogin.Access {
+      let browser = Process()
+      defer { if browser.isRunning { browser.terminate() } }
+      let grant = try await client.authorize { url in
+        do {
+          let pipe = Pipe()
+          browser.executableURL = URL(fileURLWithPath: python)
+          browser.arguments = [login, "--approve"]
+          browser.standardInput = pipe
+          try browser.run()
+          try pipe.fileHandleForWriting.write(contentsOf: Data(url.absoluteString.utf8))
+          try pipe.fileHandleForWriting.close()
+          return true
+        } catch { return false }
+      }
+      browser.waitUntilExit()
+      try check(
+        browser.terminationStatus == 0 && grant.username == user
+          && grant.appPassword != env["FLOPPY_TEST_PASSWORD"], "Invalid Nextcloud grant.")
+      return grant
     }
-    browser.waitUntilExit()
-    try check(
-      browser.terminationStatus == 0 && grant.username == user
-        && grant.appPassword != env["FLOPPY_TEST_PASSWORD"], "Invalid Nextcloud grant.")
+    let grant = try await authenticate()
     print("PASS real Nextcloud browser consent, pending poll and distinct app password")
-    let account = DriveAccount(name: "Nextcloud", provider: .nextcloud)
+    var account = DriveAccount(name: "Nextcloud", provider: .nextcloud)
     let accounts = try disk.add(
       account, endpoint: grant.endpoint.absoluteString,
       user: grant.username, password: grant.appPassword)
@@ -180,7 +184,7 @@ extension CloudChecks {
     let remote = folder.child(title)
     let one = Data("From Nextcloud".utf8)
     let two = Data("Saved in Finder".utf8)
-    let worker = try disk.start(limit: 1)
+    var worker = try disk.start(limit: 1)
     try check(try Data(contentsOf: remote) == one, "Missing incoming Nextcloud file")
     try two.write(to: remote, options: .atomic)
     let notes = folder.child("Project")
@@ -189,6 +193,9 @@ extension CloudChecks {
     try bytes.write(to: notes.child("Large.bin"))
     try await drain(disk)
     let index = try CloudSearch(disk: disk).refresh(accounts)
+    try check(try DriveCache(root: disk.cache).conflicts.isEmpty, "Spurious Nextcloud conflict after save")
+    try check(index.contains { $0.relative == title && $0.size == two.count },
+      "Nextcloud listing missed the updated text")
     try check(
       index.contains { $0.relative == "Project/Large.bin" && $0.size == bytes.count },
       "Missing Nextcloud listing")
@@ -196,23 +203,105 @@ extension CloudChecks {
     try bytes.write(to: archived)
     let batch = UUID()
     let item = try Item(archived)
-    let path = try disk.upload(item, to: account, batch: batch) { _, _ in }
     let db = try Journal(disk.root.parent.child("History"))
-    let part = try RemovalPart.files([item], root: archived.parent, knownSync: [])[0]
-    let record = try TrashRecord.move(part, title: "Fixture", batch: batch, db: db, cloudPath: path)
-    guard let entry = try db.load(TrashRecord.self).first(where: { $0.id == record }) else {
+    var transfer = try CloudPlacement(file: item, root: archived.parent, batch: batch,
+      account: account.id, accountName: account.name, provider: account.provider.rawValue,
+      move: true, protected: [])
+    try db.save(transfer)
+    try disk.withArchiveLock(account: account) {
+      try transfer.execute(in: db, backend: $0, protected: [])
+    }
+    guard transfer.finished, transfer.verifiedAt != nil, let record = transfer.trashID,
+      let entry = try db.load(TrashRecord.self).first(where: { $0.id == record }) else {
       throw Problem("Missing verified offload receipt")
     }
+    defer { if entry.canPutBack && entry.destination.exists { try? entry.restore(db) } }
     try entry.restore(db)
     try check(try Data(contentsOf: archived) == bytes, "Restored original changed")
+    if let signal = env["FLOPPY_TEST_PAUSE"] {
+      let marker = URL(fileURLWithPath: signal)
+      try check(marker.parent == URL(fileURLWithPath: ca).parent && marker.name == "pause"
+        && marker.parent.name.hasPrefix("floppy-nc-"), "Wrong interruption fixture")
+      let video = archived.parent.child("Mountains.mov")
+      let payload = Data(repeating: 0x37, count: 10 * block)
+        + Data(repeating: 0x56, count: 10 * block) + Data(repeating: 0xe1, count: 13257)
+      try payload.write(to: video)
+      var job = try CloudPlacement(file: Item(video), root: video.parent, batch: UUID(),
+        account: account.id, accountName: account.name, provider: account.provider.rawValue,
+        move: true, protected: [])
+      try db.save(job)
+      do {
+        try disk.withArchiveLock(account: account) { try job.execute(in: db, backend: $0, protected: []) }
+        throw Problem("Second part did not pause")
+      } catch let response as ProviderFailure where response.status == 503 {}
+      let journal = try Journal(disk.root.parent.child("History"))
+      guard var restored = try journal.entry(CloudPlacement.self, id: job.id),
+            restored.resumable, restored.acknowledgedBytes == Int64(10 * block), restored.issue == .waiting,
+            let pause = try journal.load(ArchivePause.self).first?.until else {
+        throw Problem("Missing durable Nextcloud checkpoint")
+      }
+      try fm.removeItem(at: marker)
+      let renewal = try await authenticate()
+      try check(renewal.appPassword != grant.appPassword, "Nextcloud reused its original grant")
+      try disk.suspendForSignIn(account)
+      worker.waitUntilExit()
+      let replacement = try disk.renew(account, endpoint: renewal.endpoint.absoluteString,
+        user: renewal.username, password: renewal.appPassword)[0]
+      try check(replacement.id == job.account && replacement.remote != account.remote,
+                "Signing in again changed the Nextcloud account")
+      account = replacement
+      worker = try disk.start(limit: 1)
+      try CloudPlacement.signedIn(account: account.id, in: journal)
+      try check(try journal.load(ArchivePause.self).first?.until == pause,
+                "New credential bypassed the server deadline")
+      print("PASS Nextcloud obtained a fresh browser grant mid-transfer and preserved its retry deadline")
+      try await Task.sleep(for: .seconds(max(0, pause.timeIntervalSinceNow) + 0.2))
+      try disk.withArchiveLock(account: account) { archive in
+        try restored.execute(in: journal, backend: archive, protected: [], recovering: true, automatic: true)
+        try check(try restored.finished && restored.trashID == nil && archive.acknowledged(restored) == nil
+          && Data(contentsOf: video) == payload && Data(contentsOf: disk.mount.child(restored.path)) == payload,
+          "Resumed Nextcloud copy differs or moved the original")
+      }
+      print("PASS interrupted Nextcloud transfer resumed from a new helper and preserved original")
+    }
     try disk.eject()
     worker.waitUntilExit()
     let fresh = try disk.start(limit: 1)
-    try check(
-      try Data(contentsOf: remote) == two && Data(contentsOf: disk.mount.child(path)) == bytes,
-      "Nextcloud remount read mismatch")
+    try check(try Data(contentsOf: remote) == two, "Edited Nextcloud text changed on remount")
+    try check(try Data(contentsOf: disk.mount.child(transfer.path)) == bytes,
+      "Nextcloud archive changed on remount")
+    try check(disk.testKey != nil && server.hasPrefix("https://127.0.0.1:") && user == "fieldtest",
+              "Expected disposable Nextcloud server")
+    let sibling = "Project/Review-" + UUID().uuidString + ".bin"
+    let copy = folder.child(sibling)
+    try bytes.write(to: copy, options: .withoutOverwriting)
+    try await drain(disk)
+    let candidate = DriveFile(account: account.id, relative: sibling, size: Int64(bytes.count))
+    let keeper = DriveFile(account: account.id, relative: "Project/Large.bin", size: Int64(bytes.count))
+    try check(try disk.compareOnline(candidate, keeper, account: account, operation: DriveRead()),
+              "Equal Nextcloud files compared differently")
+    let reviewed = try disk.reviewRemoval(candidate, account: account)
+    let proof = try disk.verifyKeeper(keeper, for: candidate, account: account, approval: reviewed, operation: DriveRead())
+    try check(reviewed.Action == "delete" && reviewed.Fingerprint.count == 64, "Missing guarded Nextcloud action")
+    try check((try? disk.removeReviewed(candidate, account: account, approval: reviewed, journal: db)) == nil,
+              "Allowed deletion with mounted writer")
+    try Data(repeating: 44, count: bytes.count).write(to: copy)
+    try await drain(disk)
+    try check(try !disk.compareOnline(candidate, keeper, account: account, operation: DriveRead()),
+              "Accepted changed same-size duplicate")
     try disk.eject()
     fresh.waitUntilExit()
+    try check((try? disk.removeReviewed(candidate, account: account, approval: reviewed, journal: db)) == nil,
+              "Stale approval removed a replacement")
+    let changed = try disk.reviewRemoval(candidate, account: account)
+    try check(changed != reviewed, "Changed revision was not detected")
+    try check((try? disk.removeReviewed(candidate, account: account, approval: changed, journal: db, keeper: proof)) == nil,
+              "Reused duplicate proof after a candidate revision changed")
+    try disk.removeReviewed(candidate, account: account, approval: changed, journal: db)
+    let retained = try disk.listing(account)
+    try check(try !retained.contains { $0.Path == sibling } && retained.contains { $0.Path == keeper.relative }
+              && db.load(CloudRemoval.self).filter(\.confirmed).count == 1, "Wrong removal or missing receipt")
+    print("PASS Nextcloud duplicate readback, mounted refusal, changed revision, conditional removal and keeper")
     _ = try disk.remove(account)
     print(
       "PASS Nextcloud encrypted connection, mount, edits, listing, verified offload, Trash, undo, remount and disconnect"

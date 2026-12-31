@@ -41,6 +41,7 @@ struct SpaceMap: View {
   @ReducedMotion private var reduce: Bool
   @Local var group: DiskGroup?
   @Local private var folders = [MapFolder]()
+  @AppStorage("pinSpaceMap") private var pinMap = false
   @Local private var coverage = false
   @Local private var comparing = false
   @Local private var inspecting: MapItem?
@@ -111,7 +112,12 @@ struct SpaceMap: View {
     let names = [diskName] + (group.map { [$0.rawValue] } ?? []) + folders.map { $0.entry.name }
     return HStack(spacing: 9) {
       if atRoot {
-        Tile(icon: "internaldrive.fill", color: Page.spaceMap.scenery.palette.accent, size: 30)
+        Button("Back", systemImage: "chevron.backward") {
+          if m.canGoBack { m.goBack() } else { m.route = .page(.clean) }
+        }.keyboardShortcut("[", modifiers: .command).labelStyle(.iconOnly).help("Back")
+        Button(pinMap ? "Unpin Space Map" : "Pin Space Map", systemImage: pinMap ? "pin.fill" : "pin") {
+          pinMap.toggle()
+        }.labelStyle(.iconOnly).help(pinMap ? "Remove from sidebar" : "Pin to sidebar")
       } else {
         Button {
           go(to: names.count - 2)
@@ -322,6 +328,8 @@ private struct MapDisplay: View {
   let small: Bool
   let reset: () -> Void
   let open: (MapItem) -> Void
+  @AppStorage("spaceMapRectangles") private var rectangles = true
+  @Local private var byName = false
   @Local private var hover: MapItem?
   @ReducedMotion private var reduce: Bool
 
@@ -353,7 +361,9 @@ private struct MapDisplay: View {
         VStack(spacing: 0) {
           headline
           GeometryReader { box in
-            let layout = SpacePacking.frames(data.map { $0.entry.size }, in: box.size)
+            let weights = data.map { $0.entry.size }
+            let layout = rectangles ? Treemap.frames(weights, in: box.size)
+                                    : SpacePacking.frames(weights, in: box.size)
             ZStack(alignment: .topLeading) {
               ForEach(layout.indices, id: \.self) { i in
                 let bubble = data[i]
@@ -364,9 +374,14 @@ private struct MapDisplay: View {
                 Button {
                   open(bubble)
                 } label: {
-                  SpaceBubble(item: bubble, diameter: rect.width, focused: focused)
+                  if rectangles {
+                    MapTile(node: bubble, size: rect.size, focused: focused)
+                  } else {
+                    SpaceBubble(item: bubble, diameter: rect.width, focused: focused)
+                  }
                 }
-                .buttonStyle(.plain).contentShape(Circle())
+                .buttonStyle(.plain).contentShape(rectangles ? AnyShape(Rectangle()) : AnyShape(Circle()))
+                .accessibilityHidden(rect.isEmpty)
                 .opacity(hover == nil || focused ? 1 : 0.59)
                 .onHover { highlight($0, bubble) }
                 .help(bubble.entry.name + " · " + bubble.exact)
@@ -412,7 +427,7 @@ private struct MapDisplay: View {
           Text(hover.exact + " · " + hover.percent(total)).monospacedDigit()
         }
       } else {
-        Label("Select a bubble to explore", systemImage: "cursorarrow.click")
+        Label(rectangles ? "Select a tile to explore" : "Select a bubble to explore", systemImage: "cursorarrow.click")
       }
     }
     .font(.callout).lineLimit(1).minimumScaleFactor(0.8)
@@ -434,14 +449,27 @@ private struct MapDisplay: View {
           Text(categories.isEmpty ? "Contents" : "Categories").font(.headline)
         }
         Spacer()
-        Label("Size", systemImage: "arrow.down").font(.callout.weight(.medium))
-          .foregroundStyle(FloppyStyle.muted)
+        Menu {
+          Picker("Sort", selection: $byName) {
+            Text("Largest first").tag(false)
+            Text("Name").tag(true)
+          }
+        } label: {
+          Label(byName ? "Name" : "Size", systemImage: "arrow.up.arrow.down")
+        }.fixedSize().menuStyle(.borderlessButton).font(.callout)
+        Button(rectangles ? "Show bubbles" : "Show treemap",
+               systemImage: rectangles ? "circle.hexagongrid" : "rectangle.split.2x2") {
+          rectangles.toggle()
+        }.labelStyle(.iconOnly).help(rectangles ? "Show bubbles" : "Show treemap")
       }.padding(.horizontal, small ? 12 : 17).frame(height: 44)
         .background(Page.spaceMap.scenery.palette.accent.opacity(0.07))
       Divider()
       ScrollView {
         LazyVStack(spacing: 0) {
-          ForEach(entries.indices, id: \.self) { index in
+          let indices = byName ? entries.indices.sorted {
+            entries[$0].name.localizedStandardCompare(entries[$1].name) == .orderedAscending
+          } : Array(entries.indices)
+          ForEach(indices, id: \.self) { index in
             row(item(index), height: rowHeight)
           }
         }.padding(small ? 4 : 7)
@@ -581,5 +609,31 @@ private struct SpaceBubble: View {
     .scaleEffect(focused && !reduce ? 1.035 : 1)
     .contentShape(Circle())
     .environment(\.colorScheme, .dark)
+  }
+}
+
+private struct MapTile: View {
+  let node: MapItem
+  let size: CGSize
+  let focused: Bool
+
+  var body: some View {
+    let shape = RoundedRectangle(cornerRadius: min(10, min(size.width, size.height) / 7))
+    ZStack(alignment: .bottomLeading) {
+      shape.fill(node.color.tint.gradient)
+        .overlay(shape.fill(.black.opacity(focused ? 0.20 : 0.39)))
+      if size.width > 58 && size.height > 30 {
+        VStack(alignment: .leading, spacing: 3) {
+          if size.height > 76 || size.width <= 86 { Image(systemName: node.icon).font(.title3) }
+          if size.width > 86 {
+            Text(node.entry.name).font(.headline).lineLimit(1).truncationMode(.middle)
+          }
+          if size.height > 50 {
+            Text(bytes(node.entry.size)).font(.callout).monospacedDigit().lineLimit(1)
+          }
+        }.foregroundStyle(.white).padding(.horizontal, 9).padding(.bottom, 8)
+      }
+    }.overlay(shape.strokeBorder(.white.opacity(focused ? 1 : 0.16), lineWidth: focused ? 2 : 1))
+      .frame(width: max(0, size.width - 3), height: max(0, size.height - 3)).clipped()
   }
 }

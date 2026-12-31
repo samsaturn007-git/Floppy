@@ -9,7 +9,9 @@ struct StorageBanner: View {
 
   private var used: Int64 { max(0, m.capacity - m.free) }
   private var fraction: Double { min(1, Double(used) / Double(max(1, m.capacity))) }
-  private let pine = Page.overview.scenery.palette.shadow
+  @Local private var sample = false
+  @Local private var scope = false
+  private var scanned: Bool { m.selectionRoot != nil && !m.folderLoading }
 
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
@@ -22,16 +24,27 @@ struct StorageBanner: View {
         } else {
           Text("Storage unavailable").font(.title2.weight(.semibold)).padding(.top, 12)
         }
-        actions.padding(.top, short ? 12 : compact ? 16 : 20)
       }
       .frame(width: compact ? 252 : 320, alignment: .leading)
-      .padding(.horizontal, compact ? 20 : 28).padding(.vertical, short ? 12 : compact ? 18 : 24)
+      .padding(.horizontal, compact ? 20 : 28).padding(.vertical, short ? 11 : scanned ? 16 : 24)
       .frame(maxWidth: .infinity, alignment: .leading)
       .foregroundStyle(.white)
       .background(Landscape(scene: Page.overview.scenery, textWidth: compact ? 274 : 352))
-      SystemInfo(compact: compact)
+      .overlay(alignment: .trailing) { RoomEntryPoint(banner: true).padding(.trailing, compact ? 14 : 22) }
+      actions
+      if !short && !scanned {
+        Divider().padding(.horizontal, 18)
+        SystemInfo(compact: compact)
+      }
     }
     .clipShape(shape).card(20)
+    .sheet(isPresented: $sample) { CleanupWalkthrough().sheetStyle() }
+    .confirmationDialog("Scan your personal folders?", isPresented: $scope) {
+      Button("Scan My Files") { m.scanPersonalFiles() }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(LaunchScan.personal.detail + " Floppy skips excluded folders. Scanning leaves your files in place.")
+    }
     .onAppear { m.refreshCapacity() }
     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
     {
@@ -72,33 +85,40 @@ struct StorageBanner: View {
     }
   }
 
-  private var actions: some View {
-    HStack(spacing: 16) {
-      Button {
-        m.route = .page(.clean)
-      } label: {
-        Label("Free Up Space", systemImage: "doc.text.magnifyingglass")
-          .lineLimit(1).accessibilityLabel("Free Up Space")
-          .font(.headline).foregroundStyle(pine).padding(.horizontal, 15).frame(height: 34)
-          .background(.white, in: Capsule())
-      }
-      .help("Review files, caches and system storage")
-      if m.capacity == 0 {
-        Button("Refresh") { m.refreshCapacity() }
-      } else if m.folderLoading && m.selectionRoot == nil {
-        Button("Stop") { m.stopStartupFolder() }
-          .help("Stop checking this folder in Floppy")
+  @ViewBuilder private var actions: some View {
+    HStack(spacing: compact ? 10 : 16) {
+      if scanned {
+        let count = m.ideas.reviewPlan?.items.count ?? 0
+        let top = m.ideas.rankedGroups.first.flatMap { m.ideas.review[$0] == nil ? nil : $0 }
+        if !compact { Tile(icon: "checklist", color: FloppyStyle.jade, size: 36) }
+        VStack(alignment: .leading, spacing: 4) {
+          Text(count > 0 ? bytes(m.ideas.reviewBytes) + " to review" : m.scanTitle)
+            .font(.title3.weight(.semibold)).monospacedDigit()
+          let scope = m.scan.files.count.formatted() + " files · " + m.scan.skipped.formatted() + " skipped"
+          Text(top.map { $0.title + " · " + scope } ?? scope)
+            .font(.callout).foregroundStyle(FloppyStyle.muted)
+        }.lineLimit(1).truncationMode(.middle).accessibilityElement(children: .combine)
+        Spacer(minLength: 0)
+        Button("Choose Folder…", systemImage: "folder.badge.plus") { m.chooseScan() }
+          .labelStyle(CompactLabel(iconOnly: compact)).help("Choose Folder")
+        Button("Free Up Space", systemImage: "checklist") { m.route = .page(.clean) }
+          .buttonStyle(WorkspaceAction())
+      } else if m.folderLoading {
+        ScanIndicator()
+        Text(m.folderPhase?.label ?? "Checking folders…").lineLimit(1)
+        Spacer()
+        Button("Stop") { if m.busy == nil { m.stopStartupFolder() } else { m.cancel() } }
       } else {
-        Button {
-          m.chooseScan()
-        } label: {
-          HStack(spacing: 5) {
-            Text(compact ? "Folder…" : "Scan Folder…").lineLimit(1).minimumScaleFactor(0.85)
-            Image(systemName: "arrow.right").font(.caption.bold())
-          }
-        }
+        Button("Scan My Files", systemImage: "doc.text.magnifyingglass") { scope = true }
+          .buttonStyle(WorkspaceAction())
+          .help(LaunchScan.personal.detail)
+        Button("Choose Folder…", systemImage: "folder") { m.chooseScan() }
+        Spacer(minLength: 0)
+        Button("Try Sample", systemImage: "play.circle") { sample = true }
+          .buttonStyle(.link).foregroundStyle(FloppyStyle.link)
       }
-    }.buttonStyle(.plain).font(.headline).disabled(m.busy != nil)
+    }.controlSize(short ? .regular : .large).disabled(m.busy != nil && !m.folderLoading)
+      .padding(.horizontal, compact ? 15 : 22).padding(.vertical, short ? 10 : 15)
   }
 }
 

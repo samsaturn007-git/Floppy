@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Floppy Tabs</title>
+<link rel="stylesheet" href="popup.css">
+<script src="popup.js" defer></script>
+</head>
+<body>
+<header><h1>Floppy Tabs</h1><button id="access">Show titles…</button></header>
+<p>Review this window locally. Title access also lets Chrome share URLs. Repeated addresses are compared only while this panel is open. You can revoke access here.</p>
+<section>
+  <h2>Current tab</h2>
+  <p id="risk" role="status">Check for editing controls without reading their contents. Some unsaved work is invisible to extensions.</p>
+  <button id="check">Check for possible edits</button>
+</section>
+<p>Save your work first. Use Chrome to close tabs and respond to any prompts.</p>
+<h2 id="count">This window</h2>
+<label for="view">Show</label>
+<select id="view">
+  <option value="all">All tabs</option>
+  <option value="duplicates">Repeated addresses</option>
+  <option value="audio">Playing audio</option>
+  <option value="pinned">Pinned tabs</option>
+</select>
+<p id="summary" role="status"></p>
+<ol id="tabs"></ol>
+<footer>
+  <h2>Review in Chrome</h2>
+  <button id="cookies">Site data</button>
+  <button id="history">History</button>
+  <button id="logins">Passwords</button>
+</footer>
+<p id="status" role="status"></p>
+</body>
+</html>

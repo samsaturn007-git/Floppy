@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'" />
+    <title>Floppy · System status</title>
+    <link rel="stylesheet" href="widget.css" />
+  </head>
+  <body>
+    <header>
+      <strong>Floppy</strong><small id="time">Checking…</small
+      ><button aria-label="Close status widget" title="Close (Esc)">×</button>
+    </header>
+    <section>
+      <div><span>CPU</span><b id="cpu">—</b></div>
+      <div><span>Memory free</span><b id="ram">—</b></div>
+      <div><span>Disk activity</span><b id="disk">—</b></div>
+      <div><span>Network</span><b id="network">—</b></div>
+    </section>
+    <footer><span id="space">Checking disk…</span><span id="queue"></span></footer>
+  </body>
+</html>

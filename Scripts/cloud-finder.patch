@@ -1,0 +1,249 @@
+--- a/vfs/dir.go
++++ b/vfs/dir.go
+@@ -35,6 +35,7 @@
+ 	path         string
+ 	entry        fs.Directory
+ 	floppyRequest *floppyListing
++	floppyChecked time.Time
+ 	floppyListed bool              // have a complete listing to fall back on
+ 	read         time.Time         // time directory entry last read
+ 	items        map[string]Node   // directory entries - can be empty but not nil
+@@ -245,6 +246,7 @@
+ 		d.read = time.Time{}
+ 		d.floppyCancelList()
+ 		d.floppyListed = false
++		d.floppyState(false, false)
+ 		d.items = make(map[string]Node)
+ 		d.cleanupTimer.Stop()
+ 	} else {
+@@ -546,7 +548,7 @@
+ 		return nil
+ 	}
+ 	entries, err := d.floppyList()
+-	if err == fs.ErrorDirNotFound {
++	if err == fs.ErrorDirNotFound && !d.floppyListed {
+ 		// We treat directory not found as empty because we
+ 		// create directories on the fly
+ 	} else if err != nil {
+@@ -592,6 +594,8 @@
+ 
+ 	d.read = time.Now()
+ 	d.floppyListed = true
++	d.floppyChecked = d.read
++	d.floppyState(false, false)
+ 	// Retain recently used listings longer than the online refresh interval.
+ 	d.cleanupTimer.Reset(5 * time.Minute)
+ 
+@@ -769,7 +773,7 @@
+ 			}
+ 		case fs.Directory:
+ 			// Reuse old dir value if it exists
+-			if node == nil || !node.IsDir() {
++			if node == nil || !node.IsDir() || floppyChangedDirectory(node.(*Dir), item) {
+ 				node = newDir(d.vfs, d.f, d, item)
+ 			}
+ 			dir := node.(*Dir)
+--- a/vfs/vfscache/item.go
++++ b/vfs/vfscache/item.go
+@@ -364,6 +364,11 @@
+ 		oldSize = 0
+ 	}
+ 
++	if size != oldSize {
++		if err := floppyReserve(item.c.metaRoot, max(0, size-oldSize)); err != nil {
++			return err
++		}
++	}
+ 	err = item._truncate(size)
+ 	if err != nil {
+ 		return err
+@@ -1491,6 +1496,9 @@
+ 
+ // WriteAt bytes to the file at off
+ func (item *Item) WriteAt(b []byte, off int64) (n int, err error) {
++	if err := floppyReserve(item.c.metaRoot, int64(len(b))); err != nil {
++		return 0, err
++	}
+ 	item.preAccess()
+ 	defer item.postAccess()
+ 	item.mu.Lock()
+@@ -1536,6 +1544,9 @@
+ // It returns n the total bytes processed and skipped the number of
+ // bytes which were processed but not actually written to the file.
+ func (item *Item) WriteAtNoOverwrite(b []byte, off int64) (n int, skipped int, err error) {
++	if err := floppyReserve(item.c.metaRoot, int64(len(b))); err != nil {
++		return 0, 0, err
++	}
+ 	item.mu.Lock()
+ 
+ 	// Don't write past the end of the item. If the file was shrunk
+--- a/fs/fingerprint.go
++++ b/fs/fingerprint.go
+@@ -43,20 +43,38 @@
+ 	// OpIsFast do the operation.
+ 	//
+ 	// Eg don't do this for S3 where modtimes are expensive
+-	if !fast || !features.SlowModTime {
++	var tag, checksum string
++	if combined {
++		if tagged, ok := o.(interface{ FloppyETag() string }); ok {
++			tag = tagged.FloppyETag()
++		}
++	}
++	if !fast || !features.SlowHash {
++		if kind := f.Hashes().GetOne(); kind != hash.None {
++			if value, err := o.Hash(ctx, kind); err == nil {
++				checksum = value
++			}
++		}
++	}
++	// Nextcloud can round Last-Modified differently between PUT and
++	// PROPFIND. Require BOTH a strong validator and a content hash to
++	// omit it. A replacement changing either still invalidates the cache.
++	strong := len(tag) >= 2 && tag[0] == '"' && tag[len(tag)-1] == '"' && checksum != ""
++	if !strong && (!fast || !features.SlowModTime) {
+ 		// Generic DAV can report Last-Modified even when setting it is unsupported.
+ 		if combined || f.Precision() != ModTimeNotSupported {
+ 			fmt.Fprintf(&out, ",%v", o.ModTime(ctx).UTC())
+ 		}
+ 	}
+-	// Eg don't do this for SFTP/local where hashes are expensive?
+-	if !fast || !features.SlowHash {
+-		hashType := f.Hashes().GetOne()
+-		if hashType != hash.None {
+-			hash, err := o.Hash(ctx, hashType)
+-			if err == nil {
+-				fmt.Fprintf(&out, ",%v", hash)
+-			}
++	if checksum != "" {
++		fmt.Fprintf(&out, ",%v", checksum)
++	}
++	if combined {
++		if object, ok := o.(IDer); ok && object.ID() != "" {
++			fmt.Fprintf(&out, ",id=%q", object.ID())
++		}
++		if tag != "" {
++			fmt.Fprintf(&out, ",etag=%q", tag)
+ 		}
+ 	}
+ 	return out.String()
+--- a/backend/webdav/api/types.go
++++ b/backend/webdav/api/types.go
+@@ -69,6 +69,7 @@
+ // Note that status collects all the status values for which we just
+ // check the first is OK.
+ type Prop struct {
++	ETag string `xml:"DAV: prop>getetag,omitempty"`
+ 	Status       []string  `xml:"DAV: status"`
+ 	Name         string    `xml:"DAV: prop>displayname,omitempty"`
+ 	Type         *xml.Name `xml:"DAV: prop>resourcetype>collection,omitempty"`
+--- a/backend/webdav/webdav.go
++++ b/backend/webdav/webdav.go
+@@ -251,6 +251,7 @@
+ //
+ // Will definitely have info but maybe not meta
+ type Object struct {
++	floppyTag string
+ 	fs          *Fs       // what this object is part of
+ 	remote      string    // The remote path
+ 	hasMetaData bool      // whether info below has been set
+@@ -839,6 +840,7 @@
+  <d:prop>
+   <d:displayname />
+   <d:getlastmodified />
++  <d:getetag />
+   <d:getcontentlength />
+   <d:resourcetype />
+   <oc:checksums />
+@@ -852,6 +854,7 @@
+  <d:prop>
+   <d:displayname/>
+   <d:getlastmodified/>
++  <d:getetag/>
+   <d:getcontentlength/>
+   <d:resourcetype/>
+  </d:prop>
+@@ -1481,6 +1484,7 @@
+ 	o.hasMetaData = true
+ 	o.size = info.Size
+ 	o.modTime = time.Time(info.Modified)
++	o.floppyTag = info.ETag
+ 	if o.fs.hasOCMD5 || o.fs.hasOCSHA1 || o.fs.hasMESHA1 {
+ 		hashes := info.Hashes()
+ 		if o.fs.hasOCSHA1 || o.fs.hasMESHA1 {
+@@ -1833,3 +1837,5 @@
+ 	_ fs.Abouter     = (*Fs)(nil)
+ 	_ fs.Object      = (*Object)(nil)
+ )
++
++func (o *Object) FloppyETag() string { return o.floppyTag }
+--- a/fs/fshttp/http.go
++++ b/fs/fshttp/http.go
+@@ -736,6 +736,12 @@
+ 		resp, err = t.Transport.RoundTrip(traceReq)
+ 	}
+ 	floppyHTTPResult(traceReq, resp, err)
++	if err == nil {
++		if problem := floppyValidateRange(traceReq, resp); problem != nil {
++			_ = resp.Body.Close()
++			return nil, problem
++		}
++	}
+ 	// Dump response, and the request too if we deferred it for --dump errors
+ 	if wantDump && (!onError || isRetryableResponse(resp, err)) {
+ 		logMutex.Lock()
+--- a/vfs/file.go
++++ b/vfs/file.go
+@@ -463,6 +463,11 @@
+ 	}
+ 
+ 	// Only update the ModTime when there are no writers, setObject will do it
++	// A closed handle can still have a deferred upload. Its time belongs
++	// to the pending file, never to the previous online revision.
++	if floppyDAVUpload(f.o) && f.d.vfs.cache != nil && f.d.vfs.cache.DirtyItem(f._cachePath()) != nil {
++		return nil
++	}
+ 	if !f._writingInProgress() {
+ 		return f._applyPendingModTime()
+ 	}
+@@ -541,6 +546,12 @@
+ 	f.o = o
+ 	f._setIsLink()
++	// Nextcloud already received X-OC-Mtime with the verified PUT. A
++	// second PROPPATCH rotates the ETag *after* readback and can even
++	// change a peer's intervening revision. Keep the committed metadata.
++	if floppyDAVUpload(o) {
++		f.pendingModTime = time.Time{}
++	}
+ 	_ = f._applyPendingModTime()
+ 	d := f.d
+ 	f.mu.Unlock()
+ 
+--- a/vfs/dir.go
++++ b/vfs/dir.go
+@@ -1067,6 +1067,11 @@
+ func (d *Dir) Create(name string, flags int) (*File, error) {
+ 	if d == d.vfs.root {
+ 		return nil, os.ErrPermission
+ 	}
++	if d.vfs.cache != nil {
++		if err := d.vfs.cache.FloppyAdmitWrite(); err != nil {
++			return nil, err
++		}
++	}
+ 	// fs.Debugf(path, "Dir.Create")
+ 	if err := d.checkName(name); err != nil {
+--- a/vfs/file.go
++++ b/vfs/file.go
+@@ -858,6 +858,11 @@
+ // We ignore O_SYNC and O_EXCL
+ func (f *File) Open(flags int) (fd Handle, err error) {
++	if flags&(os.O_WRONLY|os.O_RDWR|os.O_TRUNC|os.O_CREATE) != 0 && f.VFS().cache != nil {
++		if err := f.VFS().cache.FloppyAdmitWrite(); err != nil {
++			return nil, err
++		}
++	}
+ 	defer log.Trace(f.Path(), "flags=%s", decodeOpenFlags(flags))("fd=%v, err=%v", &fd, &err)
+ 	var (
+ 		write    bool // if set need write support
+ 		read     bool // if set need read support

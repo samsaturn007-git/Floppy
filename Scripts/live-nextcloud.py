@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise an unconfigured, official Nextcloud release on loopback. No real accounts."""
 import base64
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -62,7 +63,7 @@ def approve():
         raise RuntimeError("Browser consent failed")
 
 
-def serve(root, source):
+def serve(root, source, rounds=0, extra=False, round_logs=None):
     nc = root / 'nextcloud'
     conf_file = source/'config/config.php'
     if (conf_file.exists() and conf_file.stat().st_size) or (source/'data').exists():
@@ -112,7 +113,10 @@ events {{ }}
 http {{
   include {conf}/mime.types;
   types {{ application/javascript mjs; }}
-  access_log off;
+  map $uri $fault {{ default {root}/none; ~/uploads/.*/00002$ {root}/pause; }}
+  map $uri $chunk {{ default 0; ~/uploads/.*/0000[1-3]$ 1; }}
+  log_format progress '$request_method $status $uri';
+  access_log {root}/chunks.log progress if=$chunk;
   client_body_temp_path {root}/body;
   fastcgi_temp_path {root}/fcgi;
   server {{
@@ -122,6 +126,7 @@ http {{
     ssl_certificate_key {root}/certs/private.key;
     root {nc};
     client_max_body_size 64m;
+    if (-f $fault) {{ return 503; }}
     location ~ ^/(?:config|data|lib|3rdparty|templates|tests|build)(?:/|$) {{ return 404; }}
     location ~ ^/(?:index|remote|status|ocs/v[12]|public)\.php(?:$|/) {{
       fastcgi_split_path_info ^(.+?\.php)(/.*)$;
@@ -161,14 +166,59 @@ http {{
         name = "Décembre 2026.txt"
         dav(name,b'From Nextcloud')
         assert dav(name) == b'From Nextcloud'
+        (root/'pause').touch()
         env = dict(os.environ, FLOPPY_TEST_SERVER=server, FLOPPY_DRIVE_CA=str(root/'ca.crt'),
+                   FLOPPY_TEST_PAUSE=str(root/'pause'),
                    FLOPPY_TEST_PYTHON=sys.executable,FLOPPY_TEST_SCRIPT=str(Path(__file__).resolve()),
                    FLOPPY_TEST_ID=user,FLOPPY_TEST_PASSWORD=password,FLOPPY_TEST_SPKI=fingerprint)
         sp.run([repo/'Scripts/test-cloud-drive.sh','--packaged','--nextcloud'],
                cwd=repo, env=env, check=True, timeout=155)
         assert dav(name) == b'Saved in Finder'
         assert dav('Project/Large.bin') == b'G'*2097325
+        uploads = [line for line in (root/'chunks.log').read_text().splitlines() if line.startswith('PUT ')]
+        assert [line[-5:] for line in uploads] == ['00001','00002','00002','00003']
+        assert uploads[1].startswith('PUT 503 ')
+        print("PASS Nextcloud reused the first 10 MiB after the failed second request")
         print("PASS independent Nextcloud DAV client matched edited text and uploaded binary")
+        if rounds or extra:
+            # Use the same type of grant as the shipping client. Do not
+            # repeatedly authenticate every DAV request with the login password.
+            grant = occ('user:auth-tokens:add', user, '--password-from-env',
+                        '--name=Floppy field runner', secret=password).strip().splitlines()
+            if len(grant) < 2 or grant[-2] != 'app password:' or not grant[-1].isalnum():
+                raise RuntimeError('Nextcloud did not issue the test app password')
+            env['FLOPPY_TEST_PASSWORD'] = grant[-1]
+            env['FLOPPY_DAV'] = str(port)
+            if round_logs is not None:
+                # Finish and audit each isolated profile before starting the next.
+                # A failed profile can never inherit another one's final readback.
+                storage = root/'data'/user/'files'
+                previous = {}
+                for start in range(0, rounds, 5):
+                    count = min(5, rounds - start)
+                    log = round_logs/f'nextcloud-{start // 5 + 1:02}-{count}.log'
+                    with log.open('x') as output:
+                        live.run_field(env, storage, count, nextcloud=True, output=output)
+                        if dav(name) != b'Saved in Finder' or dav('Project/Large.bin') != b'G'*2097325:
+                            raise RuntimeError('Existing Nextcloud objects changed')
+                        files = {path:hashlib.sha256(path.read_bytes()).digest()
+                                 for path in storage.rglob('M2-*.bin') if path.is_file()}
+                        if len(files) != 8 * (start + count) or not previous.items() <= files.items():
+                            raise RuntimeError('Earlier Nextcloud profile contents changed')
+                        previous = files
+                        print('PASS earlier Nextcloud text and binary retained across restarts', file=output)
+                    print('PASS completed Nextcloud rounds', start + count, 'of', rounds, flush=True)
+            elif rounds:
+                live.run_field(env, root/'data'/user/'files', rounds, nextcloud=True)
+            if extra:
+                other = occ('user:auth-tokens:add', user, '--password-from-env',
+                            '--name=Floppy test renewal', secret=password).strip().splitlines()
+                if len(other) < 2 or other[-2] != 'app password:' or not other[-1].isalnum():
+                    raise RuntimeError('Nextcloud did not issue a replacement app password')
+                live.check_extra_field(env, root/'data'/user/'files', nextcloud=True, replacement=other[-1])
+            assert dav(name) == b'Saved in Finder'
+            assert dav('Project/Large.bin') == b'G'*2097325
+            print('PASS earlier Nextcloud text and binary retained across restarts')
     except Exception as exc:
         if isinstance(exc,urllib.error.HTTPError):
             print('HTTP error',exc.code,exc.read(330))
@@ -186,8 +236,18 @@ http {{
 if __name__ == '__main__':
     if sys.argv[1:] == ['--approve']:
         approve()
-    elif len(sys.argv) == 2:
-        with tempfile.TemporaryDirectory(prefix="floppy-nc-",dir="/tmp") as tmp:
-            serve(Path(tmp).resolve(),Path(sys.argv[1]).resolve())
     else:
-        raise SystemExit("Usage: live-nextcloud.py path/to/freshly-unpacked/nextcloud")
+        parser = argparse.ArgumentParser(description=__doc__)
+        parser.add_argument('source', type=Path, help='Path to a fresh unpacked Nextcloud server')
+        parser.add_argument('--rounds', type=int, default=0, help='Additional field interruption rounds')
+        parser.add_argument('--extra-field', action='store_true', help='Also verify renewed sign-in, interrupted chunks and peer creates')
+        parser.add_argument('--round-logs', type=Path, help='New directory for independent profiles of up to five rounds')
+        options = parser.parse_args()
+        if not 0 <= options.rounds <= 100:
+            parser.error('Expected 0 to 100 rounds')
+        if options.round_logs is not None:
+            if not options.rounds or options.extra_field:
+                parser.error('--round-logs requires --rounds and a separate run for --extra-field')
+            options.round_logs.mkdir(mode=0o700)
+        with tempfile.TemporaryDirectory(prefix="floppy-nc-",dir="/tmp") as tmp:
+            serve(Path(tmp).resolve(), options.source.resolve(), options.rounds, options.extra_field, options.round_logs)

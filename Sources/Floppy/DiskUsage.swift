@@ -513,7 +513,7 @@ struct DiskMeter {
 
 extension Model {
   var storageExclusions: Set<String> {
-    Set(drives.filter { $0.sync || $0.vault }.map { $0.url.standardizedFileURL.path }).union(scanOptions.excluded)
+    Set(managedRoots.map { $0.standardizedFileURL.path }).union(scanOptions.excluded)
   }
   var automaticStorage: Bool {
     UserDefaults.standard.object(forKey: "autoMeasureStorage") as? Bool ?? true

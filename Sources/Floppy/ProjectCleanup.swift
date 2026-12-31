@@ -9,6 +9,21 @@ struct ProjectCleanup: Equatable {
   let manifest: Stamp
   let lockfile: Stamp
 
+  static func worktree(_ project: URL, invoke: SystemCommand.Invoke = SystemCommand.run) throws {
+    guard (try? Stamp(project.child(".git"), directory: true)) != nil else {
+      throw Problem("No independent Git worktree here. Linked or unverified projects stay in place.")
+    }
+    let args = ["-C", project.path]
+    let root = try invoke(.git, args + ["rev-parse", "--show-toplevel"]).trimmingCharacters(in: .newlines)
+    try check(URL(fileURLWithPath: root).standardizedFileURL.path == project.standardizedFileURL.path, "The project and Git boundaries differ.")
+    let changes = try invoke(.git, args + ["status", "--porcelain=v1", "-z", "--untracked-files=normal",
+                                           "--ignore-submodules=none"])
+    try check(changes.isEmpty, "Uncommitted changes or untracked files. Keep this worktree.")
+    let tracked = try invoke(.git, args + ["ls-files", "-z", "--", "package.json", "package-lock.json", "node_modules"])
+    try check(Set(tracked.split(separator: "\0")) == ["package.json", "package-lock.json"],
+              "Track both npm manifests and keep dependencies out of Git.")
+  }
+
   static func inspect(_ folder: URL, home: URL, excluded: [URL], now: Date) throws -> Self {
     // Directory enumeration can return /private/var for a /var home.
     // Normalize only the trusted anchor. Check every project component below it.
@@ -36,6 +51,8 @@ struct ProjectCleanup: Equatable {
       try check(lstat(project.child(other).path, &info) != 0 && errno == ENOENT,
                 "Ambiguous package manager.")
     }
+    try check(project.child("package-lock.json").exists, "Missing npm lockfile. Keep this installation.")
+    try worktree(project)
     let (manifest, package) = try metadata(project.child("package.json"))
     let (lockfile, lock) = try metadata(project.child("package-lock.json"))
     guard package["workspaces"] == nil,
@@ -69,7 +86,9 @@ struct ProjectCleanup: Equatable {
         try Task.checkCancellation()
         guard let locked = packages["node_modules/" + name] as? [String: Any],
           let version = locked["version"] as? String, !version.isEmpty,
-          locked["link"] as? Bool != true else { throw Problem("Unrecognized installed package.") }
+          locked["link"] as? Bool != true,
+          let installedPackage = try? metadata(folder.child(name).child("package.json")).1,
+          installedPackage["version"] as? String == version, installedPackage["name"] as? String == name else { throw Problem("Unrecognized installed package.") }
         installed += 1
       }
     }
@@ -79,6 +98,7 @@ struct ProjectCleanup: Equatable {
     try check(modules.size > 0 && now.timeIntervalSince(max(tree.latest, modules.latest)) >= 30 * 86400
       && manifest.matches(project.child("package.json")) && lockfile.matches(project.child("package-lock.json")),
       "The project is empty, active or changed during review.")
+    try worktree(project)
     return Self(tree: tree, modules: modules, manifest: manifest, lockfile: lockfile)
   }
 
@@ -110,6 +130,6 @@ struct ProjectCleanup: Equatable {
   }
 
   static func active(_ running: Set<String>) -> Bool {
-    CacheTool.npm.active(running) || !running.isDisjoint(with: ["bun", "deno", "npx", "vite", "tsserver"])
+    CacheTool.npm.active(running) || !running.isDisjoint(with: ["bun", "deno", "npx", "vite", "tsserver", "webpack", "esbuild", "rollup", "make", "ninja", "turbo", "next", "tsc"])
   }
 }

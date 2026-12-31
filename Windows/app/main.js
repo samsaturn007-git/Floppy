@@ -9,6 +9,7 @@ const {
   nativeTheme,
   clipboard,
   safeStorage,
+  powerMonitor,
 } = require('electron')
 const { Worker } = require('worker_threads'),
   fs = require('fs'),
@@ -28,15 +29,42 @@ let window,
   quitting = false,
   seq = 0,
   working = false
-const notify = (data = { changed: true }) => window?.webContents.send('update', data)
+let transferProgress, trayMenu
+const notify = (data = { changed: true }) => {
+  if (data.progress?.total && (drive.active() || storage.busy())) {
+    const { label, done, total } = data.progress
+    transferProgress = { label, done, total, time: Date.now() }
+  }
+  window?.webContents.send('update', data)
+}
+const scope = require('./scope'),
+  native = require('./native')
 const drive = require('./cloud').drive({
   root,
   db,
   safeStorage,
   shell,
+  allowed: (j) => {
+    if (j.nativeEdit) return require('./native-edits').permitted(db, root, j)
+    scope.protect(j.source, db, root)
+    if (!j.placement) return true
+    const account = db.get('accounts', j.account)
+    if (
+      account?.detected === 'Work' ||
+      account?.owner !== 'Personal' ||
+      (account.maxFile && j.size > account.maxFile)
+    )
+      return false
+    scope.placement({ path: j.source, identity: j.identity }, db, root)
+    return true
+  },
+  checkNetwork: async () => {
+    if (settings().metered) check((await ps('metered')) === 'no', 'Waiting for unmetered network.')
+  },
   bin: p.join(dir, 'floppy-drive.exe'),
   notify,
 })
+const access = require('./access')({ db, drive, notify })
 const stop = new Int32Array(new SharedArrayBuffer(4)),
   pending = new Map()
 function worker() {
@@ -75,10 +103,22 @@ function ps(action, args = {}) {
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        fs.readFileSync(p.join(__dirname, 'windows.ps1'), 'utf8'),
+        action === 'modernExplorer'
+          ? fs.readFileSync(p.join(__dirname, 'modern.ps1'), 'utf8')
+          : action === 'lockOwners'
+            ? fs.readFileSync(p.join(__dirname, 'locks.ps1'), 'utf8')
+            : (action === 'explorerCommand'
+                ? fs.readFileSync(p.join(__dirname, 'explorer.ps1'), 'utf8') + '\n'
+                : '') + fs.readFileSync(p.join(__dirname, 'windows.ps1'), 'utf8'),
       ],
       {
         windowsHide: true,
+        timeout:
+          action === 'repair' || action === 'archive' || action === 'extract' || action === 'zipFiles'
+            ? 600000
+            : action === 'selectedInExplorer'
+              ? 5000
+              : 90000,
         maxBuffer: 16e6,
         env: { ...process.env, FLOPPY_DATA: JSON.stringify({ action, ...args }) },
       },
@@ -88,38 +128,140 @@ function ps(action, args = {}) {
   )
 }
 const settings = () => db.get('settings', 'user') || {}
-async function recycle(path, expected, reviewed, keeper) {
+const retirement = require('./retirement')
+const storage = require('./storage')({ db, root, drive, ps, run, settings, notify, test, shell, access })
+async function recycle(path, expected, reviewed, keeper, extra = {}) {
+  check(reviewed, 'Select and review the original again.')
+  if (!scope.inside(path, p.join(root, 'Offline'))) scope.protect(path, db, root)
+  else
+    check(
+      db.list('activity').some((j) => j.type === 'Offline' && j.target === path && j.hash === expected),
+      'Review this snapshot first.'
+    )
+  check(
+    !db.list('keepers').some((k) => k.identity === reviewed || k.path.toLowerCase() === path.toLowerCase()),
+    'This file is a locked keeper.'
+  )
+  if (win) {
+    const v = await localVolume(path)
+    check(v?.recycle, 'Use copy only. Recycling is restricted to fixed NTFS disks.')
+  }
   const j = await run('trashCheck', { path, expected, reviewed })
   if (keeper) {
+    check(
+      (
+        await run('duplicates', {
+          files: [
+            { ...j, path, size: j.size },
+            { ...keeper, size: j.size },
+          ],
+        })
+      ).length === 1,
+      'Keeper is no longer identical.'
+    )
+    const locked = db.get('keepers', j.hash)
+    check(
+      !locked ||
+        (locked.path === keeper.path &&
+          locked.identity === keeper.identity &&
+          (!locked.volume || native.volume(keeper.path) === locked.volume)),
+      'Return to the locked keeper or reassign it first.'
+    )
     check(keeper.path !== path && keeper.identity !== j.identity && keeper.hash === j.hash, 'Keeper changed.')
     await run('trashCheck', { path: keeper.path, expected: j.hash, reviewed: keeper.identity })
   }
+  const original = p.join(fs.realpathSync.native(ordinary(p.dirname(path))), p.basename(path))
+  Object.assign(j, extra, { schema: 1, recoverable: false, volume: native.volume(path) })
+  db.put('intents', j)
   reviewedFile(j.source, j.identity)
+  if (keeper) {
+    const lock = db.get('keepers', j.hash)
+    check(
+      !lock ||
+        (lock.path === keeper.path &&
+          lock.identity === keeper.identity &&
+          (!lock.volume || native.volume(keeper.path) === lock.volume)),
+      'Keeper changed.'
+    )
+    reviewedFile(keeper.path, keeper.identity)
+  }
+  check(!db.list('keepers').some((k) => k.path.toLowerCase() === path.toLowerCase()), 'Keeper changed.')
+  check(!Atomics.load(stop, 0), 'Cancelled. Original kept.')
+  if (j.shortcut) {
+    await ps('safeSource', { path })
+    const account = db.get('accounts', j.account)
+    check(
+      account &&
+        !account.recoveryOnly &&
+        (account.path || (account.owner === 'Personal' && account.grant === j.grant)),
+      'Account changed. Original kept.'
+    )
+    if (j.nativeFile) await drive.nativeRoot.verifyShortcut(j)
+    check(
+      !drive.mounted() &&
+        !drive.status().pending &&
+        (j.nativeFile || !fs.existsSync(p.parse(j.cloudTarget).root)),
+      'Drive letter in use. Original kept.'
+    )
+    check(!Atomics.load(stop, 0), 'Cancelled. Original kept.')
+    j.shortcutIdentity = retirement.link(shell, j)
+    db.put('intents', j)
+    reviewedFile(j.source, j.identity)
+  }
+  check(
+    !db.list('keepers').some((k) => k.identity === j.identity || k.path.toLowerCase() === path.toLowerCase()),
+    'Keeper changed.'
+  )
+  reviewedFile(path, j.identity)
   await shell.trashItem(path)
-  return db.put('activity', j)
+  return reconcileBin(j, original)
+}
+async function reconcileBin(j, original) {
+  if (win)
+    j.recoverable = await ps('binCheck', { path: original, hash: j.hash }).then(
+      (x) => x === 'verified',
+      () => false
+    )
+  return retirement.reconcile(db, j, j.recoverable)
 }
 async function putBack(id) {
   const j = db.get('activity', id)
-  check(j.type === 'Recycle' && !j.undone && !fs.existsSync(j.source), 'Original path is occupied.')
+  check(
+    j.type === 'Recycle' && !j.undone && (!j.volume || native.volume(j.source) === j.volume),
+    'Reconnect the original disk.'
+  )
   // Explorer reports the long path even when a TEMP or app path uses 8.3 names.
   const original = p.join(fs.realpathSync.native(ordinary(p.dirname(j.source))), p.basename(j.source))
+  if (fs.existsSync(j.source)) {
+    const target = free(j.source)
+    await ps('binCopy', { path: original, hash: j.hash, dest: target })
+    await run('trashCheck', { path: target, expected: j.hash })
+    if (j.offline) {
+      const snapshot = db.get('activity', j.offline)
+      check(snapshot?.target === j.source && snapshot.removed && snapshot.hash === j.hash)
+      fs.chmodSync(target, 0o444)
+      db.atomic(() => {
+        db.put('activity', { ...snapshot, target, removed: false })
+        db.put('activity', { ...j, undone: true, restoredTo: target })
+      })
+    } else db.put('activity', { ...j, undone: true, restoredAt: Date.now(), restoredTo: target })
+    shell.showItemInFolder(target)
+    return
+  }
   await ps('putBack', { path: original, hash: j.hash })
   for (let i = 0; i < 30 && !fs.existsSync(j.source); i++) await new Promise((r) => setTimeout(r, 200))
   await run('trashCheck', { path: j.source, expected: j.hash })
-  if (
-    j.shortcut &&
-    fs.existsSync(j.shortcut) &&
-    shell.readShortcutLink(j.shortcut).target === j.cloudTarget
-  ) {
-    await shell.trashItem(j.shortcut).catch(() => {})
-  }
+  for (const link of [j, ...(j.companions || [])])
+    if (retirement.ownedLink(shell, link)) {
+      await shell.trashItem(link.shortcut).catch(() => {})
+    }
   if (j.offline) {
     const original = db.get('activity', j.offline)
     check(original?.target === j.source)
     fs.chmodSync(j.source, 0o444)
     db.put('activity', { ...original, removed: false })
   }
-  db.put('activity', { ...j, undone: true })
+  db.put('activity', { ...j, undone: true, restoredAt: Date.now() })
 }
 async function approve({ id, reject, folder }) {
   const r = db.get('requests', id),
@@ -127,6 +269,10 @@ async function approve({ id, reject, folder }) {
   check(!r.status, 'Already reviewed.')
   if (reject) return db.put('requests', { ...r, status: 'Declined' })
   check(g && g.session === r.session && g.expires > Date.now() && r.expires > Date.now(), 'Access expired.')
+  check(
+    scope.permitted(r.path, db) && scope.inside(r.path, g.path) && g.folder === r.folder,
+    'Access changed.'
+  )
   db.put('requests', { ...r, status: 'Reviewed' })
   let j
   if (r.action === 'request_undo') {
@@ -147,18 +293,22 @@ async function approve({ id, reject, folder }) {
 }
 // Send To supplies an explicit selection. Keep it separate from dropped copy jobs.
 const organizeFlag = '--floppy-organize'
-const launchIndex = process.argv.indexOf(organizeFlag)
+const quickFlag = '--floppy-actions'
+const quickLaunch = process.argv.includes(quickFlag)
+const launchIndex = process.argv.indexOf(quickLaunch ? quickFlag : organizeFlag)
 const launchFiles = win && launchIndex >= 0 ? process.argv.slice(launchIndex + 1) : []
 let explorerFiles = launchFiles,
+  explorerQuick = quickLaunch,
   rendererReady = false
-function sendTo(enabled) {
+function sendTo(enabled, quick = false) {
+  const flag = quick ? quickFlag : organizeFlag
   check(win && app.isPackaged, 'Use the Windows package to register with Explorer.')
   const folder = p.join(app.getPath('appData'), 'Microsoft', 'Windows', 'SendTo')
-  const link = p.join(folder, 'Organize with Floppy.lnk')
+  const link = p.join(folder, quick ? 'Floppy Quick Actions.lnk' : 'Organize with Floppy.lnk')
   if (fs.existsSync(link)) {
     const old = shell.readShortcutLink(link)
     check(
-      old.args === organizeFlag && old.target.toLowerCase() === process.execPath.toLowerCase(),
+      old.args === flag && old.target.toLowerCase() === process.execPath.toLowerCase(),
       'A different shortcut already uses this name. Check your SendTo folder.'
     )
     if (!enabled) fs.unlinkSync(link)
@@ -167,28 +317,295 @@ function sendTo(enabled) {
   if (!enabled) return
   fs.mkdirSync(folder, { recursive: true })
   check(
-    shell.writeShortcutLink(link, 'create', { target: process.execPath, args: organizeFlag }),
+    shell.writeShortcutLink(link, 'create', { target: process.execPath, args: flag }),
     'Could not add the Explorer shortcut.'
   )
 }
-let naming
+let naming, studioWorker
+function searchKey(create = false) {
+  const file = p.join(root, 'search.key')
+  if (!create && !fs.existsSync(file)) return
+  check(safeStorage.isEncryptionAvailable(), 'Windows credential protection unavailable.')
+  if (!fs.existsSync(file)) {
+    check(!db.list('ocr').length, 'Search key missing. Clear the saved index first.')
+    fs.writeFileSync(file, safeStorage.encryptString(c.randomBytes(32).toString('hex')), {
+      flag: 'wx',
+      mode: 0o600,
+    })
+  }
+  return Buffer.from(safeStorage.decryptString(fs.readFileSync(file)), 'hex')
+}
+async function localVolume(path) {
+  const root = p.parse(path).root
+  if (
+    !win ||
+    !/^[a-z]:\\$/i.test(root) ||
+    drive.mountedLetter()?.toUpperCase() === root.slice(0, 2).toUpperCase()
+  )
+    return null
+  const v = JSON.parse(await ps('volume', { path: root }))
+  if (
+    !['Fixed', 'Removable'].includes(v.type) ||
+    !Number.isSafeInteger(v.bavail) ||
+    v.bavail < 0 ||
+    !Number.isSafeInteger(v.blocks) ||
+    v.bavail > v.blocks
+  )
+    return null
+  return {
+    id: native.volume(path),
+    name: root.slice(0, 2),
+    free: v.bavail,
+    total: v.blocks,
+    recycle: v.type === 'Fixed' && v.format === 'NTFS',
+  }
+}
+const pc = require('./desktop')({
+  electron: require('electron'),
+  ps,
+  settings,
+  run,
+  db,
+  root,
+  assets,
+  window: () => window,
+  show,
+  notify,
+  recycle,
+})
+const licensing = p.join(assets, 'Activation.json')
+const activationConfig = win && fs.existsSync(licensing) ? JSON.parse(fs.readFileSync(licensing)) : null
+async function moveReviewed({ id, items, checkSpace }) {
+  const account = db.get('accounts', id),
+    letter = (settings().letter || 'F') + ':'
+  check(
+    win &&
+      account &&
+      !account.recoveryOnly &&
+      !account.direct &&
+      (!account.path || (!drive.mounted() && !fs.existsSync(letter + '\\'))),
+    'Reserve your Floppy drive letter and finish saves.'
+  )
+  if (settings().metered) check((await ps('metered')) === 'no', 'Transfer paused on a metered network.')
+  if (!account.path) {
+    const review = await storage.reviewPlan({ id, items, volume: native.volume(items[0].path), move: true })
+    check(!Number.isInteger(review.locked), 'File in use. Review the move in Free Up Space.')
+    return storage.place(review, recycle)
+  }
+  if (checkSpace) {
+    const plan = require('./space-plan')
+    check(
+      items.length === 1 &&
+        plan.local(items[0], db.list('locations'), db.list('accounts')) &&
+        (await localVolume(items[0].path)),
+      'Choose one local file outside managed folders.'
+    )
+    const report = await drive.capacity({ id })
+    check(
+      !report.letter && plan.rank([account], fs.statSync(items[0].path).size, report)[0]?.fits,
+      'Available space changed or could not be checked. Review the account again.'
+    )
+  }
+  for (const { path, identity } of items) {
+    reviewedFile(path, identity)
+    check(
+      !/(?:^|[\\/])(onedrive|dropbox|pcloud(?: drive| sync)?|drime(?: drive| sync)?|google drive|icloud drive)|\.floppykit$/i.test(
+        path
+      ) &&
+        !path.startsWith(root) &&
+        !path.startsWith('\\\\'),
+      'Choose an ordinary local file outside synced storage.'
+    )
+    await ps('safeSource', { path })
+    const receipt = await run('trashCheck', { path, reviewed: identity })
+    const name = await drive.upload({ id, path }, receipt.hash)
+    const target = p.join(letter + '\\', account.name, name)
+    const shortcut = free(path + '.lnk')
+    check(stamp(path) === receipt.identity && !fs.existsSync(letter + '\\'))
+    await recycle(path, receipt.hash, receipt.identity, null, {
+      shortcut,
+      cloudTarget: target,
+      grant: account.grant,
+      account: id,
+      remote: name,
+    })
+  }
+}
 const actions = {
-  explorerSelection() {
+  activation: require('./activation')({ db, safeStorage, config: activationConfig }),
+  ...pc.actions,
+  pressure({ id, enabled, snooze }) {
+    const disk = db.get('volumes', id)
+    check(disk)
+    db.put('volumes', {
+      ...disk,
+      alerts: !!enabled,
+      quietUntil: snooze ? Date.now() + 86400000 : 0,
+      lowSince: null,
+    })
+  },
+  shelfDrag({ id }) {
+    const x = db.get('shelf', id)
+    check(x && window.isFocused())
+    scope.protect(x.path, db, root)
+    reviewedFile(x.path, x.identity)
+    window.webContents.startDrag({ file: x.path, icon: p.join(assets, 'icon.png') })
+  },
+  terminal({ path, identity }) {
+    check(win && identity, 'Choose a local Windows file.')
+    scope.protect(path, db, root)
+    reviewedFile(path, identity)
+    const child = require('child_process').spawn(
+      p.join(process.env.SystemRoot, 'System32', 'cmd.exe'),
+      ['/d'],
+      { cwd: p.dirname(path), detached: true, stdio: 'ignore', windowsHide: false, shell: false }
+    )
+    return new Promise((resolve, reject) => {
+      child.once('error', reject)
+      child.once('spawn', () => {
+        child.unref()
+        resolve()
+      })
+    })
+  },
+  volumes: storage.volumes,
+  volumeTarget: storage.target,
+  accountPolicy: storage.owner,
+  room: storage.room,
+  async lockOwners({ path, identity, key }) {
+    check(win && identity && (!key || /^\d+-\d+$/.test(key)))
+    scope.protect(path, db, root)
+    reviewedFile(path, identity)
+    const owners = JSON.parse(await ps('lockOwners', { path, key }))
+    if (key)
+      check(
+        owners.some((x) => x.key === key && x.opened),
+        'Switch to the application from the taskbar.'
+      )
+    return owners
+  },
+  remaining({ id }) {
+    check(!storage.busy())
+    return require('./batches').remaining(db, id)
+  },
+  dismissBatch({ id }) {
+    check(!storage.busy())
+    db.drop('placements', id)
+  },
+  route: storage.route,
+  reviewPlan: storage.reviewPlan,
+  place: (args) => storage.place(args, recycle),
+  network: ({ online }) => storage.online(!!online),
+  onTop: ({ value }) => window.setAlwaysOnTop(!!value),
+  async studio({ items, options, folder }) {
+    check(!studioWorker, 'Finish the active export.')
+    const w = new Worker(p.join(__dirname, 'studio.js'), {
+      workerData: { root, items, options, folder, stop },
+      resourceLimits: { maxOldGenerationSizeMb: 512 },
+    })
+    studioWorker = w
+    const timer = setTimeout(() => {
+      Atomics.store(stop, 0, 1)
+    }, 240000)
+    try {
+      return await new Promise((resolve, reject) => {
+        w.once('message', (m) => (m.error ? reject(Error(m.error)) : resolve(m.result)))
+        w.once('error', reject)
+        w.once('exit', () => reject(Error('Studio stopped.')))
+      })
+    } finally {
+      clearTimeout(timer)
+      studioWorker = null
+      await w.terminate()
+    }
+  },
+  sample() {
+    const folder = fs.mkdtempSync(p.join(app.getPath('temp'), 'Floppy sample '))
+    for (const name of ['sample.png', 'video.webm', 'sample.pdf'])
+      fs.copyFileSync(p.join(assets, name), p.join(folder, name))
+    fs.copyFileSync(p.join(assets, 'sample.pdf'), p.join(folder, 'Invoice.pdf'))
+    return folder
+  },
+  profile() {
+    return [
+      ...new Set(
+        ['desktop', 'documents', 'downloads', 'pictures', 'videos', 'music'].map((k) =>
+          test ? p.join(test, 'Disk', k) : app.getPath(k)
+        )
+      ),
+    ].map((path) => ({
+      path,
+      local:
+        native.local(path) &&
+        !native.blocked(path) &&
+        scope.permitted(path, db) &&
+        !/(onedrive|dropbox|pcloud(?: drive| sync)?|drime(?: drive| sync)?|google drive|icloud drive)/i.test(
+          path
+        ),
+    }))
+  },
+  async scan(args) {
+    if (!args.drive) check(!scope.inside(args.path, root) || !!test, 'Choose a folder outside Floppy data.')
+    const data = await run('scan', args)
+    if (!args.drive) data.volume = await localVolume(args.path).catch(() => null)
+    return data
+  },
+  async copySelection({ files }) {
+    check(files.length > 0 && files.length <= 20, 'Choose up to 20 files for the clipboard.')
+    const paths = files.map((x) => x.path)
+    const current = await run('selection', { paths, quick: true })
+    check(
+      current.files?.every((x, i) => x.identity === files[i].identity),
+      'Selection changed.'
+    )
+    if (win) await ps('copySelection', { paths })
+  },
+  async readSelection({ files }) {
+    const paths = win ? JSON.parse(await ps('readSelection')) : files.map((x) => x.path)
+    const result = await run('selection', { paths, quick: true })
+    check(
+      result.files && (win || result.files.every((x, i) => x.identity === files[i].identity)),
+      'Choose local files to paste.'
+    )
+    return result.files
+  },
+  async explorerSelection() {
     rendererReady = true
     const paths = explorerFiles
     explorerFiles = []
-    return paths.length ? run('selection', { paths }) : null
+    const quick = explorerQuick
+    return paths.length ? { ...(await run('selection', { paths, quick })), quick } : null
   },
-  async suggest({ files }) {
+  scan({ path, drive }) {
+    let key
+    if (!drive)
+      try {
+        key = searchKey()
+      } catch {}
+    return run('scan', { path, drive, key })
+  },
+  searchText({ query }) {
+    return run('searchText', { query, key: searchKey() })
+  },
+  async clearText() {
+    check(!naming, 'Finish indexing first.')
+    await run('clearText')
+    fs.rmSync(p.join(root, 'search.key'), { force: true })
+  },
+  async suggest({ files, index = false, persist = false }) {
     check(!naming, 'Finish the current suggestions first.')
-    const w = new Worker(p.join(__dirname, 'naming.js'), { workerData: files })
+    check(files.length <= 500, 'Select up to 500 files.')
+    if (index) for (const x of files) scope.protect(x.path, db, root)
+    const w = new Worker(p.join(__dirname, 'naming.js'), { workerData: { files, index } })
     naming = w
     try {
-      return await new Promise((resolve, reject) => {
+      const texts = await new Promise((resolve, reject) => {
         w.once('message', ({ error, results }) => (error ? reject(Error(error)) : resolve(results)))
         w.once('error', reject)
         w.once('exit', () => reject(Error('Suggestions stopped.')))
       })
+      if (index && persist) await run('saveText', { files, texts, key: searchKey(true) })
+      return texts
     } finally {
       naming = null
       await w.terminate()
@@ -209,6 +626,27 @@ const actions = {
     })
     return multiple ? res.filePaths : res.filePaths[0]
   },
+  async exportReceipts({ folder }) {
+    scope.protect(folder, db, root)
+    const path = free(p.join(folder, 'Floppy activity.json'))
+    const records = db
+      .list('activity')
+      .map(({ type, source, target, remote, size, hash, undone, recoverable, pending, time }) => ({
+        type,
+        source,
+        target,
+        remote,
+        size,
+        hash,
+        undone,
+        recoverable,
+        pending,
+        time,
+      }))
+    const data = Buffer.from(JSON.stringify({ schema: 1, records }, null, 2))
+    const { staged, write } = require('./files')
+    return staged(path, (fd) => write(fd, data), c.hash('sha256', data))
+  },
   async system() {
     const volume = test ? p.join(test, 'Disk') : p.parse(os.homedir()).root,
       stat = await fs.promises
@@ -218,6 +656,14 @@ const actions = {
       volume,
       total: stat.blocks * stat.bsize,
       free: stat.bavail * stat.bsize,
+      windows: win,
+      activation: !!activationConfig,
+      modernExplorer:
+        win &&
+        app.isPackaged &&
+        Number(os.release().split('.')[2]) >= 22000 &&
+        fs.existsSync(p.join(assets, 'Floppy-Explorer.msix')),
+      codecs: require('./media').ready(),
       cpu: os.cpus()[0].model,
       ram: os.totalmem(),
       os: win ? os.version().match(/Windows (?:Server )?\d+/i)?.[0] || 'Windows' : os.type(),
@@ -230,6 +676,26 @@ const actions = {
     }
   },
   async settings(args) {
+    if ('hotkey' in args) pc.hotkey(args.hotkey)
+    if ('clips' in args) pc.watch(args.clips)
+    if ('mount' in args) db.put('supervisor', { id: 'drive', wanted: !!args.mount })
+    check(!('letter' in args), 'Use the drive letter review in Cloud Drive.')
+    if ('modernExplorer' in args) {
+      check(
+        win && app.isPackaged && typeof args.modernExplorer === 'boolean',
+        'Use the installed Windows 11 package.'
+      )
+      await ps('modernExplorer', {
+        exe: process.execPath,
+        enable: args.modernExplorer,
+        version: require('../package.json').windowsVersion,
+      })
+    }
+    if ('explorerCommand' in args) {
+      check(win && app.isPackaged, 'Use the Windows package to register with Explorer.')
+      await ps('explorerCommand', { exe: process.execPath, enable: !!args.explorerCommand })
+    }
+    if ('quickSend' in args) sendTo(args.quickSend, true)
     if ('sendTo' in args) sendTo(args.sendTo)
     if ('login' in args && win) app.setLoginItemSettings({ openAtLogin: args.login, path: process.execPath })
     if (args.theme) nativeTheme.themeSource = args.theme
@@ -240,6 +706,11 @@ const actions = {
   storage: () => shell.openExternal('ms-settings:storagesense'),
   uninstall: () => shell.openExternal('ms-settings:appsfeatures'),
   winfsp: () => shell.openExternal('https://winfsp.dev/rel/'),
+  providerSite: ({ id }) => {
+    const provider = db.get('accounts', id)?.provider
+    check(['Drime', 'pCloud'].includes(provider))
+    return shell.openExternal(provider === 'Drime' ? 'https://app.drime.cloud/' : 'https://my.pcloud.com/')
+  },
   clip({ folder, buffer }) {
     const bytes = Buffer.from(buffer)
     check(
@@ -261,36 +732,16 @@ const actions = {
     check(!err, err)
   },
   clipboard: ({ text }) => clipboard.writeText(text),
-  async cloudMove({ id, items }) {
-    const account = db.get('accounts', id),
-      letter = (settings().letter || 'F') + ':'
+  async cloudMove(args) {
     check(
-      win && account && !account.direct && !drive.mounted() && !fs.existsSync(letter + '\\'),
-      'Eject first and reserve your Floppy drive letter.'
+      !storage.busy() && (!drive.nativeRoot.enabled() || drive.nativeRoot.enabled(args.id)),
+      'Connect Cloud Files on this account or choose copy only.'
     )
-    if (settings().metered) check((await ps('metered')) === 'no', 'Transfer paused on a metered network.')
-    for (const { path, identity } of items) {
-      reviewedFile(path, identity)
-      check(
-        !/(?:^|[\\/])(onedrive|dropbox|google drive|icloud drive)|\.floppykit$/i.test(path) &&
-          !path.startsWith(root) &&
-          !path.startsWith('\\\\'),
-        'Choose an ordinary local file outside synced storage.'
-      )
-      const receipt = await run('trashCheck', { path, reviewed: identity })
-      const name = await drive.upload({ id, path })
-      const target = p.join(letter + '\\', account.name, name)
-      const shortcut = free(path + '.lnk')
-      check(stamp(path) === receipt.identity && !fs.existsSync(letter + '\\'))
-      check(
-        shell.writeShortcutLink(shortcut, 'create', { target }) &&
-          shell.readShortcutLink(shortcut).target === target,
-        'Shortcut could not be verified. Original kept.'
-      )
-      const j = await recycle(path, receipt.hash, receipt.identity)
-      db.put('activity', { ...j, shortcut, cloudTarget: target })
-    }
+    const { id } = args
+    if (db.get('accounts', id)?.path) return access.withDrive(() => moveReviewed(args), { id })
+    return moveReviewed(args)
   },
+
   async apps() {
     if (!win && test) return []
     return JSON.parse(await ps('apps'))
@@ -315,6 +766,11 @@ const actions = {
   },
   async removeOffline({ id }) {
     const j = await run('checkOfflineRemoval', { id })
+    if (j.pin) {
+      check(!storage.busy(), 'Finish the reviewed transfer first.')
+      if (settings().metered) check((await ps('metered')) === 'no', 'Waiting for an unmetered network.')
+      await access.withDrive(() => drive.verifyPin(j), { id: j.account })
+    }
     reviewedFile(j.target, j.snapshotIdentity)
     fs.chmodSync(j.target, 0o600)
     try {
@@ -327,11 +783,51 @@ const actions = {
     }
   },
   async trash({ items, id, keeper }) {
+    if (!id)
+      check(
+        items.length &&
+          items.every((x) => x.identity) &&
+          new Set(items.map((x) => x.identity)).size === items.length,
+        'Choose distinct reviewed originals.'
+      )
     if (id) {
       const j = await run('verify', { id, original: true })
       return recycle(j.source, j.hash, j.identity)
     }
+    // Confirm raw selections in the trusted process, independently of renderer
+    // contents. A copy receipt uses the separate verified-restore branch above.
+    check(items.length <= 20, 'Review up to 20 originals at a time.')
+    for (const item of items) {
+      scope.protect(item.path, db, root)
+      reviewedFile(item.path, item.identity)
+    }
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'warning',
+      message: 'Send the selected originals to the Recycle Bin?',
+      detail:
+        items.map((x) => x.path).join('\n') + '\n\nThere may be no backup. Retention depends on Windows.',
+      buttons: ['Keep files', 'Recycle'],
+      cancelId: 0,
+      defaultId: 0,
+      noLink: true,
+    })
+    check(response === 1, 'Cancelled. Originals kept.')
     for (const item of items) await recycle(item.path, item.hash, item.identity, keeper)
+  },
+  async recheckBin({ id }) {
+    const item = db.get('activity', id)
+    check(
+      item?.type === 'Recycle' &&
+        !item.undone &&
+        (!item.volume || native.volume(item.source) === item.volume),
+      'Reconnect the original drive.'
+    )
+    const original = p.join(fs.realpathSync.native(ordinary(p.dirname(item.source))), p.basename(item.source))
+    check(
+      (await ps('binCheck', { path: original, hash: item.hash })) === 'verified',
+      'Check Recycle Bin manually.'
+    )
+    return db.put('activity', { ...item, recoverable: true })
   },
   putBack: ({ id }) => putBack(id),
   async shortcut({ id, folder }) {
@@ -346,8 +842,8 @@ const actions = {
     shell.showItemInFolder(target)
   },
   async plugin({ path, names, folder, output, portable }) {
-    ordinary(path)
-    if (folder) ordinary(folder)
+    scope.protect(path, db, root)
+    if (folder) scope.protect(folder, db, root)
     const existing = db.get('grants', 'desktop')
     check(!existing || existing.path === path, 'Revoke the desktop plugin before switching folders.')
     const result = await require('./plugin')(output, dir, portable, ps)
@@ -356,8 +852,8 @@ const actions = {
     return result
   },
   grant({ path, names, folder }) {
-    ordinary(path)
-    if (folder) ordinary(folder)
+    scope.protect(path, db, root)
+    if (folder) scope.protect(folder, db, root)
     const token = c.randomBytes(32).toString('base64url'),
       id = c.hash('sha256', token)
     db.put('grants', { id, path, folder, names, expires: Date.now() + 900000 })
@@ -373,25 +869,133 @@ const actions = {
     check(
       [
         'add',
+        'native',
+        'nativePage',
+        'nativeRelease',
+        'upgradeProvider',
+        'recoveryMode',
         'remove',
         'connect',
         'eject',
         'refresh',
         'list',
+        'page',
+        'indexNames',
+        'searchNames',
+        'forgetNames',
         'status',
+        'capacity',
+        'compare',
+        'stopCapacity',
         'upload',
         'download',
+        'recheck',
+        'pin',
         'resume',
         'forget',
+        'resumeUpload',
+        'forgetUpload',
+        'cleanup',
+        'retry',
+        'release',
       ].includes(method)
     )
-    if (settings().metered && ['upload', 'download', 'resume', 'connect'].includes(method))
+    if (!['status', 'stopCapacity'].includes(method))
+      check(!storage.busy(), 'Finish the reviewed transfer before changing the drive.')
+    if (['connect', 'eject', 'capacity'].includes(method))
+      check(!access.busy(), 'Wait for the queued operation.')
+    if (method === 'connect') return storage.connect()
+    if (method === 'eject') return storage.eject()
+    if (method === 'nativeRelease') {
+      check(win && drive.nativeRoot.enabled(args.id), 'Connect the reviewed Cloud Files folder.')
+      return access.withDrive(() => drive.nativeRoot.release(args), { id: args.id })
+    }
+    if (method === 'nativePage') return drive.nativeRoot.page(args)
+    if (method === 'native') {
+      check(win && !drive.nativeRoot.busy(args.id), 'Wait for this account to finish its current operation.')
+      if (args.op === 'enable')
+        check(!drive.status().pending && !drive.status().unavailable, 'Finish pending saves first.')
+      return access.withDrive(
+        async (resumeWinFsp) => {
+          const value = await drive.nativeRoot.action({ ...args, resumeWinFsp })
+          if (args.op === 'rollback' && value.restoreWinFsp)
+            try {
+              await storage.connect()
+            } catch {
+              notify({
+                error: 'Cloud Files disconnected. Check the WinFsp driver and drive letter before mounting.',
+              })
+            }
+          return value
+        },
+        { id: args.id, exclusive: ['enable', 'rollback'].includes(args.op) }
+      )
+    }
+    if (['recoveryMode', 'remove'].includes(method))
+      check(!drive.nativeRoot.enabled(args.id), 'Switch back from Cloud Files first.')
+    if (method === 'recoveryMode')
+      return access.withDrive(
+        () => {
+          drive.recoveryMode(args)
+          storage.cancel()
+        },
+        { id: args.id, exclusive: true }
+      )
+    if (method === 'upload') {
+      args = { id: args.id, path: args.path, dir: args.dir }
+    }
+    if (method === 'upload') scope.protect(args.path, db, root)
+    if (method === 'download') scope.protect(args.folder, db, root)
+    if (
+      settings().metered &&
+      !(method === 'resume' && db.get('transfers', args.id)?.verified) &&
+      [
+        'upload',
+        'download',
+        'recheck',
+        'pin',
+        'resume',
+        'resumeUpload',
+        'cleanup',
+        'connect',
+        'capacity',
+        'compare',
+        'list',
+        'page',
+        'indexNames',
+        'upgradeProvider',
+      ].includes(method)
+    )
       check((await ps('metered')) === 'no', 'Transfer paused on a metered network.')
-    return drive[method](args)
+    if (
+      [
+        'status',
+        'retry',
+        'release',
+        'refresh',
+        'capacity',
+        'stopCapacity',
+        'forget',
+        'forgetUpload',
+        'searchNames',
+        'forgetNames',
+      ].includes(method)
+    )
+      return drive[method](args)
+    const from = { resume: 'transfers', resumeUpload: 'uploads', recheck: 'activity' }[method]
+    const id = from ? db.get(from, args.id)?.account : method === 'add' ? null : args.id
+    return access.withDrive(() => drive[method](args), {
+      id,
+      page: method === 'page' ? { dir: args.dir ?? '', cursor: args.cursor } : undefined,
+      exclusive: ['remove', 'add', 'upgradeProvider'].includes(method),
+    })
   },
   cancel() {
     Atomics.store(stop, 0, 1)
+    storage.cancel()
+    access.cancel()
     drive.cancel()
+    naming?.terminate()
   },
   quit() {
     app.quit()
@@ -400,15 +1004,80 @@ const actions = {
 ipcMain.handle('call', async (event, action, args) => {
   check(event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame)
   if (action === 'cancel') return actions.cancel()
-  if (!pending.size) Atomics.store(stop, 0, 0)
+  if (!pending.size && !studioWorker) Atomics.store(stop, 0, 0)
   if (Object.hasOwn(actions, action)) return actions[action](args)
-  check(!['record', 'trashCheck', 'checkOfflineRemoval'].includes(action))
+  check(
+    ![
+      'saveText',
+      'careReview',
+      'careFiles',
+      'project',
+      'record',
+      'trashCheck',
+      'checkOfflineRemoval',
+      'plannedCopy',
+      'placementFiles',
+    ].includes(action)
+  )
   return run(action, args)
 })
 function show(page) {
   window.show()
   window.focus()
   if (page) notify({ page })
+}
+async function monitorSpace() {
+  if (!win || powerMonitor.getSystemIdleState(1) === 'locked') return
+  for (const v of db.list('volumes').filter((v) => v.alerts)) {
+    try {
+      if (native.volume(v.path) !== v.id) continue
+      const stats = await fs.promises.statfs(v.path)
+      const disk = db.get('volumes', v.id)
+      if (!disk?.alerts || disk.path !== v.path || native.volume(v.path) !== v.id) continue
+      const { disk: next, alert } = require('./pressure').sample(disk, stats.bavail * stats.bsize)
+      db.put('volumes', next)
+      if (alert) {
+        const notice = new (require('electron').Notification)({
+          title: 'Low space on ' + v.name,
+          body: 'Below your target for three minutes. Open Floppy to review or snooze.',
+        })
+        notice.on('click', () => {
+          show()
+          notify({ room: v.id })
+        })
+        notice.show()
+      }
+    } catch {}
+  }
+}
+function trayStatus() {
+  if (!tray) return
+  const v = db.get('volumes', settings().pinnedDisk || '') || db.list('volumes')[0]
+  const jobs = db.list('uploads')
+  let status = 'Floppy'
+  if (v)
+    try {
+      if (native.volume(v.path) === v.id) {
+        const st = fs.statfsSync(v.path)
+        status += ' · ' + v.name + ' ' + ((st.bavail * st.bsize) / 1e9).toFixed(1) + ' GB free'
+      }
+    } catch {}
+  const moving = drive.downloading() || (jobs.length && drive.active()) || storage.busy()
+  const stopItem = trayMenu?.getMenuItemById('stop-transfer')
+  if (stopItem) stopItem.enabled = !!moving
+  if (moving && transferProgress && Date.now() - transferProgress.time < 15000) {
+    const { label, done, total } = transferProgress
+    status += ' · ' + label + ' ' + Math.min(100, Math.floor((100 * done) / total)) + '%'
+  } else if (!moving) transferProgress = null
+  const downloads = db.list('transfers')
+  if (downloads.length) status += ' · ' + downloads.length + ' downloads'
+  if (jobs.length) status += ' · ' + jobs.length + ' uploads · ' + jobs[0].phase
+  if (drive.mounted())
+    try {
+      const report = require('./cloud').heartbeat(p.join(root, 'Live.json'))
+      status += report.unavailable ? ' · Check drive' : ' · ' + report.pending + ' saves'
+    } catch {}
+  tray.setToolTip(status.slice(0, 120))
 }
 function desktop() {
   require('./tray')(settings().edge, (paths) => {
@@ -423,20 +1092,36 @@ function desktop() {
   if (tray) return
   tray = new Tray(p.join(assets, 'icon.png'))
   tray.setToolTip('Floppy')
+  trayStatus()
   tray.on('click', () => show())
   tray.setContextMenu(
-    Menu.buildFromTemplate(
-      ['Overview', 'Cloud Drive', 'Organize', 'Activity', 'Agents', 'Settings']
+    (trayMenu = Menu.buildFromTemplate(
+      ['Overview', 'Files', 'Starter', 'Cloud Drive', 'Organize', 'Activity', 'Agents', 'Settings']
         .map((label) => ({ label, click: () => show(label) }))
-        .concat([{ type: 'separator' }, { label: 'Quit Floppy', click: () => app.quit() }])
-    )
+        .concat([
+          {
+            id: 'stop-transfer',
+            label: 'Stop transfer',
+            enabled: false,
+            click: () => {
+              if (drive.active() || storage.busy()) {
+                actions.cancel()
+                show('Activity')
+              }
+            },
+          },
+          { type: 'separator' },
+          { label: 'Quit Floppy', click: () => app.quit() },
+        ])
+    ))
   )
 }
-if (!app.requestSingleInstanceLock({ files: launchFiles })) app.exit()
+if (!app.requestSingleInstanceLock({ files: launchFiles, quick: quickLaunch })) app.exit()
 else {
   app.on('second-instance', (_event, _argv, _cwd, data) => {
     if (window) show()
     if (Array.isArray(data?.files) && data.files.length) {
+      explorerQuick = !!data.quick
       explorerFiles = data.files
       if (rendererReady) notify({ explorer: true })
     }
@@ -449,8 +1134,8 @@ else {
       title: 'Floppy',
       width: 1120,
       height: 810,
-      minWidth: 795,
-      minHeight: 590,
+      minWidth: 480,
+      minHeight: 410,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#f7f9f8',
       icon: p.join(assets, 'icon.png'),
       webPreferences: {
@@ -470,13 +1155,47 @@ else {
         else app.quit()
       }
     })
+
     window.loadFile(p.join(__dirname, 'index.html'))
     desktop()
-    if (win && settings().mount)
-      actions
-        .cloud({ method: 'connect' })
-        .then(() => notify())
-        .catch((e) => notify({ error: e.message }))
+    pc.start()
+    setInterval(() => {
+      if (tray && (drive.active() || storage.busy() || trayMenu?.getMenuItemById('stop-transfer')?.enabled))
+        trayStatus()
+    }, 1200)
+    if (win && drive.nativeRoot.enabled()) drive.nativeRoot.track().catch((e) => notify({ error: e.message }))
+    drive.expireNames()
+    setInterval(drive.expireNames, 3600000)
+    if (win)
+      setInterval(() => {
+        if (!quitting && !storage.busy() && powerMonitor.getSystemIdleState(1) !== 'locked')
+          drive.nativeRoot.track(access.busy).catch((e) => notify({ error: e.message }))
+      }, 3000)
+    setInterval(trayStatus, 15000)
+    setInterval(monitorSpace, 60000)
+    setInterval(
+      () =>
+        pc
+          .tick(pending.size > 0 || storage.busy() || drive.active())
+          .catch((e) => notify({ error: e.message })),
+      60000
+    )
+    powerMonitor.on('resume', () => storage.online(true))
+    powerMonitor.on('suspend', () => storage.online(false))
+    for (const j of db.list('intents')) {
+      if (!j.volume || native.volume(j.source) === j.volume)
+        reconcileBin(j, j.source)
+          .then(() => notify())
+          .catch(() => {})
+    }
+    if (win) {
+      const heartbeat = () => {
+        if (!quitting && !pending.size && !access.busy())
+          storage.pulse().catch((e) => notify({ error: e.message }))
+      }
+      heartbeat()
+      setInterval(heartbeat, 10000)
+    }
     setInterval(async () => {
       if (working || pending.size || (!db.list('jobs').length && !db.list('layouts').length)) return
       working = true
@@ -494,7 +1213,7 @@ else {
   app.on('before-quit', async (e) => {
     if (quitting) return
     e.preventDefault()
-    if (drive.active()) {
+    if (access.busy() || drive.active() || storage.busy() || studioWorker) {
       show('Cloud Drive')
       notify({ error: 'Finish or stop the active cloud operation before quitting.' })
       return
@@ -510,6 +1229,8 @@ else {
       )
         return
       if (drive.mounted()) await drive.eject()
+      await drive.nativeRoot.close()
+      pc.close()
       quitting = true
       app.quit()
     } catch (err) {

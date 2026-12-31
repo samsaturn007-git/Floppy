@@ -7,21 +7,54 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"hash/crc32"
 	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rclone/rclone/backend/drive"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/cache"
+	"github.com/rclone/rclone/fs/fshttp"
 	"github.com/rclone/rclone/fs/hash"
 	"github.com/rclone/rclone/fs/list"
 	"github.com/rclone/rclone/vfs/vfscache/writeback"
+	"golang.org/x/text/unicode/norm"
 )
+
+// Finder can supply a decomposed name for a composed provider entry. Keep
+// the provider spelling for the write and the cache key. Looking up a fresh
+// listing here could mistake a peer's later edit for the baseline we saw.
+func (d *Dir) floppyReplacement(leaf string, normalize bool) (string, *File, error) {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	node := d.items[leaf]
+	if normalize {
+		want := norm.NFC.String(leaf)
+		for key, candidate := range d.items {
+			if key == leaf || norm.NFC.String(key) != want {
+				continue
+			}
+			if node != nil {
+				return "", nil, errors.New("multiple destinations have equivalent Unicode names")
+			}
+			leaf, node = key, candidate
+		}
+	}
+	if node == nil {
+		return leaf, nil, nil
+	}
+	target, ok := node.(*File)
+	if !ok {
+		return "", nil, errors.New("cannot replace a folder with a file")
+	}
+	return leaf, target, nil
+}
 
 // macOS can satisfy reads entirely from its NFS cache when size and mtime
 // haven't changed. Drive timestamps have millisecond precision. Use the
@@ -34,7 +67,13 @@ func floppyModTime(ctx context.Context, o fs.Object) time.Time {
 	if !ok || t.IsZero() || t.Nanosecond()%int(time.Millisecond) != 0 {
 		return t
 	}
-	source, ok := w.UnWrap().(*drive.Object)
+	unwrapped := w.UnWrap()
+	// A DAV replacement may preserve both size and Last-Modified. Use its
+	// listed revision to invalidate macOS attributes without another GET.
+	if tagged, ok := unwrapped.(interface{ FloppyETag() string }); ok && tagged.FloppyETag() != "" {
+		return t.Add(time.Duration(crc32.ChecksumIEEE([]byte(tagged.FloppyETag()))) % time.Millisecond)
+	}
+	source, ok := unwrapped.(*drive.Object)
 	if !ok {
 		return t
 	}
@@ -57,6 +96,8 @@ type floppyListing struct {
 	entries fs.DirEntries
 	err     error
 	done    time.Time
+	denied  bool
+	revoked bool // guarded by d.mu
 }
 
 // Every caller enters and leaves with d.mu held. Never hold it over provider
@@ -80,11 +121,22 @@ func (d *Dir) floppyList() (fs.DirEntries, error) {
 			req = &floppyListing{ready: make(chan struct{}), cancel: cancel}
 			d.floppyRequest = req
 			remote, folder := d.f, d.path
+			d.floppyState(false, true)
+			request, denied := fshttp.FloppyListing(request)
 			go func() {
 				defer cancel()
 				req.entries, req.err = list.DirSorted(request, remote, false, folder)
+				req.denied = req.err != nil && (denied.Load() || errors.Is(req.err, os.ErrPermission) || errors.Is(req.err, fshttp.ErrFloppySignIn))
 				req.done = time.Now()
 				close(req.ready)
+				d.mu.Lock()
+				if d.floppyRequest == req {
+					d.floppyState(d.floppyListed, false)
+					if req.denied {
+						d.floppyRevoke(req)
+					}
+				}
+				d.mu.Unlock()
 			}()
 		}
 		d.mu.Unlock()
@@ -113,10 +165,54 @@ func (d *Dir) floppyList() (fs.DirEntries, error) {
 			if req.err == nil && time.Since(req.done) > max(time.Duration(d.vfs.Opt.DirCacheTime), 2*time.Second) {
 				continue
 			}
+			if req.denied {
+				d.floppyRevoke(req)
+				return nil, os.ErrPermission
+			}
+			if req.err == nil {
+				deniedFolders.Delete(d.path)
+			}
 			return req.entries, req.err
 		default:
 			return nil, context.DeadlineExceeded
 		}
+	}
+}
+
+// Caller holds d.mu. A late refusal must evict names even after the
+// original caller already received a stale listing. Keep local virtual
+// saves recoverable. Invalidate outstanding NFS continuation pages.
+func (d *Dir) floppyRevoke(req *floppyListing) {
+	if req.revoked {
+		return
+	}
+	req.revoked = true
+	if id := fshttp.FloppyAccount(d.path); id != "" {
+		deniedFolders.Store(d.path, id)
+	}
+	fshttp.FloppyEpoch.Add(1)
+	d.read = time.Time{}
+	d.floppyListed = false
+	d.floppyChecked = time.Time{}
+	d.floppyState(false, false)
+	for name, node := range d.items {
+		if _, virtual := d.virtual[name]; virtual {
+			continue
+		}
+		if child, ok := node.(*Dir); ok {
+			child.walk(func(sub *Dir) {
+				sub.floppyCancelList()
+				sub.floppyState(false, false)
+				sub.read = time.Time{}
+				sub.floppyListed = false
+				for key := range sub.items {
+					if _, virtual := sub.virtual[key]; !virtual {
+						delete(sub.items, key)
+					}
+				}
+			})
+		}
+		delete(d.items, name)
 	}
 }
 
@@ -125,20 +221,33 @@ func (d *Dir) floppyCancelList() {
 	if req := d.floppyRequest; req != nil {
 		req.cancel()
 		d.floppyRequest = nil
+		// A sibling edit can cancel the transport without refreshing the
+		// listing. Keep its last confirmed age until a successful refresh.
+		if old, ok := folderStates.Load(d); ok {
+			state := old.(finderListingState)
+			if state.stale != 0 && d.floppyListed {
+				state.fetching = false
+				folderStates.Store(d, state)
+			} else {
+				folderStates.Delete(d)
+			}
+		}
 	}
 }
 
 func (d *Dir) floppyOffline(err error) bool {
 	var request *url.Error
-	if !d.floppyListed || d.vfs.ctx.Err() != nil {
+	if !d.floppyListed || d.vfs.ctx.Err() != nil || errors.Is(err, context.Canceled) {
 		return false
 	}
 	if !errors.As(err, &request) && !errors.Is(err, context.DeadlineExceeded) {
 		// Once access was denied a later transport error must not expose
 		// the old listing. Only a new successful read restores the fallback.
 		d.floppyListed = false
+		d.floppyState(false, false)
 		return false
 	}
+	d.floppyState(true, d.floppyRequest != nil)
 	retry := 2 * time.Second
 	if d.floppyRequest != nil {
 		retry = 250 * time.Millisecond
@@ -149,12 +258,18 @@ func (d *Dir) floppyOffline(err error) bool {
 }
 
 type floppySpace struct {
-	Stale bool   `json:"stale,omitempty"`
-	Free  *int64 `json:"free,omitempty"`
-	Total *int64 `json:"total,omitempty"`
+	Checked int64  `json:"checked,omitempty"`
+	Stale   bool   `json:"stale,omitempty"`
+	Free    *int64 `json:"free,omitempty"`
+	Total   *int64 `json:"total,omitempty"`
 }
 
 type floppyReport struct {
+	Listing   int                    `json:"listing,omitempty"`
+	Denied    map[string]bool        `json:"denied,omitempty"`
+	Stale     map[string]int64       `json:"stale,omitempty"`
+	Ranges    map[string]bool        `json:"ranges,omitempty"`
+	Issues    map[string]int         `json:"issues,omitempty"`
 	Preload   *floppyPreloadStats    `json:"preload,omitempty"`
 	Pending   int                    `json:"pending"`
 	Uploading int                    `json:"uploading"`
@@ -165,6 +280,7 @@ type floppyReport struct {
 // Reuse combine's pinned backends. Starting a separate process for every
 // quota check could race the mount when a provider rotates its refresh token.
 func (vfs *VFS) floppySpace(remote string) floppySpace {
+	checked := time.Now().UnixMilli()
 	ctx, cancel := context.WithTimeout(vfs.ctx, 20*time.Second)
 	defer cancel()
 	f, err := cache.Get(ctx, remote+":")
@@ -178,7 +294,7 @@ func (vfs *VFS) floppySpace(remote string) floppySpace {
 	if err != nil || usage == nil {
 		return floppySpace{Stale: true}
 	}
-	return floppySpace{Free: usage.Free, Total: usage.Total}
+	return floppySpace{Free: usage.Free, Total: usage.Total, Checked: checked}
 }
 
 // A quota timeout is not an unmount. Preserve the last known figures for
@@ -233,7 +349,7 @@ func (vfs *VFS) floppyStatus(dir string) {
 	if folder := os.Getenv("FLOPPY_FIRST_FOLDER"); folder != "" {
 		go vfs.floppyWarm(folder)
 	}
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(125 * time.Millisecond)
 	defer ticker.Stop()
 	type result struct {
 		remote string
@@ -248,12 +364,50 @@ func (vfs *VFS) floppyStatus(dir string) {
 	var previous []byte
 	var published, nextSpace time.Time
 	var hadSaves bool
+	var nextRegular time.Time
+	var wasListing bool
 
 	for {
+		if os.Remove(filepath.Join(dir, "CancelListing")) == nil {
+			vfs.root.walk(func(d *Dir) {
+				if req := d.floppyRequest; req != nil {
+					req.cancel()
+				}
+			})
+		}
+		// Avoid inspecting the queue on every progress tick.
+		if time.Now().Before(nextRegular) && len(results) == 0 && !resumed {
+			var fast floppyReport
+			fast.browsing()
+			if fast.Listing == 0 && !wasListing {
+				select {
+				case <-vfs.ctx.Done():
+					return
+				case <-ticker.C:
+					continue
+				}
+			}
+		}
+		nextRegular = time.Now().Add(time.Second)
+		// Only the cache owner may release a download. A crash before
+		// acknowledgement leaves the client to re-inventory local blocks.
+		if vfs.cache != nil {
+			vfs.cache.FloppyRelease(filepath.Join(dir, "ReleaseDownloads"))
+		}
 		refresh := os.Remove(filepath.Join(dir, "Refresh")) == nil
-		recheck := refresh || resumed
+		var retry string
+		if refresh {
+			request := filepath.Join(dir, "RetryAccount")
+			if data, err := os.ReadFile(request); err == nil {
+				retry = string(data)
+				_ = os.Remove(request)
+			}
+		}
+		issues, released := fshttp.FloppyHolds(retry)
+		recheck := refresh || resumed || released
 		resumed = false
 		if recheck {
+			fshttp.FloppyEpoch.Add(1)
 			// Invalidate listings in place. Keep open handles and pending
 			// virtual files, and never recursively fetch the remote tree.
 			vfs.root.walk(func(d *Dir) {
@@ -261,7 +415,10 @@ func (vfs *VFS) floppyStatus(dir string) {
 				d.read = time.Time{}
 			})
 		}
-		report := floppyReport{Space: space, Preload: vfs.floppyPreload.stats()}
+		report := floppyReport{Issues: issues, Space: space, Preload: vfs.floppyPreload.stats()}
+		report.browsing()
+		wasListing = report.Listing > 0
+		report.Ranges = fshttp.FloppyRangeFailures(refresh)
 		queue := vfs.cache.Queue()["queue"].([]writeback.QueueInfo)
 		for _, item := range queue {
 			if item.Name == ".DS_Store" || item.Name == "._.DS_Store" {
@@ -306,6 +463,7 @@ func (vfs *VFS) floppyStatus(dir string) {
 		case <-vfs.ctx.Done():
 			return
 		case update := <-results:
+			nextRegular = time.Time{}
 			prior := space[update.remote]
 			if update.space.Stale {
 				retrySpace[update.remote] = time.Now().Add(time.Minute)
@@ -320,4 +478,65 @@ func (vfs *VFS) floppyStatus(dir string) {
 		case <-ticker.C:
 		}
 	}
+}
+
+// Scope each prior listing to the provider's folder ID where available.
+// A replacement with the same name must not inherit the original children.
+func floppyChangedDirectory(dir *Dir, next fs.Directory) bool {
+	dir.mu.RLock()
+	defer dir.mu.RUnlock()
+	return dir.entry != nil && dir.entry.ID() != next.ID()
+}
+
+type finderListingState struct {
+	account  string
+	stale    int64
+	fetching bool
+}
+
+var folderStates sync.Map
+var deniedFolders sync.Map
+
+func (d *Dir) floppyState(stale, fetching bool) {
+	if !stale && !fetching {
+		folderStates.Delete(d)
+		return
+	}
+	id := fshttp.FloppyAccount(d.path)
+	if id == "" {
+		return
+	}
+	state := finderListingState{account: id, fetching: fetching}
+	if stale && !d.floppyChecked.IsZero() {
+		state.stale = d.floppyChecked.UnixMilli()
+	}
+	folderStates.Store(d, state)
+}
+
+func (r *floppyReport) browsing() {
+	r.Stale = map[string]int64{}
+	r.Denied = map[string]bool{}
+	folderStates.Range(func(_, v any) bool {
+		state := v.(finderListingState)
+		if state.fetching {
+			r.Listing++
+		}
+		if state.stale > 0 && (r.Stale[state.account] == 0 || r.Stale[state.account] > state.stale) {
+			r.Stale[state.account] = state.stale
+		}
+		return true
+	})
+	deniedFolders.Range(func(k, v any) bool {
+		r.Denied[v.(string)] = true
+		return true
+	})
+}
+
+func floppyDAVUpload(o fs.Object) bool {
+	wrapped, ok := o.(fs.ObjectUnWrapper)
+	if !ok || os.Getenv("FLOPPY_STATUS_DIR") == "" {
+		return false
+	}
+	dav, ok := wrapped.UnWrap().(interface{ FloppyETag() string })
+	return ok && dav.FloppyETag() != ""
 }

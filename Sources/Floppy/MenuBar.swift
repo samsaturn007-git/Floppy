@@ -43,6 +43,7 @@ struct Tray: View {
   @EnvironmentObject var m: Model
   @ObservedObject private var hub = CloudHub.shared
   @ObservedObject private var presence = DesktopPresence.shared
+  @ObservedObject private var utilities = DesktopSession.shared
   @Environment(\.openWindow) var open
   @Local private var targeted = false
   @Local var reviewingDownloads = false
@@ -85,7 +86,7 @@ struct Tray: View {
       } else if !shortcut.isEmpty {
         Text(shortcut).font(.callout).foregroundStyle(FloppyStyle.muted).accessibilityHidden(true)
       }
-    }.padding(.horizontal, 10).frame(height: 28)
+    }.padding(.horizontal, 10).frame(height: 26)
   }
 
   @ViewBuilder private var locations: some View {
@@ -191,6 +192,36 @@ struct Tray: View {
         StatusView(compact: true).padding(.horizontal, 7).padding(.vertical, 6)
         Divider().padding(.vertical, 4)
       }
+      HStack(spacing: 0) {
+        item("Quick Actions…", "circle.hexagongrid") { show { m.openTools() } }
+          .frame(width: 162).disabled(m.busy != nil || m.panel != nil).help("Quick Actions, Find & Shelf")
+        Menu {
+          Button("Desktop Utilities…") { show { m.panel = .utilities } }
+            .disabled(m.busy != nil || m.panel != nil || m.welcome)
+          if utilities.history.state == .collecting {
+            Button("Pause history") { utilities.history.pause() }
+          } else if utilities.history.state == .paused {
+            Button("Resume history") { utilities.startHistory() }
+          }
+          if !utilities.history.queue.isEmpty {
+            Button("Copy Next (\(utilities.history.queue.count))") { utilities.copy() }
+          }
+          if utilities.history.state != .off {
+            Button("Turn off & clear") { utilities.history.stop() }
+          }
+          if utilities.awakeUntil != nil {
+            Button("End awake timer") { utilities.stopAwake() }
+          }
+        } label: {
+          HStack(spacing: 6) {
+            Image(systemName: utilities.history.state == .collecting ? "clipboard.fill" : "switch.2")
+              .foregroundStyle(FloppyStyle.link).frame(width: 16)
+            Text("Utilities").fixedSize()
+            Spacer(minLength: 2)
+            Image(systemName: "chevron.right").foregroundStyle(FloppyStyle.muted).accessibilityHidden(true)
+          }.padding(.horizontal, 7).frame(height: 26)
+        }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(RowButton())
+      }
       Group {
         HStack(spacing: 2) {
           Button {
@@ -277,7 +308,11 @@ struct Tray: View {
             }
           }
         }
-        item("Activity", Page.activity.icon) { show { m.route = .page(.activity) } }
+        let pending = m.pending.count + m.outstandingPlacements + hub.pending
+        let recent = m.receipts.first.map { $0.kind + " · " + $0.time.formatted(date: .omitted, time: .shortened) }
+        item("Activity", Page.activity.icon, shortcut: pending > 0 ? "\(pending) pending" : recent ?? "") {
+          show { m.route = .page(.activity) }
+        }
       }.disabled(m.panel != nil)
       Divider().padding(.vertical, 4)
       if presence.mode == .menu {
@@ -308,14 +343,14 @@ struct Tray: View {
     .tint(.primary)
     .overlay {
       if targeted {
-        Label("Drop to review a copy", systemImage: "doc.on.doc")
+        Label("Drop for Quick Actions", systemImage: "doc.on.doc")
           .font(.headline).frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(.regularMaterial).allowsHitTesting(false)
       }
     }
     .dropDestination(for: URL.self) { urls, _ in
       guard m.busy == nil, m.panel == nil else { return false }
-      show { m.prepare(urls) }
+      show { m.openTools(urls) }
       return true
     } isTargeted: {
       targeted = $0 && m.busy == nil && m.panel == nil

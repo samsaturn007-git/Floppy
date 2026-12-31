@@ -2,6 +2,7 @@
 const fs = require('node:fs'),
   p = require('node:path'),
   crypto = require('node:crypto')
+const native = require('./native')
 const uid = () => crypto.randomUUID().toUpperCase(),
   block = 1 << 20
 function check(ok, msg = 'File changed. Review it again.') {
@@ -70,6 +71,26 @@ function write(fd, b) {
     let r = fs.writeSync(fd, b, i, b.length - i)
     check(r, 'Cannot write file.')
     i += r
+  }
+}
+function equalBytes(a, b, progress = () => {}) {
+  const size = fs.statSync(a).size
+  if (fs.statSync(b).size !== size) return false
+  const first = fs.openSync(a, 'r')
+  try {
+    const second = fs.openSync(b, 'r')
+    try {
+      for (let i = 0; i < size; i += block) {
+        progress(i, size, 'Comparing bytes')
+        const n = Math.min(size - i, block)
+        if (!read(first, n).equals(read(second, n))) return false
+      }
+      return true
+    } finally {
+      fs.closeSync(second)
+    }
+  } finally {
+    fs.closeSync(first)
   }
 }
 function digest(path, progress = () => {}) {
@@ -188,12 +209,12 @@ const kinds = {
   Documents: 'doc docx xls xlsx ppt pptx txt csv md pdf rtf odt json',
   Images: 'jpg jpeg png gif tiff heic bmp webp svg',
   Video: 'avi mp4 m4v mkv mov webm',
-  Audio: 'aac wav flac mp3 m4a ogg',
+  Audio: 'aac wav flac mp3 m4a ogg opus aiff aif',
   Archives: 'zip rar gz 7z tar',
   Installers: 'exe msi msix dmg pkg iso',
   Code: 'js ts jsx tsx css html go swift py cs cpp java rs',
 }
-function info(path, s = fs.lstatSync(path, { bigint: true })) {
+function info(path, s = fs.lstatSync(path, { bigint: true }), allocated = native.allocation(path, s)) {
   const name = p.basename(path),
     ext = p.extname(name).slice(1).toLowerCase()
   return {
@@ -203,7 +224,8 @@ function info(path, s = fs.lstatSync(path, { bigint: true })) {
     identity: stamp(path, s),
     linked: s.nlink > 1,
     size: Number(s.size),
-    allocated: s.blocks ? Number(s.blocks) * 512 : Number(s.size),
+    allocated: allocated ?? Number(s.size),
+    allocationKnown: allocated !== null,
     access: Number(s.atimeMs),
     modified: Number(s.mtimeMs),
     kind: Object.keys(kinds).find((k) => kinds[k].split(' ').includes(ext)) || 'Other',
@@ -217,10 +239,25 @@ function scan(
     limit = Infinity,
     includeSync = false,
     progress = () => {},
+    first,
     exclude = [],
   } = {}
 ) {
+  if (!includeSync) check(native.local(root), 'Choose a local folder.')
   ordinary(root)
+  const home = require('os').homedir()
+  const profiles = process.platform === 'win32' ? p.dirname(home).toLowerCase() : null
+  if (profiles && !includeSync && root.toLowerCase().startsWith(profiles + p.sep))
+    check(require('./scope').inside(root, home), 'Other user profiles are excluded.')
+  const excluded = new Set(exclude.map((x) => p.resolve(x).toLowerCase()))
+  if (
+    !includeSync &&
+    ((p.dirname(root) !== root && native.blocked(root)) ||
+      /(?:^|[\\/])(onedrive(?: - [^\\/]*)?|dropbox|pcloud(?: drive| sync)?|drime(?: drive| sync)?|google drive|icloud drive)(?:[\\/]|$)/i.test(
+        root
+      ))
+  )
+    throw Error('Choose a local folder outside managed storage.')
   const seen = new Set(),
     items = [],
     folders = new Map(),
@@ -234,7 +271,7 @@ function scan(
     const [dir, group] = stack.pop()
     let names
     try {
-      if (fs.existsSync(p.join(dir, 'Floppy.v1')) || exclude.includes(dir)) {
+      if (fs.existsSync(p.join(dir, 'Floppy.v1')) || excluded.has(p.resolve(dir).toLowerCase())) {
         skipped++
         continue
       }
@@ -251,6 +288,14 @@ function scan(
         continue
       }
       const path = p.join(dir, name)
+      if (!includeSync && dir.toLowerCase() === profiles && path.toLowerCase() !== home.toLowerCase()) {
+        skipped++
+        continue
+      }
+      if (excluded.has(path.toLowerCase()) || (!includeSync && native.blocked(path))) {
+        skipped++
+        continue
+      }
       let s
       try {
         s = fs.lstatSync(path, { bigint: true })
@@ -290,9 +335,13 @@ function scan(
       }
       if (!s.isFile() || (s.nlink > 1 && seen.has(s.ino))) continue
       if (s.nlink > 1) seen.add(s.ino)
-      const bytes = s.blocks ? Number(s.blocks) * 512 : Number(s.size)
+      const allocated = includeSync && process.platform === 'win32' ? null : native.allocation(path, s),
+        bytes = allocated ?? Number(s.size)
       total += bytes
-      if (!disk) items.push(info(path, s))
+      if (!disk) {
+        items.push(info(path, s, allocated))
+        if (items.length === 32 && first) first(items)
+      }
       const key = shallow && dir === root ? path : dir
       if (!folders.has(key))
         folders.set(key, {
@@ -317,6 +366,7 @@ function scan(
 }
 module.exports = {
   uid,
+  equalBytes,
   block,
   check,
   safe,

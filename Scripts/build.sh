@@ -2,8 +2,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 config=${1:-release}
+# Identity must name one Developer ID Application certificate. An explicit
+# distribution request never falls back to an ad hoc signature.
+identity=${FLOPPY_DEVELOPER_ID:--}
+signing=(--force --sign "$identity")
+compiler=()
+if [[ $identity != - ]]; then
+    [[ "$identity" == "Developer ID Application: "* && "$config" == release && -f "${FLOPPY_STAGES:-}" ]] ||
+        { echo "Expected a Developer ID Application, release configuration and reviewed placement stages." >&2; exit 1; }
+    signing+=(--timestamp --options runtime)
+    compiler+=(-Xswiftc -DFLOPPY_DISTRIBUTION)
+elif [[ ${FLOPPY_HARDENED:-0} == 1 ]]; then
+    signing+=(--timestamp=none --options runtime)
+fi
 helper=$(Scripts/cloud-helper.sh)
-swift build -j "${FLOPPY_BUILD_JOBS:-3}" -c "$config"
+swift build -j "${FLOPPY_BUILD_JOBS:-3}" -c "$config" ${compiler[@]+"${compiler[@]}"}
 bin=$(swift build -c "$config" --show-bin-path)
 destination=${FLOPPY_DIST:-"$PWD/dist"}
 app="$destination/Floppy.app"
@@ -17,25 +30,33 @@ if [[ ${FLOPPY_UNIVERSAL:-0} == 1 ]]; then
         x86_64) other=arm64; goarch=arm64 ;;
         *) exit 1 ;;
     esac
-    flags=(--arch "$other" -c "$config" --scratch-path ".build/cross-$other")
+    # SwiftPM gives SWIFTPM_BUILD_DIR precedence over --scratch-path. Keep
+    # the second architecture from replacing the native slice before lipo.
+    unset SWIFTPM_BUILD_DIR
+    flags=(--arch "$other" -c "$config" --scratch-path ".build/cross-$other" ${compiler[@]+"${compiler[@]}"})
     swift build -j "${FLOPPY_BUILD_JOBS:-3}" "${flags[@]}"
     second=$(swift build "${flags[@]}" --show-bin-path)
     secondHelper=$(GOARCH="$goarch" CGO_ENABLED=1 CC="clang -arch $other" Scripts/cloud-helper.sh)
     xcrun lipo -create "$helper" "$secondHelper" -output "$app/Contents/MacOS/rclone"
     xcrun lipo -create "$bin/Floppy" "$second/Floppy" -output "$app/Contents/MacOS/Floppy"
+    xcrun lipo -create "$bin/floppy-studio" "$second/floppy-studio" -output "$app/Contents/MacOS/floppy-studio"
     for tool in floppy-recover floppy-agent; do
         xcrun lipo -create "$bin/$tool" "$second/$tool" -output "$destination/$tool"
-        codesign --force --sign - "$destination/$tool"
     done
 else
     cp "$helper" "$app/Contents/MacOS/rclone"
-    cp "$bin/Floppy" "$app/Contents/MacOS/"
+    cp "$bin/Floppy" "$bin/floppy-studio" "$app/Contents/MacOS/"
     cp "$bin/floppy-recover" "$bin/floppy-agent" "$destination/"
 fi
-codesign --force --sign - "$app/Contents/MacOS/rclone"
+for tool in "$app/Contents/MacOS/"{floppy-studio,rclone} "$destination/"{floppy-agent,floppy-recover}; do
+    codesign "${signing[@]}" --identifier "local.floppy.mac.${tool##*/}" "$tool"
+done
 cp "$destination/floppy-agent" "$app/Contents/MacOS/"
 cp Companion/Floppy-Recovery.html "$destination/"
 cp Companion/Floppy-Recovery.html "$app/Contents/Resources/"
+companion="$app/Contents/Resources/Floppy-Tabs.zip"
+rm -f "$companion"
+zip -qj "$companion" Companion/Floppy-Tabs/{manifest.json,popup.html,popup.js,popup.css}
 cp Scripts/Info.plist "$app/Contents/"
 # A distributed desktop client is public. Include only those two fields and never
 # copy an entire developer configuration, service-account key or web client.
@@ -59,7 +80,11 @@ else:
     target.unlink(missing_ok=True)
     print("Google sign-in disabled. No Floppy desktop client was configured.",file=sys.stderr)
 PYTHON
-codesign --force --sign - "$app/Contents/MacOS/floppy-agent"
+if [[ $identity != - ]]; then
+    cp "$FLOPPY_STAGES" "$app/Contents/Resources/PlacementStages.json"
+else
+    rm -f "$app/Contents/Resources/PlacementStages.json"
+fi
 # The portable local plugin contains no folder paths, grants or credentials.
 plugin="$app/Contents/Resources/Floppy-Desktop.zip"
 rm -f "$plugin"
@@ -72,7 +97,10 @@ cp Scripts/DesktopPlugin/manifest.json "$bundle/"
 cp "$app/Contents/MacOS/floppy-agent" "$bundle/server/"
 (cd "$bundle" && zip -q Floppy.mcpb manifest.json server/floppy-agent)
 cp "$bundle/Floppy.mcpb" "$app/Contents/Resources/"
-codesign --force --sign - "$app"
+if [[ $identity != - || ${FLOPPY_HARDENED:-0} == 1 ]]; then
+    signing+=(--entitlements Scripts/Floppy.entitlements)
+fi
+codesign "${signing[@]}" "$app"
 codesign --verify --deep --strict "$app"
-(cd "$destination" && shasum -a 256 Floppy.app/Contents/MacOS/Floppy Floppy.app/Contents/MacOS/rclone floppy-recover floppy-agent Floppy-Recovery.html > SHA256SUMS)
+(cd "$destination" && shasum -a 256 Floppy.app/Contents/MacOS/Floppy Floppy.app/Contents/MacOS/rclone Floppy.app/Contents/MacOS/floppy-studio floppy-recover floppy-agent Floppy-Recovery.html Floppy.app/Contents/Resources/Floppy-Tabs.zip > SHA256SUMS)
 echo "$app"

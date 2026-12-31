@@ -7,6 +7,7 @@ let package = Package(
     .executable(name: "Floppy", targets: ["Floppy"]),
     .executable(name: "floppy-recover", targets: ["Recovery"]),
     .executable(name: "floppy-agent", targets: ["Agent"]),
+    .executable(name: "floppy-studio", targets: ["Studio"]),
     .executable(name: "Checks", targets: ["Checks"]),
   ],
   targets: [
@@ -17,5 +18,6 @@ let package = Package(
       resources: [.process("Resources")]),
     .executableTarget(name: "Recovery", dependencies: ["Core"]),
     .executableTarget(name: "Agent", dependencies: ["Core"]),
+    .executableTarget(name: "Studio", dependencies: ["Core"]),
     .executableTarget(name: "Checks", dependencies: ["Core", "ReleaseRead"]),
   ], swiftLanguageModes: [.v5])

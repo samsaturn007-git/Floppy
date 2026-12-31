@@ -1,4 +1,6 @@
-let scanRequest = 0
+let gridView = false,
+  pendingScan,
+  scanRequest = 0
 let selected = new Set(),
   subset,
   filter = 'All',
@@ -23,8 +25,11 @@ function resetBrowser() {
   anchor = null
 }
 async function scanFolder(path, drive = false) {
+  if (!drive && scanData?.profile && path === scanData.root) return scanProfileRoots(scanData.roots)
   const request = ++scanRequest
   scanning = true
+  pendingScan = path
+  if (!drive && ['Files', 'Organize', 'Free Up Space'].includes(page) && !scanData) render()
   try {
     const data = await call('scan', { path, drive })
     if (request !== scanRequest) return
@@ -32,10 +37,15 @@ async function scanFolder(path, drive = false) {
       if (locationItem?.path === path) driveData = data
     } else {
       scanData = data
+      if (state.keepers?.length) await refresh()
+      if (!state.settings.id) await setting('measure', false)
       if (state.settings.scan !== false && path.startsWith(sys.home)) await setting('last', path)
     }
-    if ((drive && locationItem?.path === path) || (!drive && ['Free Up Space', 'Organize'].includes(page))) {
-      selected.clear()
+    if (
+      (drive && locationItem?.path === path) ||
+      (!drive && ['Free Up Space', 'Organize', 'Files'].includes(page))
+    ) {
+      selected = new Set(data.items.filter((x) => x.selected))
       subset = null
       query = ''
       render()
@@ -49,7 +59,7 @@ async function scanFolder(path, drive = false) {
 async function chooseScan() {
   const folder = await pick()
   if (!folder) return
-  if (!['Free Up Space', 'Organize'].includes(page)) await navigate('Free Up Space')
+  if (!['Free Up Space', 'Organize', 'Files'].includes(page)) await navigate('Free Up Space')
   resetBrowser()
   await scanFolder(folder)
 }
@@ -57,7 +67,7 @@ async function chooseCopy() {
   const paths = await pick('file', true)
   if (paths.length) reviewCopy(await call('files', { paths }))
 }
-function reviewCopy(files, root) {
+function reviewCopy(files, root, destination) {
   if (!files.length) return
   const paths = files.map((x) => x.path)
   const copy = async (folder) => {
@@ -78,6 +88,12 @@ function reviewCopy(files, root) {
       '</h3><div class="scroll card indent" style="max-height:165px">' +
       files.map((x) => pathText(x.path)).join('') +
       '</div><p>Keep all originals. Floppy checks each copy with SHA-256. A sync folder only proves local staging.</p><h3>Choose a destination</h3>' +
+      (destination
+        ? line(
+            pathText(destination),
+            primary('Copy here', () => copy(destination), 'copy')
+          )
+        : '') +
       state.locations
         .map((x) =>
           line(
@@ -324,7 +340,11 @@ function fileBrowser() {
     return empty(
       scanning ? 'Scanning folder…' : organize ? 'Organize your files' : 'Find large files',
       'Choose a local folder. Scanning reads file metadata and keeps all originals.',
-      primary('Choose Folder…', chooseScan, 'folder', scanning) + '<span id="scanning"></span>'
+      primary('Choose Folder…', chooseScan, 'folder', scanning) +
+        btn('Scan profile…', profileScan) +
+        btn('Try samples', sampleFiles) +
+        btn('Search saved text…', () => savedSearch(), 'search') +
+        '<span id="scanning"></span>'
     )
   const items = subset || data.items,
     kinds = [...new Set(items.map((x) => x.kind))],
@@ -343,12 +363,24 @@ function fileBrowser() {
     '<div class="browser">' +
     hero(
       locationItem?.name || base(data.root),
-      '<b>' + items.length + ' files · ' + bytes(size) + ' on disk</b>',
+      '<b>' +
+        items.length +
+        ' files · ' +
+        bytes(size) +
+        (items.some((x) => x.allocationKnown === false)
+          ? ' estimated · includes logical sizes'
+          : ' on disk') +
+        '</b>',
       true
     ) +
     '<div class="bar row">' +
     button +
-    (locationItem ? '' : btn('Migration…', migration, 'folder-input')) +
+    (locationItem
+      ? ''
+      : btn('Library', libraryTools, 'library') +
+        (page === 'Files'
+          ? btn('Shelf', shelfPanel, 'layers')
+          : btn('Review plan', showPlan, 'list-checks'))) +
     '<div class="grow"></div>' +
     btn('', () => scanFolder(data.root, !!locationItem), 'rotate-cw', '', false, 'Refresh') +
     tools +
@@ -373,6 +405,7 @@ function fileBrowser() {
           )
           .join('') +
         '</div>') +
+    (!organize && !locationItem && !subset ? cloudSuggestion(items) : '') +
     '<div class="row bar">' +
     select(['All', ...kinds], filter, (x) => {
       filter = x
@@ -386,7 +419,7 @@ function fileBrowser() {
         filterRows()
       }
     ) +
-    select(['Group', 'Kind', 'Folder', 'Month'], group, (x) => {
+    select(['Group', 'Kind', 'Folder', 'Month', 'Source'], group, (x) => {
       group = x === 'Group' ? 'None' : x
       filterRows()
     }) +
@@ -399,11 +432,24 @@ function fileBrowser() {
           render()
         })
       : '') +
+    (page === 'Files'
+      ? btn(
+          '',
+          () => {
+            gridView = !gridView
+            render()
+          },
+          gridView ? 'list' : 'layout-grid',
+          '',
+          false,
+          gridView ? 'List view' : 'Grid view'
+        )
+      : '') +
     btn('Select All', () => {
       selected = new Set(visible)
       filterRows()
     }) +
-    '</div><div class="card scroll grow"><table><thead><tr>' +
+    '</div><div id="chips" class="row wrap"></div><div class="fileSplit"><div class="card scroll grow"><table><thead><tr>' +
     ['Name', 'Kind', 'Accessed', 'On disk', 'Review']
       .map(
         (s, i) =>
@@ -419,21 +465,13 @@ function fileBrowser() {
           '</th>'
       )
       .join('') +
-    '</tr></thead><tbody id="rows"></tbody></table></div><div id="fileActions"></div></div>'
+    '</tr></thead><tbody id="rows"></tbody></table></div>' +
+    (page === 'Files' ? '<section class="card scroll inspector" id="inspector"></section>' : '') +
+    '</div><div id="fileActions"></div></div>'
   )
 }
 function matchText(x, q) {
-  return q
-    .toLowerCase()
-    .trim()
-    .split(/\s+/)
-    .every((s) =>
-      /^[<>]\d+(\.\d+)?$/.test(s)
-        ? s[0] === '>'
-          ? x.size > +s.slice(1) * 1e6
-          : x.size < +s.slice(1) * 1e6
-        : (x.name + ' ' + x.kind + ' ' + x.path + ' ' + date(x.modified)).toLowerCase().includes(s)
-    )
+  return library.match(x, library.parse(q))
 }
 function filterRows() {
   const d = currentData(),
@@ -442,16 +480,20 @@ function filterRows() {
     query = e.target.value
     filterRows()
   }
+  const parsed = library.parse(query)
+  $('#chips').innerHTML = chips(parsed)
   const groupFor = (x) =>
-    group === 'Kind'
-      ? x.kind
-      : group === 'Folder'
-        ? dir(x.path)
-        : group === 'Month'
-          ? new Date(x.modified).toISOString().slice(0, 7)
-          : ''
+    group === 'Source'
+      ? x.origin || 'Unknown'
+      : group === 'Kind'
+        ? x.kind
+        : group === 'Folder'
+          ? dir(x.path)
+          : group === 'Month'
+            ? new Date(x.modified).toISOString().slice(0, 7)
+            : ''
   visible = items
-    .filter((x) => (filter === 'All' || filter === x.kind) && matchText(x, query))
+    .filter((x) => (filter === 'All' || filter === x.kind) && library.match(x, parsed))
     .sort(
       (a, b) =>
         groupFor(a).localeCompare(groupFor(b)) ||
@@ -468,6 +510,7 @@ function filterRows() {
   let count = 0,
     prev = ''
   const rows = $('#rows')
+  rows.closest('table').classList.toggle('fileGrid', gridView && page === 'Files')
   rows.innerHTML = ''
   function more() {
     const end = Math.min(visible.length, count + 400)
@@ -478,20 +521,23 @@ function filterRows() {
       if (g !== prev) html += '<tr class="group"><td colspan="5">' + esc(g) + '</td></tr>'
       prev = g
       html +=
-        '<tr data-index="' +
+        '<tr tabindex="0" data-index="' +
         count +
         '" class="' +
         (selected.has(x) ? 'selected' : '') +
         '" title="' +
         esc(x.path) +
         '"><td>' +
-        icon('file-text') +
+        icon(
+          { Images: 'image', Audio: 'music', Video: 'video', Archives: 'archive' }[x.kind] || 'file-text'
+        ) +
         esc(x.name) +
         '</td><td>' +
-        x.kind +
+        esc(group === 'Source' ? x.origin || 'Unknown' : x.kind) +
         '</td><td>' +
         date(x.access) +
         '</td><td>' +
+        (x.allocationKnown === false ? '≈ ' : '') +
         bytes(x.allocated) +
         '</td><td class="muted">' +
         (x.linked
@@ -528,6 +574,21 @@ function filterRows() {
       row.classList.toggle('selected', selected.has(visible[row.dataset.index]))
     selectionActions()
   }
+  rows.onkeydown = (e) => {
+    if (['ArrowUp', 'ArrowDown', 'Enter'].includes(e.key)) {
+      e.preventDefault()
+      if (e.key === 'Enter') {
+        e.target.click()
+        quickActions([...selected][0])
+        return
+      }
+      const at = Number(e.target.dataset.index) + (e.key === 'ArrowUp' ? -1 : 1)
+      if (at >= count && count < visible.length) more()
+      const row = rows.querySelector('[data-index="' + at + '"]')
+      row?.focus()
+      row?.click()
+    }
+  }
   rows.ondblclick = () => preview([...selected][0])
   selectionActions()
 }
@@ -535,17 +596,26 @@ function selectionActions() {
   const items = [...selected],
     d = currentData(),
     org = page === 'Organize'
+  if ($('#inspector')) $('#inspector').innerHTML = inspector(items, d)
+  if (!locationItem && !d.profile) {
+    for (const x of d.items) x.selected = selected.has(x)
+    call('remember', { path: d.root, ids: items.map((x) => x.identity) }).catch(fail)
+  }
   $('#fileActions').innerHTML =
     '<div class="row wrap"><div class="grow"><b>' +
     (items.length ? items.length + ' selected' : visible.length + ' of ' + d.items.length + ' files') +
     ' · ' +
     d.skipped +
     ' skipped</b><br><small>Press Space to preview a file.</small></div>' +
+    (items.length && items.length <= 20 && !locationItem
+      ? btn('Quick Actions', () => selectionWheel(items), 'circle-dot')
+      : '') +
+    (items.length > 1 && studioSelection(items) ? btn('Studio', () => studio(items), 'wand-sparkles') : '') +
     btn('Inspect', () => preview(items[0]), 'info', '', items.length !== 1) +
     btn('More…', () => fileMenu(items), 'ellipsis', '', !items.length) +
     primary(
       org ? 'Preview Changes' : 'Review Copy',
-      () => (org ? organizePanel(items) : reviewCopy(items, d.root)),
+      () => (org ? organizePanel(items) : reviewCopy(items, d.profile ? undefined : d.root)),
       org ? 'eye' : 'copy',
       !items.length
     ) +
@@ -553,29 +623,55 @@ function selectionActions() {
   icons()
   sweep()
 }
-function fileMenu(items) {
+function fileMenu(items, external = false) {
   const paths = items.map((x) => x.path)
   panel(
     'Review ' + paths.length + ' files',
-    btn('Review Copy', () => reviewCopy(items, currentData().root), 'copy') +
-      btn('Organize…', () => organizePanel(items), 'folder-cog') +
+    (external
+      ? '<div class="scroll" style="max-height:150px">' +
+        paths.map(pathText).join('') +
+        '</div><p>Organize requires one source folder. Studio checks format compatibility before export.</p>'
+      : '') +
+      btn(
+        'Review Copy',
+        () => reviewCopy(items, external || currentData()?.profile ? undefined : currentData()?.root),
+        'copy'
+      ) +
+      btn('Add to shelf', () => addShelf(items), 'layers') +
+      btn('Studio', () => studio(items), 'wand-sparkles') +
+      btn('Favorite folders…', () => favoriteFolders(items), 'star') +
+      btn('Terminal here', () => call('terminal', items[0]), 'terminal') +
+      btn('Migration…', migration, 'folder-input') +
+      btn(
+        'Duplicate',
+        () =>
+          perform('copy', { paths, identities: items.map((x) => x.identity), folder: dir(items[0].path) }),
+        'copy-plus'
+      ) +
+      btn(
+        'Create ZIP…',
+        async () => {
+          const folder = await pick()
+          if (folder) await perform('zipFiles', { items, folder })
+        },
+        'archive'
+      ) +
+      btn(
+        'Organize…',
+        () => organizePanel(items, undefined, undefined, external ? dir(items[0].path) : undefined),
+        'folder-cog',
+        '',
+        external && items.some((x) => dir(x.path) !== dir(items[0].path))
+      ) +
       btn('Keep Offline', () => perform('offline', { paths }, 'Offline copies verified'), 'pin') +
       btn('Move to Cloud Drive…', () => cloudMove(items), 'cloud-upload') +
       btn('Move to Recycle Bin…', () => trash(items), 'trash-2')
   )
 }
-function trash(items) {
-  confirmAction(
-    'Move to Recycle Bin?',
-    items.map((x) => pathText(x.path)).join('') +
-      '<p>There may be no backup. Deletions from sync folders can propagate. Remote drives may not support recovery.</p>',
-    'Recycle',
-    async () => {
-      await perform('trash', { items }, 'Sent to Recycle Bin', () => {})
-      if (currentData()) await scanFolder(currentData().root, !!locationItem)
-    },
-    true
-  )
+async function trash(items) {
+  closeDialog()
+  await perform('trash', { items }, 'Sent to Recycle Bin', () => {})
+  if (currentData()) await scanFolder(currentData().root, !!locationItem)
 }
 async function preview(x) {
   if (!x) return
@@ -653,33 +749,111 @@ function duplicates() {
     'Find Duplicates',
     () =>
       perform('duplicates', { files }, null, (groups) => {
-        panel(
-          'Duplicate files',
-          groups
-            .map(
-              (g) =>
-                '<div class="card indent"><b>' +
-                g.length +
-                ' copies · ' +
-                bytes(g[0].size) +
-                '</b>' +
-                g
-                  .map((x) =>
-                    line(
-                      pathText(x.path),
-                      btn('Review Pair', () =>
-                        pair(
-                          x,
-                          g.find((y) => y !== x)
+        const excluded = new Set()
+        let strategy = 'Oldest',
+          folder
+        const draw = () =>
+          panel(
+            'Duplicate files',
+            '<div class="row wrap">Keep ' +
+              select(['Oldest', 'Newest', 'In folder'], strategy, async (v) => {
+                if (v === 'In folder') {
+                  folder = await pick()
+                  if (!folder) return draw()
+                }
+                strategy = v
+                draw()
+              }) +
+              (folder && strategy === 'In folder' ? pathText(folder) : '') +
+              btn('Reset exclusions', () => {
+                excluded.clear()
+                draw()
+              }) +
+              '</div>' +
+              (groups
+                .map((g) => {
+                  const lock = state.keepers.find((k) => k.id === g[0].hash)
+                  const list = g
+                    .filter((x) => !excluded.has(x.identity))
+                    .sort((a, b) => (strategy === 'Newest' ? -1 : 1) * (a.modified - b.modified))
+                  const prefix = folder?.toLowerCase().replace(/[\\/]+$/, '') + '/'
+                  const inside = (x) => x.path.toLowerCase().replaceAll('\\', '/').startsWith(prefix)
+                  const keeper = lock
+                    ? list.find((x) => x.path === lock.path && x.identity === lock.identity)
+                    : strategy === 'In folder'
+                      ? list.find(inside)
+                      : list[0]
+                  return (
+                    '<div class="card indent"><b>' +
+                    list.length +
+                    ' copies · ' +
+                    bytes(g[0].size) +
+                    '</b>' +
+                    (lock
+                      ? line(
+                          'Locked · ' + pathText(lock.path),
+                          btn('Unlock', async () => {
+                            await call('lockKeeper', { hash: lock.hash, unlock: true })
+                            await refresh()
+                            draw()
+                          })
+                        )
+                      : '') +
+                    (!keeper ? '<p>Keeper outside this review or changed. Removal blocked.</p>' : '') +
+                    list
+                      .map((x) =>
+                        line(
+                          pathText(x.path) + date(x.modified) + (x === keeper ? ' · Keep' : ''),
+                          (lock && x !== keeper
+                            ? btn('Make keeper…', () =>
+                                confirmAction(
+                                  'Change the protected copy?',
+                                  pathText(lock.path) +
+                                    '<p>The old copy will lose its keeper lock. Floppy will verify and protect this copy instead.</p>' +
+                                    pathText(x.path),
+                                  'Verify and change',
+                                  async () => {
+                                    await call('lockKeeper', {
+                                      path: x.path,
+                                      identity: x.identity,
+                                      hash: lock.hash,
+                                      replace: {
+                                        path: lock.path,
+                                        identity: lock.identity,
+                                        volume: lock.volume,
+                                      },
+                                    })
+                                    await refresh()
+                                    draw()
+                                  }
+                                )
+                              )
+                            : '') +
+                            (keeper && x !== keeper && !(strategy === 'In folder' && inside(x))
+                              ? btn('Review Pair', () => pair(x, keeper))
+                              : '') +
+                            (lock?.identity === x.identity
+                              ? ''
+                              : btn(lock ? 'Reassign' : 'Lock', async () => {
+                                  await call('lockKeeper', x)
+                                  await refresh()
+                                  draw()
+                                })) +
+                            btn('Exclude', () => {
+                              excluded.add(x.identity)
+                              draw()
+                            })
                         )
                       )
-                    )
+                      .join('') +
+                    '</div>'
                   )
-                  .join('') +
-                '</div>'
-            )
-            .join('') || 'No identical files found.'
-        )
+                })
+                .join('') || 'No identical files found.'),
+            '',
+            800
+          )
+        draw()
       })
   )
 }
@@ -691,8 +865,17 @@ function pair(a, b) {
       '<h3>Send to Recycle Bin</h3>' +
       pathText(a.path) +
       '<small>Matching SHA-256</small>' +
-      pathText(a.hash),
-    btn('Swap', () => pair(b, a)) +
+      pathText(a.hash) +
+      (state.keepers.some((k) => k.id === a.hash)
+        ? btn('Unlock keeper', () => perform('lockKeeper', { hash: a.hash, unlock: true }))
+        : btn('Lock keeper', () => perform('lockKeeper', b))),
+    btn(
+      'Swap',
+      () => pair(b, a),
+      '',
+      '',
+      state.keepers.some((k) => k.id === a.hash)
+    ) +
       btn('Cancel', closeDialog) +
       btn(
         'Recycle duplicate',
@@ -763,7 +946,13 @@ function organizePanel(files, preset, job, explorerRoot) {
       '<span id="stopNames" hidden>' +
       btn('Stop', () => call('stopSuggestions')) +
       '</span>' +
-      'Use Rules ' +
+      btn('Number…', () => {
+        const prefix = val('batchPrefix')
+        included().forEach(
+          (i, k) => ($('#n' + i).value = prefix + ' ' + String(k + 1).padStart(2, '0') + '.' + files[i].ext)
+        )
+      }) +
+      '<input aria-label="Batch prefix" id="batchPrefix" value="File" style="width:90px">Use Rules ' +
       select(['Kind', 'Extension', 'Month', 'Custom'], 'Kind', (v) =>
         included().forEach((i) => ($('#f' + i).value = folder(files[i], v)))
       ) +
@@ -802,7 +991,10 @@ function organizePanel(files, preset, job, explorerRoot) {
             .filter((_, i) => $('#include' + i).checked)
           await perform(
             'organize',
-            { changes, base: explorerRoot || job?.path || currentData()?.root },
+            {
+              changes,
+              base: explorerRoot || job?.path || (currentData()?.profile ? undefined : currentData()?.root),
+            },
             'Moved and recorded',
             () => {}
           )
@@ -958,5 +1150,512 @@ async function editMovie(mount) {
       cancel()
       throw e
     }
+  }
+}
+
+function cloudSuggestion(items) {
+  const x = spacePlan.candidate(items, state.locations, state.accounts)
+  const disk = currentData().volume
+  if (!x || !disk || !x.path.toUpperCase().startsWith(disk.name.toUpperCase() + '\\')) return ''
+  return (
+    '<div class="row cloud-suggestion">' +
+    icon('cloud-upload') +
+    '<div class="grow clip"><b>Compare cloud space for ' +
+    esc(disk.name) +
+    '</b> · ' +
+    bytes(disk.free) +
+    ' free<br><small>' +
+    esc(x.name) +
+    ' · unchanged for 90+ days · up to ' +
+    bytes(x.allocated) +
+    ' more after emptying the Recycle Bin</small></div>' +
+    btn('Quick Actions', () => quickActions(x), 'circle-dot') +
+    '</div>'
+  )
+}
+
+function quickActions(x, readSpace = () => call('cloud', { method: 'capacity' })) {
+  const root = currentData()?.items.includes(x) && !currentData()?.profile ? currentData().root : undefined
+  const clipboard = async (text, what) => {
+    await call('clipboard', { text })
+    if ($('#copyStatus')) $('#copyStatus').textContent = what + ' copied'
+  }
+  const canFit =
+    !x.linked && x.size > 0 && x.size <= 8 * 1024 * 1024 && ['jpg', 'jpeg', 'png'].includes(x.ext)
+  const context =
+    x.ext === 'pdf'
+      ? 'PDF'
+      : ['exe', 'msi', 'msix', 'msixbundle', 'appx', 'appxbundle'].includes(x.ext)
+        ? 'Application'
+        : x.kind
+  const specialized = canFit
+    ? 'Fit image'
+    : context === 'Application'
+      ? 'Applications'
+      : context === 'PDF'
+        ? 'PDF tools'
+        : ['Video', 'Audio'].includes(x.kind)
+          ? 'Convert'
+          : 'Copy name'
+  const catalog = [
+    ['Preview', 'eye', () => preview(x)],
+    ['Explorer', 'folder', () => call('reveal', x)],
+    ['Explain file', 'info', () => explainFile(x)],
+    ...(context === 'Application'
+      ? [
+          [
+            'Applications',
+            'layout-grid',
+            () => {
+              closeDialog()
+              return navigate('Applications')
+            },
+          ],
+        ]
+      : []),
+    [
+      'Keep Offline',
+      'pin',
+      () =>
+        confirmAction(
+          'Keep a snapshot?',
+          pathText(x.path) + '<p>Copy the file to read-only offline storage on this PC.</p>',
+          'Keep Offline',
+          () => perform('offline', { paths: [x.path] }, 'Offline copy verified')
+        ),
+    ],
+    [
+      'Nearby sharing',
+      'share-2',
+      () =>
+        confirmAction(
+          'Share through Windows?',
+          pathText(x.path) +
+            '<p>Floppy will select this file in Explorer. Use Share, choose the nearby device and check the recipient before sending. You cannot revoke a received copy.</p>',
+          'Select in Explorer',
+          () => call('reveal', x)
+        ),
+    ],
+    ['Copy path', 'link', () => clipboard(x.path, 'Path')],
+    ['Organize', 'folder-cog', () => organizePanel([x], undefined, undefined, dir(x.path))],
+    ['Copy name', 'text-cursor', () => clipboard(x.name, 'Name')],
+    ['Review copy', 'copy', () => reviewCopy([x], root)],
+    ['Add to shelf', 'layers', () => addShelf([x])],
+    ['Favorites', 'star', () => favoriteFolders([x])],
+    ['Terminal', 'terminal', () => call('terminal', x)],
+    [
+      'Create ZIP',
+      'archive',
+      async () => {
+        const folder = await pick()
+        if (folder) await perform('zipFiles', { items: [x], folder })
+      },
+    ],
+    ...(studioSelection([x]) ? [['Studio', 'wand-sparkles', () => studio([x])]] : []),
+    ...(canFit
+      ? [
+          ['Fit image', 'image', () => fitImage(x)],
+          ['Read text', 'scan-text', () => readResult(x, 'OCR')],
+        ]
+      : []),
+    ...(context === 'PDF'
+      ? [
+          ['PDF tools', 'files', () => studio([x])],
+          ['Copy text', 'scan-text', () => readResult(x, 'OCR')],
+        ]
+      : []),
+    ...(['Video', 'Audio'].includes(context) ? [['Convert', 'film', () => mediaPanel([x])]] : []),
+  ]
+  const { pinned, action, menu } = wheelCommands(
+    context,
+    catalog,
+    () => quickActions(x, readSpace),
+    () => fileMenu([x], !currentData()?.items.includes(x))
+  )
+  const wheel = [
+    ...new Set([...pinned(), 'Preview', 'Explorer', 'Copy path', 'Organize', specialized, 'Review copy']),
+  ].slice(0, 6)
+  panel(
+    'Quick Actions',
+    '<div class="clip" title="' +
+      esc(x.path) +
+      '"><b>' +
+      esc(x.name) +
+      '</b><br><small>' +
+      esc(x.path) +
+      '</small></div>' +
+      '<div class="file-plan"><div class="action-wheel"><strong>' +
+      bytes(x.size) +
+      '</strong>' +
+      wheel.map(action).join('') +
+      '</div><section id="cloudFit" class="stack gap"></section></div>' +
+      '<small role="status" id="copyStatus"></small>',
+    ['Add to shelf', studioSelection([x]) ? 'Studio' : 'Explain file']
+      .filter((name) => !wheel.includes(name))
+      .map(action)
+      .join('') +
+      btn('All actions…', () => menu(), 'search') +
+      btn('Done', closeDialog),
+    730
+  )
+  wheelCancel()
+  const box = $('#cloudFit')
+  function show(report) {
+    const choices = spacePlan.rank(state.accounts, x.size, report, Date.now(), x.size, [x], state.activity)
+    const local = spacePlan.local(x, state.locations, state.accounts)
+    const ready = local && choices.length && x.size > 0
+    const note =
+      !local || !x.size
+        ? 'Choose a nonempty local file outside managed folders.'
+        : !choices.length
+          ? 'Connect a cloud account to compare space. Local folders are excluded.'
+          : report?.unavailable
+            ? 'Waiting for Cloud Drive status. Recheck before moving.'
+            : report?.letter
+              ? 'A clean drive will pause during a reviewed move and reconnect afterward.'
+              : report?.pending
+                ? 'Wait for pending saves before moving.'
+                : 'Leave ' +
+                  bytes(spacePlan.reserve(x.size)) +
+                  ' in reserve. A verified move leaves a shortcut. The original still takes space in the Recycle Bin.'
+    box.innerHTML =
+      '<h3>Move to cloud</h3><p>' +
+      note +
+      '</p>' +
+      (ready && report
+        ? '<div class="fit-list">' +
+          choices
+            .map(({ account, free, fits, policy, queued, reason, matches }, i) => {
+              const detail = !policy
+                ? account.recoveryOnly
+                  ? 'Recovery only'
+                  : 'Set personal policy in Cloud Drive'
+                : free == null
+                  ? 'Space unavailable'
+                  : bytes(free) +
+                    ' free' +
+                    (queued ? ' · ' + bytes(queued) + ' queued' : '') +
+                    (fits ? '' : ' · too little space')
+              return (
+                '<div class="row fit-option"><div class="grow clip" title="' +
+                esc(account.name) +
+                '"><b>' +
+                esc(account.name) +
+                '</b><br><small>' +
+                detail +
+                '</small></div>' +
+                (matches.length ? btn('Recheck…', () => recheckUpload(matches[0])) : '') +
+                (fits
+                  ? btn('Review…', () => confirmCloudMove([x], account, root, true), '', i ? '' : 'primary')
+                  : '') +
+                (i === 0 && fits ? '<small class="green">' + esc(reason) + '</small>' : '') +
+                '</div>'
+              )
+            })
+            .join('') +
+          '</div>'
+        : '') +
+      '<div class="row wrap">' +
+      (ready ? btn(report ? 'Recheck' : 'Compare space', compare, 'cloud') : '') +
+      btn('Cloud Drive', () => navigate('Cloud Drive'), 'hard-drive') +
+      '</div>'
+    icons()
+    sweep()
+  }
+  async function compare() {
+    if (busy) throw Error('Finish the current operation first.')
+    busy = true
+    const stop = () => call('cloud', { method: 'stopCapacity' })
+    modal.addEventListener('close', stop, { once: true })
+    box.innerHTML = '<p>Checking cloud space…</p>' + btn('Stop', stop)
+    try {
+      const report = await readSpace()
+      if (modal.open && box.isConnected) show(report)
+    } catch (e) {
+      if (modal.open && box.isConnected) {
+        show()
+        fail(e)
+      }
+    } finally {
+      modal.removeEventListener('close', stop)
+      busy = false
+    }
+  }
+  show()
+}
+
+let copiedFiles = []
+function wheelCommands(context, catalog, back, more) {
+  const recipes = new Map(catalog.map(([name, ic, fn]) => [name, { ic, fn }]))
+  const pinned = () => (state.settings.pinnedActions?.[context] || []).filter((name) => recipes.has(name))
+  const invoke = async (name) => {
+    const recent = [name, ...(state.settings.recentActions || []).filter((n) => n !== name)].slice(0, 6)
+    setting('recentActions', recent).catch(fail)
+    return recipes.get(name).fn()
+  }
+  const action = (name) => btn(name, () => invoke(name), recipes.get(name).ic)
+  const menu = (value = '') => {
+    const update = () => {
+      const query = $('#recipeQuery').value.toLowerCase()
+      const names = [...new Set([...pinned(), ...(state.settings.recentActions || []), ...recipes.keys()])]
+      $('#recipeList').innerHTML =
+        names
+          .filter((name) => recipes.has(name) && name.toLowerCase().includes(query))
+          .map((name) => {
+            const pin = pinned().includes(name)
+            return line(
+              action(name) + (state.settings.recentActions?.includes(name) ? ' <small>Recent</small>' : ''),
+              btn(
+                pin ? 'Unpin' : 'Pin',
+                async () => {
+                  const values = pin ? pinned().filter((n) => n !== name) : [...pinned(), name]
+                  if (values.length > 6) throw Error('Unpin another action first.')
+                  await setting('pinnedActions', { ...state.settings.pinnedActions, [context]: values })
+                  update()
+                },
+                'pin'
+              )
+            )
+          })
+          .join('') || '<p role="status">No matching commands.</p>'
+      icons()
+      sweep()
+    }
+    panel(
+      context + ' actions',
+      field('Search commands', 'recipeQuery', value, 'search') + '<div id="recipeList"></div>',
+      btn('Back to wheel', back) + (more ? btn('More file tools…', more) : '')
+    )
+    $('#recipeQuery').oninput = update
+    $('#recipeQuery').onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault()
+        $('#recipeList button')?.click()
+      }
+    }
+    update()
+    $('#recipeQuery').focus()
+  }
+  return { pinned, action, menu }
+}
+function wheelCancel() {
+  const cancel = $('.action-wheel strong')
+  cancel.setAttribute('role', 'button')
+  cancel.setAttribute('aria-label', 'Cancel')
+  cancel.tabIndex = 0
+  cancel.onclick = closeDialog
+  cancel.onkeydown = (e) => {
+    if (['Enter', ' '].includes(e.key)) closeDialog()
+  }
+}
+function outsideWheel(e) {
+  if (e.target !== modal || !modal.querySelector('.action-wheel')) return
+  const b = modal.getBoundingClientRect()
+  if (e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom) closeDialog()
+}
+modal.addEventListener('pointerdown', outsideWheel)
+modal.addEventListener('pointerup', outsideWheel)
+
+function starterWheel() {
+  const go = (fn) => () => {
+    closeDialog()
+    return fn()
+  }
+  const catalog = [
+    [
+      'Choose files…',
+      'files',
+      async () => {
+        const paths = await pick('file', true)
+        if (paths.length) showShellSelection(await call('selection', { paths, quick: true }))
+      },
+    ],
+    ['Scan folder', 'folder', go(chooseScan)],
+    ['Shelf', 'layers', go(shelfPanel)],
+    ['New QR', 'qr-code', () => template('QR')],
+    ['Screenshot', 'camera', capturePanel],
+    ['Invoice', 'file-text', () => invoiceEditor()],
+    ['Studio', 'wand-sparkles', go(() => navigate('Studio'))],
+    ['Commands', 'command', go(palette)],
+    ['Try samples', 'folder-open', go(sampleFiles)],
+    ...(state.settings.clips ? [['Clipboard', 'clipboard', clipboardPanel]] : []),
+  ]
+  const { action, menu, pinned } = wheelCommands('Starter', catalog, starterWheel)
+  const choices = [...new Set([...pinned(), ...catalog.map((row) => row[0])])]
+  panel(
+    'Quick Actions',
+    '<div class="action-wheel"><strong>Cancel</strong>' + choices.slice(0, 6).map(action).join('') + '</div>',
+    choices.slice(6, 8).map(action).join('') +
+      btn('All actions…', () => menu(), 'search') +
+      btn('Done', closeDialog)
+  )
+  wheelCancel()
+}
+
+function selectionWheel(items, external = false, target) {
+  if (!target && !items.length) return starterWheel()
+  if (!target && items.length === 1) return quickActions(items[0])
+  if (!target && items.length > 20) return fileMenu(items, external)
+  const canStudio = !target && studioSelection(items)
+  const sameFolder = !target && items.every((x) => dir(x.path) === dir(items[0].path))
+  const context = target
+    ? 'Folder'
+    : items.every((x) => x.kind === items[0].kind)
+      ? 'Multiple ' + items[0].kind
+      : 'Mixed'
+  const copy = async (text) => {
+    await call('clipboard', { text })
+    if ($('#copyStatus')) $('#copyStatus').textContent = 'Copied'
+  }
+  const more = () => fileMenu(items, external)
+  const open = async () => {
+    const fresh = await call('directory', target)
+    if (fresh.identity !== target.identity || fresh.volume !== target.volume) throw Error('Folder changed.')
+    await navigate('Files')
+    await scanFolder(target.path)
+  }
+  const back = () => selectionWheel(items, external, target)
+  const catalog = target
+    ? [
+        ['Open in Files', 'scan-search', open],
+        ['Show in Explorer', 'folder', () => call('reveal', target)],
+        ['Copy path', 'copy', () => copy(target.path)],
+        ['New folder…', 'folder-plus', () => newFolder(target)],
+        ['Copy name', 'text-cursor', () => copy(base(target.path))],
+        [
+          'Details',
+          'info',
+          async () => {
+            const fresh = await call('directory', target)
+            if (fresh.identity !== target.identity || fresh.volume !== target.volume)
+              throw Error('Folder changed.')
+            panel(
+              'Folder details',
+              pathText(target.path) +
+                '<p>Volume ' +
+                esc(fresh.volume) +
+                '</p><small>Folder identity ' +
+                esc(fresh.identity) +
+                '</small>',
+              btn('Back to wheel', back)
+            )
+          },
+        ],
+      ]
+    : [
+        [
+          'Review copy',
+          'copy',
+          () => reviewCopy(items, external || currentData()?.profile ? undefined : currentData()?.root),
+        ],
+        ['Add to shelf', 'layers', () => addShelf(items)],
+        [
+          'Create ZIP',
+          'archive',
+          async () => {
+            const folder = await pick()
+            if (folder) await perform('zipFiles', { items, folder })
+          },
+        ],
+        ['Copy paths', 'link', () => copy(items.map((x) => x.path).join('\r\n'))],
+        ...(canStudio ? [['Studio', 'wand-sparkles', () => studio(items)]] : []),
+        ...(sameFolder
+          ? [['Organize', 'folder-cog', () => organizePanel(items, undefined, undefined, dir(items[0].path))]]
+          : []),
+        ['Favorites', 'star', () => favoriteFolders(items)],
+        ['Copy names', 'text-cursor', () => copy(items.map((x) => x.name).join('\r\n'))],
+        ['Review files', 'files', more],
+      ]
+  const { pinned, action, menu } = wheelCommands(context, catalog, back, target ? undefined : more)
+  const names = [...new Set([...pinned(), ...catalog.map((x) => x[0])])]
+  const summary = target
+    ? pathText(target.path) + '<p>The folder is scanned only when opened in Files.</p>'
+    : '<b>' +
+      items.length +
+      ' files · ' +
+      bytes(items.reduce((n, x) => n + x.size, 0)) +
+      '</b><div class="scroll" style="max-height:165px">' +
+      items.map((x) => pathText(x.path)).join('') +
+      '</div>' +
+      (canStudio ? '' : '<small>Studio needs compatible document, image or media formats.</small>') +
+      (sameFolder ? '' : '<small>Organize requires one source folder.</small>')
+  panel(
+    target ? 'Folder actions' : 'Quick Actions',
+    '<div class="file-plan"><div class="action-wheel"><strong>' +
+      (target ? 'Folder' : items.length + ' files') +
+      '</strong>' +
+      names.slice(0, 6).map(action).join('') +
+      '</div><section class="stack gap">' +
+      summary +
+      '</section></div><small role="status" id="copyStatus"></small>',
+    names.slice(6, 8).map(action).join('') +
+      btn('All actions…', () => menu(), 'search') +
+      btn('Done', closeDialog),
+    730
+  )
+  wheelCancel()
+}
+function showShellSelection(result) {
+  return selectionWheel(result.files || [], true, result.directory)
+}
+function newFolder(target) {
+  panel(
+    'New folder',
+    pathText(target.path) + field('Folder name', 'newFolderName', 'New folder'),
+    btn('Cancel', closeDialog) +
+      primary(
+        'Create folder',
+        async () => {
+          const path = await call('makeFolder', { ...target, name: val('newFolderName') })
+          panel(
+            'Folder created',
+            pathText(path),
+            btn('Done', closeDialog) + primary('Show in Explorer', () => call('reveal', { path }), 'folder')
+          )
+        },
+        'folder-plus'
+      )
+  )
+  $('#newFolderName').select()
+}
+async function fileShortcut(event, key) {
+  const data = currentData()
+  if (!data || !$('#rows') || event.target.closest('input,textarea,select,[contenteditable]') || modal.open)
+    return
+  const cmd = event.ctrlKey || event.metaKey
+  if (!cmd && key === 'escape' && selected.size) {
+    event.preventDefault()
+    selected.clear()
+    anchor = undefined
+    filterRows()
+    return
+  }
+  if (!cmd && key === 'backspace') {
+    event.preventDefault()
+    if (stack.length) return restoreMap(stack.pop().previous)
+    if (query || subset || filter !== 'All') {
+      query = ''
+      subset = null
+      filter = 'All'
+      render()
+    } else if (locationItem) await navigate('Files')
+    else if (page !== 'Overview') await navigate('Overview')
+    return
+  }
+  if (!cmd || event.altKey || busy) return
+  if (key === 'n' && event.shiftKey) {
+    event.preventDefault()
+    const path = data.profile ? await pick() : data.root
+    if (path) newFolder(await call('directory', { path }))
+  } else if (key === 'c' && !event.shiftKey && selected.size && !window.getSelection().toString()) {
+    event.preventDefault()
+    const files = [...selected].map(({ path, identity }) => ({ path, identity }))
+    await call('copySelection', { files })
+    if (!sys.windows) copiedFiles = files
+    toast(files.length + ' files copied. Press Ctrl+V to review the destination.')
+  } else if (key === 'v' && !event.shiftKey) {
+    event.preventDefault()
+    const files = await call('readSelection', { files: copiedFiles })
+    reviewCopy(files, undefined, data.profile ? undefined : data.root)
   }
 }

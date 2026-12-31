@@ -101,15 +101,19 @@ struct CloudSearch {
   /// An inaccessible provider must not prevent updates for the other accounts.
   /// Keep the last successful names for failed accounts and retry them sooner.
   func refreshAvailable(_ accounts: [DriveAccount], operation: DriveRead? = nil) throws
-    -> (files: [DriveFile], unavailable: [String]) {
+    -> (files: [DriveFile], unavailable: [String], denied: [UUID]) {
     var files = [DriveFile]()
     var unavailable = [String]()
+    var denied = [UUID]()
     var previous: [DriveFile]?
     for account in accounts {
       do {
+        try operation?.checkCancellation()
         files += try refresh([account], operation: operation)
       } catch is CancellationError {
         throw CancellationError()
+      } catch let failure as ProviderFailure where failure.status == 401 || failure.status == 403 {
+        denied.append(account.id)
       } catch {
         try Task.checkCancellation()
         if previous == nil { previous = try load() }
@@ -117,7 +121,18 @@ struct CloudSearch {
         unavailable.append(account.name)
       }
     }
-    return (files, unavailable)
+    return (files, unavailable, denied)
+  }
+
+  func exclude(_ accounts: Set<UUID>) async throws -> Int {
+    let previous = try load()
+    let removed = previous.filter { accounts.contains($0.account) }.map(\.id)
+    let retained = previous.filter { !accounts.contains($0.account) }
+    if !removed.isEmpty {
+      try await Self.withIndex { try await $0.deleteSearchableItems(withIdentifiers: removed) }
+      try JSONEncoder().encode(retained).write(to: url, options: .atomic)
+    }
+    return retained.count
   }
 
   func clear() async throws {
@@ -128,7 +143,7 @@ struct CloudSearch {
     try check(
       CSSearchableIndex.isIndexingAvailable(),
       "Spotlight is unavailable. Enable indexing in System Settings.")
-    let names = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0.name) })
+    let names = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0.displayName) })
     // Identifiers carry no paths. Resolve only against the latest local manifest.
     let previous = try load()
     let keep = Set(files.map(\.id))

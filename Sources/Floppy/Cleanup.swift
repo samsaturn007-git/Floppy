@@ -4,12 +4,16 @@ import SwiftUI
 
 struct CleanupHome: View {
   @EnvironmentObject private var m: Model
+  @Local private var similar = false
+  @Local private var changes = false
   @Local private var options = false
   @Local private var sample = false
   @Local private var combined = false
   @Local private var review: CleanupSelection?
   let browse: (String) -> Void
+  var quickActions: (Item) -> Void
   let folders: () -> Void
+  @Local private var systemPanel: SystemTools.Tab?
   @Local private var schedule = false
   @Local private var maintenance: MaintenanceScope?
   @Local private var pendingTrash = 0
@@ -29,6 +33,21 @@ struct CleanupHome: View {
       ScrollView {
         VStack(alignment: .leading, spacing: 18) {
           scanControls(compact: frame.size.width < 846)
+          RoomEntryPoint()
+          HStack(spacing: 14) {
+            Button("Space Map", systemImage: "rectangle.split.2x2") { m.route = .page(.spaceMap) }
+            if m.selectionRoot != nil {
+              Button("Similar Media", systemImage: "square.on.square") { similar = true }
+                .disabled(loading || m.scan.files.isEmpty)
+            }
+            if let comparison = m.scanChange {
+              Button(ScanHistory.Comparison.signed(comparison.delta) + (compact ? "" : " since last scan"),
+                     systemImage: "chart.xyaxis.line") { changes = true }
+                .help("Compare measured categories with the previous scan of this scope")
+            }
+            Spacer()
+            Button("Try Sample", systemImage: "play.circle") { sample = true }
+          }.buttonStyle(.link).foregroundStyle(FloppyStyle.link)
           if m.folderPhase == .waiting {
             Label("Check for a macOS permission request. You can stop and choose another folder.",
                   systemImage: "lock.shield").foregroundStyle(FloppyStyle.muted)
@@ -36,7 +55,10 @@ struct CleanupHome: View {
           if let issue = m.folderIssue {
             Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(FloppyStyle.amber)
           }
-          if pendingTrash > 0 {
+          if let receipt = m.cleanupReceipt,
+             m.trashRecords.contains(where: { $0.batch == receipt.batch }) || receipt.outcome != .completed {
+            CleanupCompletion(receipt: receipt)
+          } else if pendingTrash > 0 {
             HStack {
               Label("\(pendingTrash) in Trash · space still in use", systemImage: "trash")
               Spacer()
@@ -44,6 +66,10 @@ struct CleanupHome: View {
             }.font(.callout.weight(.medium)).padding(12).card(12)
           }
           if m.selectionRoot != nil && !m.folderLoading {
+            if let file = m.ideas.cloudCandidate, let disk = m.ideas.candidateDisk, !m.comparingLocal,
+               !m.roomPins.contains(file.url), !m.roomPolicy.ignored.contains(RoomPolicy.token(file.url)) {
+              CloudSuggestion(file: file, disk: disk) { quickActions(file) }.disabled(loading)
+            }
             results(compact: compact)
           }
           systemTools(compact: compact)
@@ -63,14 +89,18 @@ struct CleanupHome: View {
             Label("Reviewed files stay in Trash until you empty it.", systemImage: "checkmark.shield")
               .foregroundStyle(FloppyStyle.muted).font(.callout)
             Spacer()
-            Button("Try Sample Cleanup", systemImage: "play.circle") { sample = true }
-              .buttonStyle(.link).fixedSize()
+
           }
         }
         .frame(maxWidth: 980, alignment: .leading).padding(compact ? 16 : 24)
         .frame(maxWidth: .infinity)
       }.scrollBounceBehavior(.basedOnSize)
+        .sheet(isPresented: $similar) { SimilarityReview().sheetStyle() }
+        .sheet(isPresented: $changes) {
+          if let comparison = m.scanChange { ScanChanges(comparison: comparison).sheetStyle() }
+        }
         .sheet(item: $maintenance) { MaintenanceView(initialScope: $0).sheetStyle() }
+        .sheet(item: $systemPanel) { SystemTools(tab: $0).sheetStyle() }
         .sheet(isPresented: $schedule) { CacheScheduleView().sheetStyle() }
         .sheet(isPresented: $combined) { CombinedReview().sheetStyle() }
         .sheet(item: $review) { TrashReview(review: $0, preselect: false).sheetStyle() }
@@ -156,7 +186,7 @@ struct CleanupHome: View {
           .disabled(loading || m.ideas.review.isEmpty || m.comparingLocal)
         if total > 0 {
           Button("Review Files", systemImage: "checklist") { review = m.ideas.reviewPlan }
-            .buttonStyle(WorkspaceAction()).disabled(loading || m.comparingLocal)
+            .buttonStyle(WorkspaceAction(jade: true)).disabled(loading || m.comparingLocal)
         }
       }
       if m.comparingLocal {
@@ -223,6 +253,10 @@ struct CleanupHome: View {
           .help("Review automatic cache cleanup and recent runs")
       }
       LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+        tool("System Tools", compact ? "Docker, AI and care" : "Docker, AI, app care and updates",
+             "wrench.and.screwdriver.fill", FloppyStyle.jade) { systemPanel = .storage }
+        tool("Explain", compact ? "File or folder" : "Check owner and recovery options",
+             "doc.text.magnifyingglass", CleanupGroup.large.color) { systemPanel = .explain }
         tool("App caches", compact ? "Apps and browsers" : "Compare apps and browsers",
              "rectangle.stack.fill", FloppyStyle.jade) { maintenance = .apps }
         tool("Developer", compact ? "Builds and packages" : "Tool caches and idle npm projects",
@@ -309,7 +343,7 @@ struct CaptureGallery: View {
   }
 }
 
-private struct CapturePreview: View {
+struct CapturePreview: View {
   let file: Item
   @Local private var thumbnail: NSImage?
   var body: some View {
@@ -323,11 +357,11 @@ private struct CapturePreview: View {
     }.frame(height: 108).clipShape(RoundedRectangle(cornerRadius: 9))
       .task(id: file.stamp) {
         thumbnail = nil
-        let url = file.url
+        let url = file.url, stamp = file.stamp
         // A gallery must not hydrate placeholders or stream a mounted movie.
         let local = await Task.detached(priority: .utility) {
           var info = stat()
-          return !url.isSync && lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) == 0
+          return stamp.matches(url) && !url.isSync && !url.inVault && lstat(url.path, &info) == 0 && info.st_flags & UInt32(SF_DATALESS) == 0
             && (try? url.resourceValues(forKeys: [.volumeIsLocalKey]).volumeIsLocal) == true
         }.value
         guard local, !Task.isCancelled else { return }
@@ -348,6 +382,7 @@ struct CombinedReview: View {
   @Environment(\.dismiss) private var dismiss
   @Local private var groups = Set<CleanupGroup>()
   @Local private var preference = CopyPreference.oldest
+  @Local private var protected: URL?
   @Local private var plan: CleanupSelection?
   @Local private var total: Int64 = 0
   @Local private var reviewing = false
@@ -356,12 +391,13 @@ struct CombinedReview: View {
   private struct Request: Equatable {
     let groups: Set<CleanupGroup>
     let preference: CopyPreference
+    let protected: URL?
     let revision: Int
     let date: Date
   }
 
   var body: some View {
-    let request = Request(groups: groups, preference: preference, revision: m.scanRevision, date: m.referenceDate)
+    let request = Request(groups: groups, preference: preference, protected: protected, revision: m.scanRevision, date: m.referenceDate)
     VStack(spacing: 0) {
       if reviewing, let plan {
         TrashReview(review: plan, back: { reviewing = false })
@@ -379,7 +415,7 @@ struct CombinedReview: View {
       let files = m.scan.files, matches = m.duplicates
       let worker = Task.detached(priority: .userInitiated) {
         let review = try CleanupSelection.combined(root: root, files: files, matches: matches,
-          now: request.date, groups: request.groups, preference: request.preference)
+          now: request.date, groups: request.groups, preference: request.preference, protected: request.protected)
         return (review, review.items.reduce(Int64(0)) { $0 + $1.allocated })
       }
       let result = await withTaskCancellationHandler { try? await worker.value } onCancel: { worker.cancel() }
@@ -425,7 +461,18 @@ struct CombinedReview: View {
             ForEach(CopyPreference.allCases, id: \.self) { Text($0.rawValue).tag($0) }
           }.labelsHidden().pickerStyle(.segmented).fixedSize()
         }
-        Text("One copy stays in each set. Unselected files take priority, then modification date.")
+        HStack {
+          Button("Protect Folder…", systemImage: "lock.shield") {
+            if let folder = choose("Keep All Files Here", initialDirectory: m.selectionRoot).first {
+              protected = folder.resolvingSymlinksInPath()
+            }
+          }
+          if let protected {
+            Text(protected.path).lineLimit(1).truncationMode(.middle).help(protected.path)
+            Button("Clear") { self.protected = nil }.buttonStyle(.link)
+          }
+        }
+        Text("A protected folder stays out of this review. Each exact set keeps an unselected file first, then uses the selected date rule.")
           .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
       }
       Divider()
@@ -485,6 +532,8 @@ struct TrashReview: View {
             Toggle(file.name, isOn: Binding(get: { checked.contains(file.id) }, set: { value in
               if value { checked.insert(file.id) } else { checked.remove(file.id) }
             })).labelsHidden().disabled(reason != nil)
+              .accessibilityLabel(file.name + ", " + file.category + ", " + bytes(file.allocated))
+              .accessibilityHint(reason ?? (review.keeper(file.id).map { "Keep " + $0.name } ?? "Select for Trash"))
             VStack(alignment: .leading, spacing: 3) {
               Text(file.name).font(.headline).lineLimit(1).truncationMode(.middle)
               Text(file.url.path).font(.callout).foregroundStyle(FloppyStyle.muted).textSelection(.enabled)
@@ -537,7 +586,7 @@ struct TrashReview: View {
       }
     }.padding(20).frame(width: 600)
       .task {
-        let sync = m.drives.filter(\.sync).map(\.url)
+        let sync = m.protectedLocations
         let plan = review
         let worker = Task.detached(priority: .userInitiated) {
           var reasons = [URL: String]()
@@ -646,6 +695,8 @@ struct CleanupWalkthrough: View {
                 Toggle(row.id, isOn: Binding(get: { demo.chosen.contains(row.id) }, set: { value in
                   if value { demo.chosen.insert(row.id) } else { demo.chosen.remove(row.id) }
                 })).disabled(row.lock != nil).labelsHidden()
+                  .accessibilityLabel(row.id + ", " + String(row.mb) + " MB, " + row.path)
+                  .accessibilityHint(row.lock ?? "Select for sample Trash")
               }
               VStack(alignment: .leading, spacing: 2) {
                 Text(row.id).font(.headline)
@@ -654,7 +705,9 @@ struct CleanupWalkthrough: View {
               Spacer()
               if let lock = row.lock { Label(lock, systemImage: "lock.fill").font(.callout) }
               Text("\(row.mb) MB").monospacedDigit()
-              if demo.section == .trash { Button("Put Back") { demo.restore(row.id) } }
+              if demo.section == .trash {
+                Button("Put Back") { demo.restore(row.id) }.accessibilityLabel("Put back " + row.id)
+              }
             }
           }
         }.padding(14)
@@ -670,14 +723,45 @@ struct CleanupWalkthrough: View {
         Spacer()
         if demo.reviewing {
           Button("Back") { demo.reviewing = false }
-          Button("Move to Sample Trash") { demo.move() }.buttonStyle(WorkspaceAction())
+          Button("Move to Sample Trash") { demo.move() }.buttonStyle(WorkspaceAction()).keyboardShortcut(.defaultAction)
         } else if demo.section == .trash {
           Button("Empty Sample Trash") { demo.empty() }.buttonStyle(WorkspaceAction()).disabled(demo.trash.isEmpty)
         } else {
           Button("Review " + size(demo.chosen)) { demo.reviewing = true }
-            .buttonStyle(WorkspaceAction()).disabled(demo.chosen.isEmpty)
+            .buttonStyle(WorkspaceAction()).keyboardShortcut(.defaultAction).disabled(demo.chosen.isEmpty)
         }
       }
     }.padding(20).frame(width: 550).animation(reduce ? nil : FloppyStyle.response, value: demo.section)
+      .onChange(of: tip) { AccessibilityNotification.Announcement(tip).post() }
+  }
+}
+
+struct CleanupCompletion: View {
+  @EnvironmentObject private var model: Model
+  let receipt: CleanupReceipt
+  var body: some View {
+    let records = model.trashRecords.filter { $0.batch == receipt.batch }
+    let count = receipt.outcome == .interrupted ? records.count : receipt.moved
+    HStack(spacing: 12) {
+      Tile(icon: receipt.outcome == .completed ? "checkmark" : "exclamationmark.triangle",
+           color: receipt.outcome == .completed ? FloppyStyle.jade : FloppyStyle.amber, size: 32)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(receipt.label).font(.headline)
+        Text("\(count) moved · \(receipt.skipped) skipped · \(max(0, receipt.selected - count)) unfinished")
+        Text("Trash still uses disk space. Check Recently Deleted for available restores.")
+          .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      }.font(.callout).accessibilityElement(children: .combine)
+      Spacer(minLength: 0)
+      Button("Review") { model.route = .page(.deleted) }
+      if !records.isEmpty && model.latestTrashBatch.first?.batch == receipt.batch {
+        Button("Undo") { model.undoLastMove() }.disabled(model.busy != nil)
+      }
+      Button("Dismiss", systemImage: "xmark") {
+        do {
+          try model.journal?.remove(receipt.id)
+          model.cleanupReceipt = nil
+        } catch { model.alert = error.localizedDescription }
+      }.labelStyle(.iconOnly).buttonStyle(.plain).disabled(model.busy != nil)
+    }.padding(12).card(12)
   }
 }

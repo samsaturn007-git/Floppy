@@ -1,6 +1,10 @@
 --- oauthutil.go
 +++ oauthutil.go
-@@ -530,6 +530,27 @@
+@@ -309,1 +309,2 @@
+-				fallthrough
++				// Preserve a typed signal through the OAuth transport to the save queue.
++				return fshttp.ErrFloppySignIn
+@@ -530,6 +531,27 @@
  		}
  		changed = true
  	}

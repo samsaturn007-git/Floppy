@@ -1,0 +1,56 @@
+:root {
+  color-scheme: light dark;
+  font:
+    13px 'Segoe UI Variable',
+    'Segoe UI',
+    sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+body {
+  margin: 0;
+  padding: 10px 16px;
+  user-select: none;
+  -webkit-app-region: drag;
+}
+header,
+footer {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  justify-content: space-between;
+}
+small,
+span {
+  opacity: 0.78;
+}
+button {
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 26px;
+  font-size: 20px;
+  background: transparent;
+  border-radius: 6px;
+  border: 0;
+  color: inherit;
+}
+button:hover {
+  background: #8883;
+}
+section {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  padding: 12px 0 16px;
+}
+b {
+  display: block;
+  font-weight: 600;
+  font-size: 18px;
+  margin-top: 2px;
+}
+footer {
+  border-top: 1px solid #8884;
+  padding-top: 10px;
+  font-size: 12px;
+}

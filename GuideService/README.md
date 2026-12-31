@@ -1,6 +1,6 @@
 # Floppy Guides
 
-This stateless HTTP worker exposes only the 21 public articles shared by the Mac app and the website. The desktop agent and user journal are separate. The worker has no disk access, account credentials, analytics or file tools.
+This stateless HTTP worker exposes the public articles shared by the Mac app and the website. The desktop agent and user journal are separate. The worker has no disk access, account credentials, analytics or file tools.
 
 - After editing `Sources/Core/Guides.swift`, run `Scripts/export-guides.sh` from the project root. Check the output with `Scripts/export-guides.sh --check`.
 - Run `node GuideService/test.mjs` for in-process requests against the worker.

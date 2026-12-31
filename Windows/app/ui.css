@@ -1025,3 +1025,356 @@ tr.selected {
     height: 54px;
   }
 }
+
+.cloud-suggestion {
+  background: var(--active);
+  color: var(--ink);
+  padding: 9px 13px;
+  border-radius: 12px;
+}
+.cloud-suggestion > svg {
+  width: 22px;
+  height: 22px;
+  color: var(--green);
+}
+.file-plan {
+  display: grid;
+  grid-template-columns: 290px minmax(0, 1fr);
+  gap: 24px;
+  align-items: center;
+}
+.action-wheel {
+  position: relative;
+  height: 276px;
+  width: 290px;
+  display: grid;
+  place-items: center;
+}
+.action-wheel::before {
+  content: '';
+  width: 208px;
+  height: 208px;
+  border: 2px solid var(--active);
+  border-radius: 50%;
+}
+.action-wheel strong,
+.action-wheel button {
+  position: absolute;
+  width: 94px;
+  height: 58px;
+  flex-direction: column;
+  background: var(--card);
+  border: 1px solid var(--edge);
+  border-radius: 13px;
+  font-size: 12px;
+  gap: 4px;
+}
+.action-wheel strong {
+  height: 94px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--active);
+  font-size: 14px;
+}
+.action-wheel button svg {
+  color: var(--green);
+  width: 18px;
+  height: 18px;
+}
+.action-wheel button:nth-of-type(1) {
+  top: 3px;
+}
+.action-wheel button:nth-of-type(2) {
+  top: 57px;
+  right: 4px;
+}
+.action-wheel button:nth-of-type(3) {
+  bottom: 57px;
+  right: 4px;
+}
+.action-wheel button:nth-of-type(4) {
+  bottom: 3px;
+}
+.action-wheel button:nth-of-type(5) {
+  bottom: 57px;
+  left: 4px;
+}
+.action-wheel button:nth-of-type(6) {
+  top: 57px;
+  left: 4px;
+}
+.fit-list {
+  max-height: 176px;
+  overflow: auto;
+}
+.fit-option {
+  padding: 8px;
+  border-bottom: 1px solid var(--edge);
+}
+@media (max-width: 735px) {
+  .file-plan {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+  }
+  .action-wheel {
+    justify-self: center;
+  }
+}
+.fit-preview {
+  display: grid;
+  place-items: center;
+  height: 220px;
+  border: 1px solid var(--edge);
+  background: var(--card);
+  border-radius: 12px;
+  overflow: hidden;
+}
+.fit-preview img {
+  max-width: 100%;
+  max-height: 204px;
+  object-fit: contain;
+}
+#fitSize {
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+body {
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+nav summary {
+  margin: 14px 9px 5px;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+}
+:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: -2px;
+}
+#chips:empty {
+  display: none;
+}
+#chips button {
+  color: var(--green);
+  background: var(--active);
+}
+.tile {
+  position: absolute;
+  display: block;
+  padding: 6px;
+  border-radius: 6px;
+  color: white;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 3px #0009;
+}
+.gallery {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
+  gap: 10px;
+}
+.gallery button {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 9px;
+  padding: 10px;
+}
+.gallery img {
+  display: block;
+  object-fit: contain;
+  width: 100%;
+  height: 125px;
+  margin-bottom: 8px;
+}
+dialog > .buttons {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  flex-wrap: wrap;
+  z-index: 2;
+  padding-block: 8px;
+}
+#fileActions {
+  position: sticky;
+  bottom: 0;
+  background: var(--bg);
+}
+#roomTarget {
+  width: 85px;
+}
+.action-wheel strong {
+  cursor: pointer;
+}
+main .hero:not(.disk) {
+  min-height: 0;
+  padding: 14px 21px;
+  border-radius: 12px;
+}
+main .hero:not(.disk) h1 {
+  font-size: 23px;
+  margin-top: 5px;
+}
+@media (max-width: 960px) {
+  body {
+    grid-template-columns: 185px minmax(0, 1fr);
+  }
+  .bar {
+    gap: 4px;
+  }
+  .bar button {
+    padding: 5px 9px;
+  }
+  .browser {
+    height: auto;
+    min-height: 100%;
+  }
+  .browser > .scroll {
+    min-height: 250px;
+  }
+  .row.line {
+    flex-wrap: wrap;
+  }
+}
+@media (forced-colors: active) {
+  .hero,
+  button,
+  .card,
+  .tile {
+    background: Canvas !important;
+    color: CanvasText !important;
+    border: 1px solid ButtonText;
+  }
+  button.selected,
+  tr.selected {
+    outline: 2px solid Highlight;
+  }
+}
+.dimensions input {
+  width: 80px;
+}
+.editPreview {
+  max-width: 100%;
+  max-height: 320px;
+  align-self: center;
+  cursor: crosshair;
+  touch-action: none;
+}
+dialog.overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw !important;
+  height: 100vh;
+  max-height: none;
+  max-width: none;
+  border: 0;
+  border-radius: 0;
+  color: white;
+  text-align: right;
+}
+dialog.overlay button {
+  background: #444;
+}
+.fileSplit {
+  display: flex;
+  flex: 1;
+  min-height: 180px;
+  gap: 12px;
+  overflow: hidden;
+}
+.fileSplit > .scroll {
+  min-width: 0;
+}
+.inspector {
+  flex: 0 0 320px;
+  padding: 20px;
+  overflow-wrap: anywhere;
+}
+.inspector h2 {
+  margin-bottom: 8px;
+}
+.inspector pre {
+  white-space: pre-wrap;
+}
+#chips:empty {
+  display: none;
+}
+nav details button {
+  font-size: 13px;
+  gap: 7px;
+  white-space: normal;
+  line-height: 1.1;
+  text-align: left;
+}
+@media (max-width: 1170px) {
+  .inspector {
+    display: none;
+  }
+}
+@media (max-width: 960px) {
+  .fileSplit {
+    min-height: 240px;
+    max-height: 65vh;
+  }
+}
+#signature {
+  display: block;
+  background: white;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  max-width: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.fileGrid, .fileGrid tbody { display: block; width: 100%; }
+.fileGrid thead { display: none; }
+.fileGrid tbody {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(156px,1fr));
+  padding: 12px;
+  gap: 8px;
+}
+.fileGrid tr {display:flex;flex-direction:column;border-radius:8px;border:1px solid var(--line);padding:8px;min-width:0}
+.fileGrid tr.group {grid-column:1/-1}
+.fileGrid tr td {display:block;width:100%;border:none;padding:2px 5px}
+.fileGrid td:first-child {font-weight:600}
+.fileGrid td:first-child svg {display:block;width:30px;height:30px;color:var(--accent);margin-bottom:8px}
+.fileGrid td:nth-child(3),.fileGrid td:nth-child(5) {display:none}
+
+@media (max-width: 760px) {
+  body {grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr) auto}
+  aside {grid-row:1;grid-column:1;display:flex;flex-direction:row;padding:4px;max-height:54px;align-items:center}
+  aside h1,aside nav h4 {display:none}
+  aside nav {display:flex;flex:1;gap:4px;overflow:auto;align-items:center;min-width:0;padding:2px}
+  aside nav button,aside nav details,aside nav details[open] {display:flex;flex:none;width:auto;align-items:center;white-space:nowrap}
+  aside nav summary {margin:0 4px}
+  aside .bottom {flex:none;margin:0;padding:0;border:none}
+  main {grid-row:2;grid-column:1;padding:12px;overflow:auto}
+  footer {grid-row:3;grid-column:1}
+  .row,.bar,.tabs,.specs,.buttons {flex-wrap:wrap;height:auto}
+  .usage,.quick,.pair,.fileSplit {display:flex;flex-direction:column;height:auto;max-height:none}
+  .card,.feature,.hero,.stack,.browser {min-width:0;overflow-wrap:anywhere}
+  .scroll {max-width:100%;overflow:auto}
+  .feature,.card.indent,dialog {padding:12px}
+  dialog {max-height:92vh}
+  input,textarea,select {max-width:100%}
+  .row.line>.grow {flex-basis:100%}
+  .browser .scroll {min-height:200px}
+}
+@media (forced-colors:active) {
+  :focus-visible {outline:3px solid Highlight}
+  [aria-current=page] {border-inline-start:5px solid Highlight}
+  input,select,textarea {border:1px solid FieldText}
+}
+@media (prefers-reduced-motion:reduce) {
+  *,*::before,*::after {transition:none!important;animation:none!important;scroll-behavior:auto!important}
+}
+aside .compactMenu,aside .currentPage{display:none}
+@media (max-width:760px){
+ aside .compactMenu{display:flex;width:auto}
+ aside .currentPage{display:block;flex:1;text-align:center;font-weight:650}
+ aside nav{display:none}
+}

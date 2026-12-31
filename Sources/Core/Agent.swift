@@ -6,9 +6,20 @@ public struct AgentGrant: Codable, Identifiable {
   public let name: String, root: Location, destination: Location?, digest: String, names: Bool
   public let desktopPlugin: Bool?
   public let cleanupDetails: Bool?
+  public let expires: Date?
+  public var active: Bool { expires.map { Date() < $0 } ?? true }
+  public static func excluded(_ db: Journal) throws -> Set<String> {
+    let managed = try db.load(Location.self).filter { $0.sync || $0.vault }.map(\.url.path)
+    return try (db.load(ScanOptions.self).first?.excluded ?? []).union(managed)
+  }
+  public func validate(_ db: Journal) throws {
+    try check(try active && root.connected && (db.entry(Self.self, id: id))?.digest == digest,
+              "Access revoked or expired.")
+    try LocalSelection.checkURL(root.url, excluded: Self.excluded(db), directory: true)
+  }
   public init(
     name: String, root: URL, destination: Location?, token: String, names: Bool = false,
-    desktopPlugin: Bool = false, cleanupDetails: Bool = false
+    desktopPlugin: Bool = false, cleanupDetails: Bool = false, expires: Date? = nil
   )
     throws
   {
@@ -18,6 +29,8 @@ public struct AgentGrant: Codable, Identifiable {
     try check(
       destination?.vault != true && destination?.sync != true,
       "Agent copy destinations must be ordinary folders.")
+    try LocalSelection.checkURL(root, directory: true)
+    self.expires = expires
     self.root = try Location(root)
     self.destination = destination
     self.name = name
@@ -37,6 +50,7 @@ public struct AgentGrant: Codable, Identifiable {
       }),
       g.root.connected
     else { throw Problem("Access revoked or unavailable.") }
+    try g.validate(db)
     return g
   }
   public func revoke(_ db: Journal) throws {
@@ -49,7 +63,7 @@ public struct AgentGrant: Codable, Identifiable {
   }
   public func allows(_ item: Item) throws {
     try check(
-      root.connected && !root.url.inVault && !item.url.inVault && !item.url.isSync
+      active && root.connected && !root.url.inVault && !item.url.inVault && !item.url.isSync
         && item.url.within(root.url) && item.stamp.matches(item.url) && !item.linked,
       "Outside grant or stale item.")
     let u = try root.url.safeChild(item.relative)
@@ -73,6 +87,7 @@ public final class DesktopAgentSession {
     guard choices.count == 1, let grant = choices.first, grant.root.connected else {
       throw Problem("Set up one desktop plugin in Floppy → Agents.")
     }
+    try grant.validate(db)
     if expires <= now || approved != grant.id {
       guard let confirm, confirm(grant) else { throw Problem("Desktop session not approved.") }
       approved = grant.id
@@ -166,6 +181,7 @@ public struct AgentProposal: Codable, Identifiable {
             && $0.batch == batch && $0.keeper == keeper && $0.keeperStamp == keeperStamp
         })
       else { throw Problem("Already reviewed or revoked.") }
+      if result != "Declined" { try g.validate(db) }
       fresh.status = result
       try db.save(fresh)
       found = g
@@ -182,6 +198,17 @@ public struct AgentProposal: Codable, Identifiable {
           && (action == "propose_trash" || !target.exists)
           && !target.parent.inVault && stamp.matches(source),
         "Expired, edited or conflicting proposal.")
+      let excluded = try AgentGrant.excluded(db)
+      let paths = ScanExclusions(excluded)
+      try check(!paths.covers(source.path) && !paths.covers(target.path), "Excluded path.")
+      if action != "undo_trash" {
+        try LocalSelection.validate(Item(source), excluded: excluded)
+      }
+      func recheck(_ bytes: Int64, _ phase: String) throws {
+        try progress(bytes, phase)
+        try g.validate(db)
+        try check(try AgentGrant.excluded(db) == excluded, "Folder permissions changed.")
+      }
       if action == "undo_trash" {
         guard
           let removed = try db.load(TrashRecord.self).first(where: {
@@ -205,7 +232,7 @@ public struct AgentProposal: Codable, Identifiable {
         let item = try Item(source)
         try check(item.stamp == stamp, "Undo source changed.")
         let moved = try MoveIntent.move(
-          item, to: target, db: db, kind: "Undo", exact: true, progress: progress)
+          item, to: target, db: db, kind: "Undo", exact: true, progress: recheck)
         old.restored = moved.target
         try db.save(old)
         done.receipt = moved.id
@@ -214,23 +241,28 @@ public struct AgentProposal: Codable, Identifiable {
         let checkPlan = try Self(grant: g, item: f, action: action)
         try check(checkPlan.target == target && checkPlan.stamp == stamp, "Proposal changed.")
         if action == "propose_trash" {
-          try progress(0, "Checking file")
+          try recheck(0, "Checking file")
           let parts = try RemovalPart.files([f], root: g.root.url, knownSync: [])
           if let keeper {
             try check(keeper.within(g.root.url) && keeperStamp?.matches(keeper) == true,
                       "The matching copy changed or disappeared. Request a new scan.")
+            try LocalSelection.checkURL(keeper, excluded: excluded)
+            _ = try verifyPair(f, keeper: Item(keeper), progress: recheck)
+            try check(keeperStamp?.matches(keeper) == true, "Keeper changed.")
           }
+          try recheck(0, "Checking approval")
           done.receipt = try TrashRecord.move(parts[0], title: f.name, batch: batch ?? id, db: db)
         } else if action == "propose_organization" {
           let dest = try g.root.url.safeChild(f.category + "/" + f.name, makeParents: true)
-          let moved = try MoveIntent.move(f, to: dest, db: db, exact: true, progress: progress)
+          let moved = try MoveIntent.move(f, to: dest, db: db, exact: true, progress: recheck)
           done.receipt = moved.id
         } else if let d = g.destination {
+          try LocalSelection.checkURL(d.url, excluded: excluded, directory: true)
           var job = try Pending(Item(source), drive: d, batch: id)
           job.exactTarget = true
           try check(job.target == target && job.stamp == stamp, "File or destination changed.")
           try db.save(job)
-          done.receipt = try job.perform(db, progress: progress).id
+          done.receipt = try job.perform(db, progress: recheck).id
         }
       }
       done.status = "Completed"

@@ -85,13 +85,20 @@ public final class Journal {
     let payload = try JSONEncoder().encode(value).base64EncodedString()
     try execute("INSERT OR REPLACE INTO journal VALUES ('\(value.id)','\(T.self)','\(payload)')")
   }
+  public func entry<T: Codable>(_ type: T.Type, id: UUID) throws -> T? {
+    try rows(type, id: id).first
+  }
   public func load<T: Codable>(_ type: T.Type) throws -> [T] {
+    try rows(type, id: nil)
+  }
+  private func rows<T: Codable>(_ type: T.Type, id: UUID?) throws -> [T] {
     try lock.withLock {
       var stmt: OpaquePointer?
       defer { sqlite3_finalize(stmt) }
+      let selection = id.map { " AND id='\($0.uuidString)'" } ?? ""
       try check(
         sqlite3_prepare_v2(
-          db, "SELECT data FROM journal WHERE type='\(type)' ORDER BY rowid DESC", -1, &stmt, nil)
+          db, "SELECT data FROM journal WHERE type='\(type)'\(selection) ORDER BY rowid DESC", -1, &stmt, nil)
           == SQLITE_OK, "Unable to read activity.")
       var rows = [T]()
       while true {

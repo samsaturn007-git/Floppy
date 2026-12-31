@@ -64,6 +64,19 @@ func run() throws {
     "Scan count \(scan.files.count), skipped \(scan.skipped)")
   try check(try Scan.duplicates(scan.files).count == 2, "Exact duplicates")
   print("PASS metadata scan, links, duplicate comparison")
+  let guarded = base.child("Scoped")
+  let sync = guarded.child("OneDrive-Fixture"), dependency = guarded.child("node_modules")
+  for path in [sync, dependency] {
+    try fm.createDirectory(at: path, withIntermediateDirectories: true)
+    try Data("Fixture".utf8).write(to: path.child("Private.txt"))
+  }
+  let hidden = guarded.child("Excluded.txt")
+  try Data("Ignored".utf8).write(to: hidden)
+  let restricted = try Scan.run([guarded, sync, sync.child("Private.txt"), dependency, dependency.child("Private.txt")],
+    localOnly: true, excludedFolders: [hidden.path], skipDependencies: true)
+  try check(restricted.files.isEmpty && restricted.skipped >= 7, "Explicit root bypassed a local scan restriction")
+  try check(try Scan.run([hidden, sync.child("Private.txt")]).files.count == 2, "Explicit ordinary file review blocked")
+  print("PASS direct and nested local scan exclusions, sync files and dependency roots")
   let pair = try verifyPair(Item(source), keeper: Item(twin))
   try check(pair.before.key != pair.after.key, "Duplicate keeper")
   print("Fixture eligible for Trash:", eligibleForTrash(source))

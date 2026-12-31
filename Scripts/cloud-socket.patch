@@ -45,18 +45,23 @@
  }
 --- a/cmd/nfsmount/nfsmount.go
 +++ b/cmd/nfsmount/nfsmount.go
-@@ -9,7 +9,6 @@
- 	"bytes"
- 	"context"
- 	"fmt"
+@@ -12 +11,0 @@
 -	"net"
- 	"os/exec"
- 	"runtime"
- 
-@@ -46,39 +45,10 @@
- 	go func() {
- 		errChan <- s.Serve()
- 	}()
+@@ -14,0 +14 @@
++	"sync/atomic"
+@@ -45 +45,10 @@
+-	errChan := make(chan error, 1)
++	// Darwin can expose and eject a short-lived probe before mount_nfs
++	// returns. Register before serving the first request. Each helper
++	// serves exactly one volume. Both shutdown paths may finish together.
++	var unmounted atomic.Bool
++	errChan := make(chan error, 2)
++	nfs.OnUnmountFunc = func() {
++		if unmounted.CompareAndSwap(false, true) {
++			errChan <- nil
++		}
++	}
+@@ -49,33 +58,4 @@
 -	// The port is always picked at random after the NFS server has started
 -	// we need to query the server for the port number so we can mount it
 -	_, port, err := net.SplitHostPort(s.Addr().String())
@@ -94,23 +99,20 @@
 +	socket := s.Addr().String()
 +	mountBin := "/sbin/mount_nfs"
 +	options := []string{"-o", "vers=3,netid=ticotsord,port=" + socket + ",mountport=" + socket}
- 	for _, option := range opt.ExtraOptions {
- 		options = append(options, "-o", option)
- 	}
-@@ -90,11 +60,12 @@
- 	}
- 	cmd = append(cmd, mountBin)
- 	cmd = append(cmd, options...)
+@@ -93 +73 @@
 -	cmd = append(cmd, "localhost:"+mountPath, mountpoint)
 +	cmd = append(cmd, "<>:"+mountPath, mountpoint)
- 	fs.Debugf(nil, "Running mount command: %q", cmd)
- 
- 	out, err := exec.Command(cmd[0], cmd[1:]...).CombinedOutput()
- 	if err != nil {
+@@ -97,0 +78 @@
 +		_ = s.Shutdown()
- 		out = bytes.TrimSpace(out)
- 		err = fmt.Errorf("%s: failed to mount NFS volume: %v", out, err)
- 		return
+@@ -104 +85 @@
+-		if s.UnmountedExternally {
++		if unmounted.Load() {
+@@ -129,5 +109,0 @@
+-	nfs.OnUnmountFunc = func() {
+-		s.UnmountedExternally = true
+-		errChan <- nil
+-	}
+-
 --- a/cmd/serve/nfs/handler.go
 +++ b/cmd/serve/nfs/handler.go
 @@ -22,1 +22,2 @@

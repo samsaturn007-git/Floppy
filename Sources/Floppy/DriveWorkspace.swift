@@ -3,7 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 
-struct WorkspaceBackup: Identifiable, Codable {
+struct WorkspaceBackup: Identifiable, Codable, Equatable {
   let id: UUID
   let account: UUID
   let providerName: String
@@ -167,15 +167,19 @@ struct DriveWorkspace: Identifiable, Codable {
   func restore(_ snapshot: WorkspaceBackup, to folder: Location, disk: CloudDisk, job: WorkspaceJob)
     throws -> Self
   {
-    try check(backups.contains { $0.id == snapshot.id }, "Choose a backup for this workspace.")
+    try check(backups.contains(snapshot), "Choose a backup for this workspace.")
+    let (required, overflow) = snapshot.archiveSize.addingReportingOverflow(snapshot.tree.size)
+    try check(!overflow && snapshot.archiveSize > 0 && snapshot.tree.size >= 0,
+              "Invalid workspace backup size.")
     var result = try job.install(name: url.name, kind: kind, in: folder, disk: disk) {
       temp, output in
-      try job.capacity(temp, bytes: snapshot.archiveSize + snapshot.tree.size)
+      try job.capacity(temp, bytes: required)
       let archive = temp.child(UUID().uuidString + ".tar.gz")
       try disk.downloadWorkspace(snapshot, to: archive, job: job)
-      // Only unpack an archive produced on this Mac and matching its locally recorded digest.
+      // The verified tree includes permission bits. Preserve the recorded modes
+      // inside private staging even when the current umask is more restrictive.
       try job.run(
-        "/usr/bin/tar", ["-xzf", archive.path, "-C", temp.path],
+        "/usr/bin/tar", ["-xpzf", archive.path, "-C", temp.path],
         phase: "Restoring \(url.name)")
       try check(
         try WorkspaceTree(output, job: job) == snapshot.tree,

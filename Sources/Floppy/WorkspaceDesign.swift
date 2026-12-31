@@ -153,6 +153,7 @@ struct ResponsiveColumns<Content: View>: View {
 
 struct WorkspaceAction: ButtonStyle {
   var primary = true
+  var jade = false
   @Environment(\.workspaceScene) private var scene
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.controlSize) private var size
@@ -161,7 +162,7 @@ struct WorkspaceAction: ButtonStyle {
 
   func makeBody(configuration: Configuration) -> some View {
     let palette = scene?.palette
-    let fill = palette?.action ?? FloppyStyle.accent
+    let fill = jade ? FloppyStyle.accent : (palette?.action ?? FloppyStyle.accent)
     let tint = palette?.accent ?? FloppyStyle.link
     let secondary = palette == nil ? FloppyStyle.selected : tint.opacity(0.12)
     return configuration.label

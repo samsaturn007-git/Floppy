@@ -1,6 +1,15 @@
 --- onedrive.go
 +++ onedrive.go
-@@ -700,6 +700,22 @@
+@@ -667,1 +667,7 @@
+-	oAuthClient, _, err := oauthutil.NewClient(ctx, name, m, oauthConfig)
++	// Use the same token endpoint for refresh during default-drive selection
++	// as for the original exchange, including a grant that expires mid-setup.
++	confOAuth, err := makeOauthConfig(ctx, opt)
++	if err != nil {
++		return nil, err
++	}
++	oAuthClient, _, err := oauthutil.NewClient(ctx, name, m, confOAuth)
+@@ -700,6 +706,22 @@
  		// Jump to next state according to config chosen
  		return fs.ConfigGoto(conf.Result)
  	case "onedrive":

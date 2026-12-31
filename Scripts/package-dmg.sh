@@ -6,7 +6,7 @@ destination=$(cd "${FLOPPY_DIST:-$PWD/dist}" && pwd -P)
 app="$destination/Floppy.app"
 codesign --verify --deep --strict --all-architectures "$app"
 cmp Scripts/Info.plist "$app/Contents/Info.plist"
-for executable in "$app/Contents/MacOS/"{Floppy,rclone,floppy-agent} "$destination/"{floppy-agent,floppy-recover}; do
+for executable in "$app/Contents/MacOS/"{Floppy,rclone,floppy-agent,floppy-studio} "$destination/"{floppy-agent,floppy-recover}; do
     for architecture in arm64 x86_64; do
         xcrun lipo "$executable" -verify_arch "$architecture"
     done
@@ -27,6 +27,11 @@ ditto "$app" "$work/source/Floppy.app"
 ln -s /Applications "$work/source/Applications"
 hdiutil create -quiet -fs HFS+ -format UDZO -volname "Floppy $version" \
     -srcfolder "$work/source" "$work/$name"
+if [[ -n ${FLOPPY_DEVELOPER_ID:-} ]]; then
+    [[ "$FLOPPY_DEVELOPER_ID" == "Developer ID Application: "* ]] || exit 1
+    codesign --force --sign "$FLOPPY_DEVELOPER_ID" --timestamp --identifier local.floppy.mac.dmg "$work/$name"
+    codesign --verify --strict "$work/$name"
+fi
 hdiutil verify -quiet "$work/$name"
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mounted" "$work/$name"
 codesign --verify --deep --strict --all-architectures "$work/mounted/Floppy.app"

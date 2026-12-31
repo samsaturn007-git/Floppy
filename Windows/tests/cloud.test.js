@@ -42,6 +42,30 @@ test(
     const name = await d.upload({ id, path: source })
     assert.equal((await d.list({ id }))[0].Name, name)
     assert.equal(fs.readFileSync(await d.download({ id, path: name, folder: root }), 'utf8'), 'test data')
+    assert.deepEqual((await d.capacity()).space, {})
+    // Exercise the real quota command against the isolated local backend.
+    // The alias is hidden from the production selector, so use a fixture row.
+    const alias = db.get('accounts', id)
+    assert.throws(() => d.recoveryMode({ id, enabled: true, grant: 'invalid' }), /changed/)
+    d.recoveryMode({ id, enabled: true, grant: alias.grant })
+    assert(db.get('accounts', id).recoveryOnly)
+    assert.throws(() => d.upload({ id, path: source }), /recovery-only/)
+    await assert.rejects(d.cleanup({ id, path: name }), /recovery-only/)
+    await assert.rejects(d.connect(), /mountable/)
+    assert.equal(db.list('uploads').length, 0)
+    assert.equal(fs.readFileSync(await d.download({ id, path: name, folder: root }), 'utf8'), 'test data')
+    d.recoveryMode({ id, enabled: false, grant: alias.grant })
+    assert(!db.get('accounts', id).recoveryOnly)
+    db.put('accounts', { id, name: 'Fixture', provider: 'Fixture' })
+    const quota = await d.capacity({ id })
+    assert.ok(Number.isSafeInteger(quota.space[id].free))
+    const checking = d.capacity()
+    d.stopCapacity()
+    await assert.rejects(checking, /Space check stopped/)
+    assert.equal(d.active(), false)
+    db.put('accounts', alias)
+    await assert.rejects(d.upload({ id, path: source }, 'incorrect-digest'), /verification failed/)
+    assert.equal(fs.readFileSync(source, 'utf8'), 'test data')
     await d.remove({ id })
     assert.equal(db.list('accounts').length, 0)
   }
@@ -106,4 +130,26 @@ test('Nextcloud login rejects cross-origin callbacks and limits the endpoint to 
     authorize(base, () => {}, signal, http),
     /HTTPS address/
   )
+})
+test('unavailable drive reports never authorize a safe eject or advertise capacity', (t) => {
+  const { heartbeat } = require('../app/cloud')
+  const root = fs.mkdtempSync(p.join(os.tmpdir(), 'floppy-report-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const report = p.join(root, 'Live.json')
+  const busy = { pending: 2, uploading: 1, retrying: 1, space: { a: { free: 5e9 } } }
+  assert.ok(heartbeat(report).unavailable)
+  for (const invalid of [
+    '{',
+    'null',
+    '{}',
+    '{"pending":0,"space":{"a":{"free":123}}}',
+    JSON.stringify({ ...busy, pending: -1 }),
+  ]) {
+    fs.writeFileSync(report, invalid)
+    assert.deepEqual(heartbeat(report), { unavailable: true })
+  }
+  fs.writeFileSync(report, JSON.stringify(busy))
+  assert.deepEqual(heartbeat(report), busy)
+  const now = fs.statSync(report).mtimeMs
+  for (const offset of [-31e3, 31e3]) assert.deepEqual(heartbeat(report, now + offset), { unavailable: true })
 })

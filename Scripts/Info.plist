@@ -8,9 +8,9 @@
 <key>CFBundleIdentifier</key><string>local.floppy.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>1.4.0</string>
-<key>CFBundleVersion</key><string>35</string>
+<key>CFBundleVersion</key><string>36</string>
 <key>LSMinimumSystemVersion</key><string>26.2</string>
-<key>NSAppleEventsUsageDescription</key><string>Floppy uses Finder to show Trash and to empty it only after you confirm permanent deletion.</string>
+<key>NSAppleEventsUsageDescription</key><string>Floppy uses Finder to show or empty Trash after confirmation. On request it reads selected Mail counts and sizes or controls Music and shows the current track.</string>
 <key>NSNetworkVolumesUsageDescription</key><string>Floppy opens cloud projects, game folders and files you select on network drives.</string>
 <key>NSPhotoLibraryUsageDescription</key><string>Floppy measures the local size of your photo library for the Media category in Overview. It checks file sizes without opening your photos.</string>
 <key>NSAppleMusicUsageDescription</key><string>Floppy checks local file sizes to include your music library in the Media category in Overview.</string>
@@ -20,6 +20,13 @@
 <key>NSHighResolutionCapable</key><true/>
 <key>NSServices</key>
 <array>
+  <dict>
+    <key>NSMenuItem</key><dict><key>default</key><string>Quick Actions in Floppy</string></dict>
+    <key>NSMessage</key><string>quickActionsInFloppy</string>
+    <key>NSPortName</key><string>Floppy</string>
+    <key>NSSendTypes</key><array><string>public.file-url</string></array>
+    <key>NSRequiredContext</key><dict/>
+  </dict>
   <dict>
     <key>NSMenuItem</key><dict><key>default</key><string>Organize with Floppy</string></dict>
     <key>NSMessage</key><string>organizeInFloppy</string>

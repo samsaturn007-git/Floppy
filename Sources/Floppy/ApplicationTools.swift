@@ -7,7 +7,7 @@ extension Installed {
       && NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty
   }
   var canUninstall: Bool {
-    guard eligible,
+    guard eligible, AppCare.helpers(self).isEmpty, !AppCare.service(self, library: fm.homeDirectoryForCurrentUser.child("Library")),
       id.parent.standardizedFileURL.path
         == fm.homeDirectoryForCurrentUser.child("Applications").standardizedFileURL.path,
       !id.isSync, !id.inVault, (try? Stamp(id, directory: true)) != nil,

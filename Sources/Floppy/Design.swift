@@ -19,6 +19,7 @@ enum FloppyAppearance: String, CaseIterable {
 
   static func load(from defaults: UserDefaults = .standard) -> Self {
     let saved = defaults.string(forKey: "appearance") ?? ""
+    guard !saved.isEmpty else { return .system }
     if let style = Self(rawValue: saved) { return style }
     let style: Self = saved == "Match Mac" ? .system : saved == "Light" ? .light : .dark
     if !saved.isEmpty { defaults.set(style.rawValue, forKey: "appearance") }

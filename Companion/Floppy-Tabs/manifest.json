@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Floppy Tabs",
+  "version": "1.1.0",
+  "description": "Review the current window, flag possible edits and manage tabs on this device.",
+  "permissions": ["activeTab", "scripting"],
+  "optional_permissions": ["tabs"],
+  "incognito": "not_allowed",
+  "action": { "default_popup": "popup.html", "default_title": "Review tabs with Floppy" },
+  "content_security_policy": { "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'" }
+}

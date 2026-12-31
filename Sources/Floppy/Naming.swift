@@ -9,7 +9,7 @@ enum Excerpts {
     ["pdf", "txt", "md", "csv", "png", "jpg", "heic", "jpeg", "tif", "tiff"]
       .contains(file.pathExtension.lowercased())
   }
-  static func read(_ file: URL) throws -> String {
+  static func read(_ file: URL, limit: Int = 600) throws -> String {
     let text: String
     switch file.pathExtension.lowercased() {
     case "pdf":
@@ -34,15 +34,24 @@ enum Excerpts {
     default:
       text = try recognize(VNImageRequestHandler(url: file, options: [:]))
     }
-    return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(600))
+    return String(text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(limit))
   }
 
   private static func recognize(_ handler: VNImageRequestHandler) throws -> String {
-    let request = VNRecognizeTextRequest()
+    var request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
-    try handler.perform([request])
+    do {
+      try handler.perform([request])
+    } catch {
+      // Some Macs cannot load the accurate Vision model. Keep the review
+      // on device and only retry if the first request actually failed.
+      try Task.checkCancellation()
+      request = VNRecognizeTextRequest()
+      request.recognitionLevel = .fast
+      try handler.perform([request])
+    }
     return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }
-      .prefix(12).joined(separator: "\n")
+      .prefix(256).joined(separator: "\n")
   }
 }
 

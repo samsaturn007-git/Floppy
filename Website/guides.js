@@ -1,6 +1,56 @@
 // Generated from Sources/Core/Guides.swift by Scripts/export-guides.sh
 globalThis.floppyGuides = [
   {
+    "id" : "room",
+    "text" : "Choose a disk in Overview → Make room, enter a free space target and choose Plan. Review clean downloads separately. Copy & Verify keeps originals. A reviewed move replaces verified originals with shortcuts that need the connected drive. Keep Test reopen first selected to check the copy in Finder before deciding. The original still uses space in Trash. Remeasure after cleanup. Cloud space is a separate review that can affect other devices.",
+    "title" : "Plan a target with Make room"
+  },
+  {
+    "id" : "recovery",
+    "text" : "Open Activity and check the original account and path. Check Copy verifies existing data. Resume Upload can send more bytes and keeps the original. Restore Copy downloads a verified file to a vacant path. Put Back restores a tracked original while keeping the online copy. Save a separate copy of complete unsent Finder edits before troubleshooting. Stop Tracking cannot remove a server copy.",
+    "title" : "Recover a cloud transfer"
+  },
+  {
+    "id" : "similar",
+    "text" : "Choose Similar Media in Free Up Space to compare images, video or audio locally. Sampling can miss differences. Inspect both files before deciding what to keep. Similar results never join exact duplicate cleanup.",
+    "title" : "Compare similar media"
+  },
+  {
+    "id" : "studio",
+    "text" : "In Quick Actions choose Media tools, PDF tools or Redact. Check input order and destination, then choose Preview. For redaction, add missing masks and inspect the exported pixels. Detection can miss details. Approve the result before Save copies. Activity can move an unchanged export to Trash. The originals stay in place.",
+    "title" : "Export or redact a separate copy"
+  },
+  {
+    "id" : "privacy",
+    "text" : "Open File → Desktop Utilities. Set Excluded apps before enabling history. Pause before copying sensitive material. Ordinary text can contain secrets that Floppy misses. Pause keeps unexpired clips. Turn off & clear removes the history and queue. The system clipboard is separate.",
+    "title" : "Pause and clear clipboard history"
+  },
+  {
+    "id" : "pilot",
+    "text" : "Use File → Release Pilot to pause new placements on this Mac or narrow a provider to Browse only or Verified copy. These limits cover Floppy Archive. Existing Finder saves, recovery and local exports remain available. Ending the preview or clearing its data leaves placement limits intact.",
+    "title" : "Pause new archive placements"
+  },
+  {
+    "id" : "find",
+    "text" : "Choose File → Find Files by Text or Source. Choose a folder and turn on Local text & OCR for visible words. Try PDFs from WhatsApp last week or pichle hafte ke WhatsApp PDFs. Change any filter, or choose Literal to keep the words. Sources describe the first recorded download site, never a sender. Forget clears this session. Cloud names use the optional Spotlight index.",
+    "title" : "Search by source or screenshot text"
+  },
+  {
+    "id" : "shelf",
+    "text" : "In Finder use Services → Quick Actions in Floppy. Select Add to shelf, check the files, then Actions → Move to. Review each path. In Activity expand an Organize receipt to undo the unchanged move, even after restarting. Relink missing or changed references. Minus removes only a reference. Float shelf keeps the list above other windows.",
+    "title" : "Collect files and undo a move"
+  },
+  {
+    "id" : "commands",
+    "text" : "Open Quick Actions with Shift-Command-P or from the File menu. Edit wheel pins up to eight actions per selection type. Reset restores six defaults. Settings → Desktop changes the shortcut and offers Option-drag and a system-wide Find shortcut. Both are optional. ZIP saves file data and names only. Review copies in Activity.",
+    "title" : "Personalize Quick Actions"
+  },
+  {
+    "id" : "cli",
+    "text" : "Create a manual client in Agents. Keep its FLOPPY_GRANT token private. Run floppy-agent preview organize --json for a dry run. Use --request for a fresh proposal, then check the paths in Agents. Copy and Trash are separate commands. There is no CLI approval or permanent deletion.",
+    "title" : "Preview a local CLI job"
+  },
+  {
     "id" : "scans",
     "text" : "In Settings → Files, choose whether to measure storage, scan files and compare matching sizes. Last folder falls back to Downloads. My files covers six personal folders. This Mac reviews visible files across your home folder, skipping apps, Library and installed dependencies. The separate disk measurement estimates system usage. Full Disk Access is optional.",
     "title" : "Choose a scan at launch"
@@ -22,7 +72,7 @@ globalThis.floppyGuides = [
   },
   {
     "id" : "automation",
-    "text" : "In Automations, set up Cache cleanup. Choose individual tool caches, app caches or idle npm projects. Check the paths before approving weekly runs or daily runs below 20 GB. Running apps and recently modified caches are skipped. Manage shows recent runs and lets you stop future cleanups. Trash is the default. Skip Trash on every scheduled run permanently deletes the selected folders without a new prompt. Only Trash moves can be restored in Recently Deleted.",
+    "text" : "In Automations → Cache cleanup, start with Dry run only. Choose Weekly or Daily below and a space limit. Review the paths and approve the schedule. Runs wait for external power and five idle minutes. Only verified Go build outputs can move automatically to Trash. App caches and npm projects are preview only. Scheduled deletion is never permanent in build 36. Review earlier schedules again after upgrading.",
     "title" : "Schedule cache cleanup"
   },
   {

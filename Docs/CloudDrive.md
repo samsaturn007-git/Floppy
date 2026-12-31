@@ -4,6 +4,14 @@ Open **Overview → Cloud Drive → Add Account** and choose a provider. Floppy 
 
 **Upgrading from build 23 or earlier?** Wait for pending uploads, eject the existing volume and reconnect. Earlier mounts serve NFS on a local TCP port that other Mac users can reach. Build 24 uses a private Unix socket for both NFS and the mount service. Apps running as you can still read or change mounted files. Use a trusted Mac. Eject when finished. Keep independent backups. A Finder deletion can delete the cloud object. Floppy cannot undo arbitrary actions taken through Finder or another editor.
 
+## Development build for Mac
+
+The [M4 development build](Mac-M4.md) keeps the private Finder volume. **Rename Account Label** leaves the Finder path unchanged. Under **Local cache**, switch between cached reads and streaming after finishing pending saves. Floppy checks tracked shortcuts on a read-only mount before switching. Use the same control to switch back. **Finder support and limits** lists provider-specific restrictions. A partial read that the server cannot verify offers a separate **Keep Offline** download.
+
+In the [M3 development build](Mac-M3.md), open **Overview → Make room** to choose a disk and a free-space target. Choose **Account policy** to mark personal accounts and authorize a work account for a specific scanned folder. Check the files and select a destination. **Copy & Verify** keeps the originals. **Move & Keep Shortcut** can put verified originals in Mac Trash. The default reopen check lets you keep both copies. **Activity → Put Back** restores an available original and keeps the online copy.
+
+**Remove downloads** releases unpinned cached data on this Mac. **Cloud space → Check files** lists online metadata for one account. Online removal has a separate review, may affect collaborators and other devices, and ejects Cloud Drive first. Check the account, path and recovery warning. If removal is unconfirmed, inspect the provider before attempting another change.
+
 ## Everyday use
 
 Choose **Cloud Drive → Rename** for the whole volume. Use letters, numbers, spaces, hyphens or underscores up to 64 UTF-8 bytes. A mounted drive will eject and reconnect. If a save or an open document blocks ejection, the old name stays in place. The volume name changes independently of account folder names and the stable mount path used by offload shortcuts.

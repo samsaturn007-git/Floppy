@@ -20,7 +20,7 @@ struct Sharing: View {
 
   var body: some View {
     WorkspacePage {
-      WorkspaceBanner(identity: .page(.shared), title: "Send or receive files", roomy: files.isEmpty)
+      SharingBanner(roomy: files.isEmpty)
       ResponsiveColumns {
         VStack(alignment: .leading, spacing: 10) {
           PanelHeading(
@@ -86,6 +86,14 @@ struct Sharing: View {
     .sheet(isPresented: $encrypted) { SharePanel().sheetStyle() }
   }
 }
+private struct SharingBanner: View {
+  @Environment(\.smallWorkspace) private var compact
+  let roomy: Bool
+  var body: some View {
+    if !compact { WorkspaceBanner(identity: .page(.shared), title: "Send or receive files", roomy: roomy) }
+    else { Text("Send or receive files").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader) }
+  }
+}
 private struct ReaderButton: View {
   @Environment(\.smallWorkspace) private var small
   let url: URL
@@ -106,7 +114,7 @@ struct Preferences: View {
     case diagnostics = "Diagnostics"
   }
   @Local var tab = Tab.desktop
-  @AppStorage("appearance") private var appearance = FloppyAppearance.dark
+  @AppStorage("appearance") private var appearance = FloppyAppearance.system
   @AppStorage("pauseCostly") var pauseCostly = false
   @AppStorage("speed") var speed = 0
   @AppStorage("previewMiB") var previewMiB = 32
@@ -211,14 +219,14 @@ struct Preferences: View {
               guard
                 confirm(
                   "Reset Floppy preferences?",
-                  "Restore Dark Mode, the Dock and menu bar icons, hide the drop tray, stop watching the current folder, enable startup scans and reset transfer and cache settings. Files and connected locations stay in place.",
+                  "Restore system appearance, the Dock and menu bar icons, hide the drop tray, stop watching the current folder, enable startup scans and reset transfer and cache settings. Files and connected locations stay in place.",
                   "Reset Preferences")
               else { return }
               UserDefaults.standard.set(false, forKey: "tray")
               m.space.reset()
               if m.cacheSchedule.enabled { m.disableSchedule() }
               DesktopPresence.shared.select(.both)
-              appearance = .dark
+              appearance = .system
               autoMeasureStorage = true
               launchScope = .last
               autoScan = true
@@ -258,7 +266,7 @@ struct Help: View {
     "Cleanup review — Open Free Up Space and choose a category or All Files. Review Trash shows the paths and protects a matching copy after comparison. Try Sample Cleanup to practice without affecting your files.",
     "Cache review — Open Caches & System Data. Conservative requires 30 days of inactivity and Standard needs seven days. Advanced allows recent caches for manual review. Inspect each path and close the tool first.",
     "Storage history — Choose the line chart on Overview. View hourly readings, enable a floating widget or choose an alert threshold. Turning history off clears saved readings.",
-    "Getting started — Drop files on the window or choose Copy Files (⌘U). Choose where to save them, review the list, then select Copy & Verify. Floppy keeps the originals.",
+    "Getting started — Drop files on the window for Quick Actions, or choose Copy Files (⌘U). Choose where to save them, review the list, then select Copy & Verify. Floppy keeps the originals.",
     "Navigation — Use View to open any page or connected location. Press ⌃⌘S to show or hide the sidebar. In Edit, use ⌥⌘Z to undo the last file move. Use ⌘Z to undo typing.",
     "Find a file — Choose Scan Folder in Overview. Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
     "Cloud Drive — Choose Add Account to mount Google Drive or another provider in Finder. Save inside an account folder. Apps running as you can access mounted files. Edits and deletions affect your provider.",

@@ -1,0 +1,8 @@
+--- a/backend/dropbox/dropbox.go
++++ b/backend/dropbox/dropbox.go
+@@ -27,0 +28 @@
++	"net/http"
+@@ -385,0 +387 @@
++	floppyClient *http.Client
+@@ -548,0 +551 @@
++		floppyClient: oAuthClient,

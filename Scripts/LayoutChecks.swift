@@ -8,6 +8,40 @@ import SwiftUI
 enum LayoutChecks {
   static func main() {
     do {
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--m5" {
+        try M5Checks.run(URL(fileURLWithPath: CommandLine.arguments[2]))
+        return
+      }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--m5-services" {
+        try M5Checks.services(URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true))
+        return
+      }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--m5-undo" {
+        try M5Checks.undo(URL(fileURLWithPath: CommandLine.arguments[2]))
+        return
+      }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--tools-window" {
+        try SampleAccess.toolsWindow(URL(fileURLWithPath: CommandLine.arguments[2]))
+        return
+      }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--system-window" {
+        try SampleAccess.systemWindow(URL(fileURLWithPath: CommandLine.arguments[2]))
+        return
+      }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--pilot-window" {
+        try SampleAccess.systemWindow(URL(fileURLWithPath: CommandLine.arguments[2]), pilot: true)
+        return
+      }
+      if CommandLine.arguments.contains("--pilot-accessibility") { try SampleAccess.test(tools: true, pilot: true); return }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--utilities-window" {
+        try SampleAccess.systemWindow(URL(fileURLWithPath: CommandLine.arguments[2]), utilities: true)
+        return
+      }
+      if CommandLine.arguments.contains("--utilities-accessibility") { try SampleAccess.test(tools: true, utilities: true); return }
+      if CommandLine.arguments.contains("--system-accessibility") { try SampleAccess.test(tools: true, system: true); return }
+      if CommandLine.arguments.contains("--tools-accessibility") { try SampleAccess.test(tools: true); return }
+      if CommandLine.arguments.contains("--sample-window") { SampleAccess.window(); return }
+      if CommandLine.arguments.contains("--sample-accessibility") { try SampleAccess.test(); return }
       if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--drive-recovery" {
         try DriveRecoveryChecks.run(helper: URL(fileURLWithPath: CommandLine.arguments[2]))
       } else { try run() }
@@ -61,6 +95,13 @@ enum LayoutChecks {
     }
     for weights: [Int64] in [[1], [5, 5], [2, 90000, 3, 17], Array(1...17)] {
       for size in [CGSize(width: 240, height: 300), CGSize(width: 690, height: 420)] {
+        let tiles = Treemap.frames(weights, in: size)
+        let total = Double(weights.reduce(0, +))
+        for (index, tile) in tiles.enumerated() {
+          try check(abs(tile.width * tile.height / (size.width * size.height) - Double(weights[index]) / total) < 0.000001
+                    && !tiles.prefix(index).contains(where: { $0.intersection(tile).width * $0.intersection(tile).height > 0.0001 }),
+                    "Treemap area or overlap")
+        }
         let frames = SpacePacking.frames(weights, in: size)
         try check(frames.count == weights.count, "Missing storage bubble")
         for (i, frame) in frames.enumerated() {
@@ -134,6 +175,7 @@ enum LayoutChecks {
       styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.contentView = host
     var count = 0
+    var paint = [Double]()
 
     // Check the document size, since hiding the indicator alone cannot prevent overflow.
     func checkPageFits(_ name: String) throws {
@@ -171,7 +213,9 @@ enum LayoutChecks {
           colorSpaceName: .deviceRGB,
           bytesPerRow: 0, bitsPerPixel: 0)
       else { throw Problem("Could not allocate layout bitmap") }
+      let start = ProcessInfo.processInfo.systemUptime
       host.cacheDisplay(in: host.bounds, to: image)
+      paint.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
       if let dir = ProcessInfo.processInfo.environment["FLOPPY_LAYOUT_OUTPUT"] {
         let url = URL(fileURLWithPath: dir)
         try fm.createDirectory(at: url, withIntermediateDirectories: true)
@@ -181,7 +225,7 @@ enum LayoutChecks {
       // Sample the selection in the gap between the row icon and label.
       let scene: Scenery
       switch route {
-      case .page(let page): scene = page.scenery
+      case .page(let page): scene = page.sidebarPage(pinMap: UserDefaults.standard.bool(forKey: "pinSpaceMap")).scenery
       case .drive: scene = model.current!.scenery
       }
       var selected: NSColor!
@@ -192,11 +236,15 @@ enum LayoutChecks {
       var runs = [Int]()
       var streak = 0
       for y in 0..<height {
-        if let c = image.colorAt(x: 46, y: y)?.usingColorSpace(.sRGB),
-          abs(c.greenComponent - selected.greenComponent) < 0.045,
-          abs(c.redComponent - selected.redComponent) < 0.045,
-          abs(c.blueComponent - selected.blueComponent) < 0.045
-        {
+        // The disclosure chevron and section text can cross an individual
+        // sample column. A selected row paints the entire gap.
+        let filled = [44, 46, 48].allSatisfy { x in
+          guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+          return abs(c.greenComponent - selected.greenComponent) < 0.045
+            && abs(c.redComponent - selected.redComponent) < 0.045
+            && abs(c.blueComponent - selected.blueComponent) < 0.045
+        }
+        if filled {
           streak += 1
         } else if streak > 0 {
           if streak >= 8 { runs.append(streak) }
@@ -277,6 +325,24 @@ enum LayoutChecks {
       try check(hub.status.contains("Offline"), "Offline queue not visible")
       try render(.page(.cloudDrive), 895, 639, prefix: "Offline-" + mode)
       hub.networkChanged(online: true)
+      hub.layoutSample(accounts: [google, other], activity: DriveActivity(
+        issues: [google.id.uuidString: 401, other.id.uuidString: 507],
+        pending: 2, uploading: 0, retrying: 2, space: [:]))
+      try check(hub.needsAttention && hub.status.contains("Sign in again") && hub.shortStatus == "Saves paused",
+                "An account hold was mistaken for an active retry")
+      try render(.page(.cloudDrive), 760, 540, prefix: "SignIn-" + mode)
+      try render(.page(.cloudDrive), 1080, 746, prefix: "SignIn-" + mode)
+      hub.layoutSample(accounts: [google, other], activity: DriveActivity(
+        stale: [google.id.uuidString: Int64(Date().addingTimeInterval(-600).timeIntervalSince1970 * 1000)],
+        denied: [other.id.uuidString: true], ranges: [google.id.uuidString: true], listing: 1,
+        pending: 0, uploading: 0, retrying: 0, space: [:]))
+      try check(hub.needsAttention && hub.shortStatus == "Check access", "Missing Finder access warning")
+      try render(.page(.cloudDrive), 760, 540, prefix: "Finder-" + mode)
+      try render(.page(.cloudDrive), 1080, 746, prefix: "Finder-" + mode)
+      hub.layoutSample(accounts: [other], activity: DriveActivity(
+        pending: 0, uploading: 0, retrying: 0, space: [:]), localReserveLow: true)
+      try check(hub.needsAttention && hub.shortStatus == "Low disk space", "Missing write reserve warning")
+      try render(.page(.cloudDrive), 760, 540, prefix: "Reserve-" + mode)
       let dropbox = DriveAccount(name: "Dropbox", provider: .dropbox)
       hub.layoutSample(accounts: [dropbox], activity: DriveActivity(
         pending: 0, uploading: 0, retrying: 0,
@@ -323,7 +389,28 @@ enum LayoutChecks {
     model.selectionRoot = screens
     model.scan = try Scan.run([screens], inside: true)
     let galleryScan = model.scan
-    // Give every category a value without allocating large media fixtures.
+    let photo = root.child("Aurora.jpg")
+    try fm.copyItem(at: Bundle.main.url(forResource: "Aurora", withExtension: "jpg")!, to: photo)
+    let inputPhoto = try Item(photo)
+    let fitted = try FittedJPEG.render(inputPhoto, kb: 500, edge: 1600)
+    let exported = try fitted.save(beside: inputPhoto, managed: [])
+    let secondExport = try fitted.save(beside: inputPhoto, managed: [])
+    let reopened = try Data(contentsOf: exported)
+    try check(exported != secondExport && inputPhoto.stamp.matches(photo) && reopened == fitted.data
+              && reopened.count <= 500_000 && max(fitted.width, fitted.height) <= 1600,
+              "Fit image must preserve existing files and meet both limits")
+    do {
+      _ = try fitted.save(beside: inputPhoto, managed: [root])
+      throw Problem("Saved to a managed location")
+    } catch let error as Problem where error.localizedDescription.contains("location changed") {}
+    var stalePhoto = inputPhoto
+    stalePhoto.stamp.size += 1
+    do {
+      _ = try fitted.save(beside: stalePhoto, managed: [])
+      throw Problem("Saved from a changed file")
+    } catch let error as Problem where error.localizedDescription.contains("location changed") {}
+    // Use a real sparse recording so the recommendation checks its current
+    // identity and counts private blocks instead of a fabricated logical size.
     let downloads = studio.child("Downloads")
     try fm.createDirectory(at: downloads, withIntermediateDirectories: true)
     let examples = ["Design Kit.dmg", "Screen Recording 2026-12-21.mov", "Presentation.pdf",
@@ -336,6 +423,14 @@ enum LayoutChecks {
       item.stamp.size = [325, 154, 18, 18, 5, 43, 1][index] * 1_000_000
       item.allocated = item.stamp.size
       if index.isMultiple(of: 2) { item.stamp.modified -= 100 * 86400 }
+      if index == 1 {
+        let handle = try FileHandle(forWritingTo: url)
+        try handle.truncate(atOffset: UInt64(item.size))
+        try handle.close()
+        try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-100 * 86400)], ofItemAtPath: url.path)
+        item = try Item(url)
+        item.used = nil
+      }
       sample.files.append(item)
     }
     model.drives = []
@@ -353,6 +448,19 @@ enum LayoutChecks {
     let missingGroups = CleanupGroup.allCases.filter { model.ideas.review[$0] == nil }.map(\.title)
     try check(missingGroups.isEmpty, "Missing cleanup categories · " + missingGroups.joined(separator: ", "))
     try check(model.ideas.reviewPlan?.items.count == 12, "Incorrect combined cleanup total")
+    try check(model.ideas.cloudCandidate?.name == examples[1], "Suggest an old recording, never an installer")
+    let cold = downloads.child(examples[1])
+    try check(model.ideas.candidateBytes > 0 && model.ideas.candidateBytes < 154_000_000
+      && FileIdeas.compute(sample.files, duplicates: [:], now: Date(), pins: [cold]).cloudCandidate == nil
+      && FileIdeas.compute(sample.files, duplicates: [:], now: Date(), ignored: [RoomPolicy.token(cold)]).cloudCandidate == nil
+      && FileIdeas.compute(sample.files, duplicates: [:], now: Date(), excluded: [downloads.path]).cloudCandidate == nil,
+      "Suggestions ignored private allocation, a pin, Never suggest or an excluded folder")
+    let nearFull = DiskHeadroom(name: "Internal", total: 256_000_000_000, free: 9_000_000_000)
+    let external = DiskHeadroom(name: "Backup", total: 2_000_000_000_000, free: 51_000_000_000)
+    try check(nearFull.shortfall == 16_600_000_000 && external.goal == 50_000_000_000
+              && nearFull.pressure > external.pressure, "Rank volume pressure before file size")
+    try check(FileIdeas.compute(sample.files, duplicates: [:], now: Date(), managed: [studio]).cloudCandidate == nil,
+              "Do not recommend moving files from a configured sync root")
     try render(.page(.clean), 760, 540, prefix: "Categories")
     try render(.page(.clean), 1080, 746, prefix: "Categories")
     model.drives = [drive]
@@ -372,6 +480,9 @@ enum LayoutChecks {
     RunLoop.main.run(until: Date().addingTimeInterval(0.35))
     try render(.page(.clean), 760, 540, prefix: "Match")
     try render(.page(.clean), 1080, 746, prefix: "Match")
+    model.selected = Set(model.scan.files.prefix(1).map(\.id))
+    try render(.page(.clean), 1080, 746, prefix: "Inspector")
+    try render(.page(.clean), 760, 540, prefix: "Inspector")
     model.selected = Set(model.scan.files.prefix(2).map(\.id))
     try render(.page(.clean), 760, 540, prefix: "Selection")
     try render(.page(.clean), 1080, 746, prefix: "Selection")
@@ -467,6 +578,32 @@ enum LayoutChecks {
       try render(.page(.activity), 760, 540, prefix: "Pending-" + mode)
       try render(.page(.overview), 1080, 746, prefix: "Pending-" + mode)
       model.pending = []
+      let reviewedAccount = DriveAccount(name: "Personal", provider: .microsoft)
+      let reviewedMovie = try Item(downloads.child(examples[1]))
+      model.placements = [try CloudPlacement(file: reviewedMovie, root: studio, batch: UUID(),
+        account: reviewedAccount.id, accountName: reviewedAccount.name, provider: reviewedAccount.provider.rawValue,
+        move: false, protected: [])]
+      CloudHub.shared.layoutSample(accounts: [reviewedAccount],
+        activity: DriveActivity(pending: 0, uploading: 0, retrying: 0, space: [:]))
+      try render(.page(.activity), 760, 540, prefix: "Archive-" + mode)
+      try render(.page(.cloudDrive), 760, 540, prefix: "Archive-" + mode)
+      let conflict = DriveConflict(original: "Personal/Projects/Ideas.txt",
+        copy: "Personal/Projects/Ideas (Floppy conflict 8c3049b230a917684ea0).txt", account: reviewedAccount.id)
+      let cacheFolder = root.child("Conflict-" + mode)
+      let historyFolder = cacheFolder.child("FloppyConflicts")
+      try fm.createDirectory(at: historyFolder, withIntermediateDirectories: true)
+      try JSONEncoder().encode(conflict).write(to: historyFolder.child(conflict.id + ".json"))
+      try Data("incomplete".utf8).write(to: historyFolder.child("broken.json"))
+      let cache = try DriveCache(root: cacheFolder)
+      try check(cache.conflicts == [conflict], "Invalid conflict entry was not isolated")
+      let pin = CloudDisk.Download(id: UUID(), account: reviewedAccount.id, name: reviewedAccount.name,
+        provider: reviewedAccount.provider, relative: "Projects/Long presentation recording.mov",
+        source: .init(Size: 500_000_000, IsDir: false, ID: nil, ModTime: nil, Hashes: nil), offset: 12_000_000)
+      CloudHub.shared.layoutSample(accounts: [reviewedAccount], activity: CloudHub.shared.activity,
+                                   cache: cache, downloads: [pin])
+      try render(.page(.cloudDrive), 1080, 746, prefix: "Conflict-" + mode)
+      CloudHub.shared.layoutSample(accounts: [], activity: nil)
+      model.placements = []
       model.skipped = 7
       for route in [
         Route.drive(drive.id), .drive(location.id), .page(.agents), .page(.automations), .page(.spaceMap),
@@ -527,7 +664,177 @@ enum LayoutChecks {
     practice.empty()
     try check(PracticeCleanup.size(practice.deleted) == 1810 && practice.trash.isEmpty, "Sample totals")
     practice.section = .apps
-    let suite: [(String, AnyView)] = [
+    let planner = CloudHub()
+    let accounts = [DriveAccount(name: "Studio", provider: .google),
+                    DriveAccount(name: "Personal", provider: .microsoft),
+                    DriveAccount(name: "Travel", provider: .dropbox),
+                    DriveAccount(name: "Local", provider: .folder)]
+    let quotaTime = Int64(Date().timeIntervalSince1970 * 1000)
+    var quota = DriveActivity(pending: 0, uploading: 0, retrying: 0, space: [
+      accounts[0].remote: .init(free: 720_000_000, total: 15_000_000_000, checked: quotaTime),
+      accounts[1].remote: .init(free: 12_000_000_000, total: 50_000_000_000, checked: quotaTime),
+      accounts[2].remote: .init(free: 99_000_000_000, total: nil, stale: true),
+    ])
+    let movie = sample.files.first { $0.name == examples[1] }!
+    planner.layoutSample(accounts: accounts, activity: quota)
+    let choices = planner.fits(for: movie)
+    try check(choices.count == 3 && choices.filter(\.fits).map(\.account) == [accounts[1]]
+              && choices.last?.free == nil, "Incorrect quota ranking")
+    try check(!CloudFit.ranked(accounts, size: 11_000_000_000, report: quota).contains(where: \.fits),
+              "Preserve ten percent of the upload size as headroom")
+    quota = DriveActivity(pending: 1, uploading: 0, retrying: 1, space: quota.space)
+    try check(!CloudFit.ranked(accounts, size: 1, report: quota).contains(where: \.fits),
+              "Suppress suggestions during writeback")
+    let absent = CloudHub(), offline = CloudHub(), pending = CloudHub()
+    offline.layoutSample(accounts: accounts, activity: quota, online: false)
+    pending.layoutSample(accounts: accounts, activity: quota)
+    try check(absent.fits(for: movie).isEmpty && offline.fits(for: movie).allSatisfy { $0.block == .offline }
+              && pending.fits(for: movie).allSatisfy { $0.block == .pending }, "Unavailable drives offered")
+    func single(_ free: Int64?, total: Int64? = nil, size: Int64 = 1) -> CloudFit {
+      let report = DriveActivity(pending: 0, uploading: 0, retrying: 0,
+        space: [accounts[0].remote: .init(free: free, total: total, checked: quotaTime)])
+      return CloudFit.ranked([accounts[0]], size: size, report: report)[0]
+    }
+    try check(single(0).block == .full && single(-1).block == .unknown && single(nil).block == .unknown
+              && single(100, total: 90).block == .unknown && single(Int64.max, size: -1).block == .invalid
+              && single(1_000_000_001).fits && !single(1_000_000_000).fits
+              && !single(11_000_000_001, size: 10_000_000_001).fits,
+              "Invalid quota or reserve boundary")
+    var huge = movie
+    huge.stamp.size = Int64.max
+    try check(CloudFit.total([movie, huge]) == 0 && CloudFit.total([movie, movie]) == movie.size * 2,
+              "Invalid batch quota")
+    let testModel = Model(state: root.child("Cancelled"))
+    testModel.selectionRoot = studio
+    var prompts = 0
+    planner.offload([movie], to: accounts[1], model: testModel) { _, _ in prompts += 1; return false }
+    planner.offload([movie], to: accounts[0], model: testModel) { _, _ in prompts += 1; return false }
+    try check(prompts == 1 && testModel.busy == nil && testModel.work == nil && planner.busy == nil,
+              "Cancelled or blocked offload must not start a worker")
+    let changed = CloudHub()
+    changed.layoutSample(accounts: accounts, activity: planner.activity)
+    changed.offload([movie], to: accounts[1], model: testModel) { _, _ in
+      changed.layoutSample(accounts: accounts, activity: nil)
+      return true
+    }
+    try check(testModel.work == nil && testModel.notice?.contains("changed") == true, "Stale consent")
+    changed.layoutSample(accounts: accounts, activity: planner.activity)
+    changed.offload([movie], to: accounts[1], model: testModel) { _, _ in
+      changed.layoutSample(accounts: accounts, activity: DriveActivity(pending: 0, uploading: 0, retrying: 0,
+        space: [accounts[1].remote: .init(free: 11_000_000_000, total: 50_000_000_000, checked: quotaTime)]))
+      return true
+    }
+    try check(testModel.work == nil && changed.busy == nil, "Quick Actions accepted changed quota")
+    testModel.drives = [drive]
+    testModel.review([movie])
+    try check(testModel.plan == [movie] && testModel.panel == .review, "Copy review unavailable")
+    var history = ScanHistory()
+    let rootStamp = try Stamp(studio, directory: true)
+    let firstScan = try ScanHistory.Snapshot(root: rootStamp, mode: "folder", exclusions: [], scan: sample)
+    let secondScan = try ScanHistory.Snapshot(root: rootStamp, mode: "folder", exclusions: [], scan: galleryScan)
+    let otherScope = try ScanHistory.Snapshot(root: rootStamp, mode: "personal", exclusions: [], scan: sample)
+    let newPolicy = try ScanHistory.Snapshot(root: rootStamp, mode: "folder", exclusions: [downloads.path], scan: sample)
+    try check(history.record(firstScan) == nil && history.record(otherScope) == nil && history.record(newPolicy) == nil,
+              "Never compare different scopes")
+    guard let delta = history.record(secondScan) else { throw Problem("Missing scan comparison") }
+    try check(delta.delta < 0 && delta.kinds.contains("Videos") && delta.new.categories["Videos"] == nil,
+              "Missing category must be reported without claiming deletion")
+    let transfer = try CloudPlacement(file: Item(movie.url), root: studio, batch: UUID(), account: accounts[1].id,
+      accountName: accounts[1].name, provider: accounts[1].provider.rawValue, move: false, protected: [])
+    try testModel.journal?.save(transfer)
+    guard let pause = ArchivePause(ProviderFailure(status: 429,
+      until: Int64(Date().addingTimeInterval(900).timeIntervalSince1970 * 1000)),
+      account: transfer.account, attempt: 0) else { throw Problem("Missing rate limit") }
+    try testModel.journal?.save(pause)
+    let reopenedTransfer = Model(state: root.child("Cancelled"))
+    try check(reopenedTransfer.placements == [transfer] && reopenedTransfer.outstandingPlacements == 1
+      && reopenedTransfer.archivePause(transfer.account) == pause
+      && reopenedTransfer.archivePause(UUID()) == nil
+      && planner.matchingAccount(transfer) == accounts[1] && absent.matchingAccount(transfer) == nil,
+      "Relaunch lost or mismatched a transfer")
+    var asked = false
+    planner.offload([movie], to: accounts[1], model: reopenedTransfer) { _, _ in asked = true; return true }
+    try check(!asked && reopenedTransfer.notice?.contains("pause") == true,
+              "Account pause allowed another upload review")
+    var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(transfer)) as! [String: Any]
+    fields["sessionUpload"] = true
+    fields["phase"] = "uploading"
+    fields["acknowledgedBytes"] = transfer.stamp.size / 2
+    fields["issue"] = "waiting"
+    let resumed = try JSONDecoder().decode(CloudPlacement.self, from: JSONSerialization.data(withJSONObject: fields))
+    let exampleSearch = SearchSession()
+    exampleSearch.practice()
+    let sampleModel = SystemFinding(
+      id: URL(fileURLWithPath: "/Users/Example/.ollama/models"), owner: "Ollama models",
+      evidence: "Likely · matches ~/.ollama/models",
+      reason: "Weights may be needed offline. Keep them until you can download or restore each model.",
+      size: 5_318_000_000, date: Date(timeIntervalSince1970: 1_795_000_000))
+    let shared = SystemFinding(id: URL(fileURLWithPath: "/Users/Example/Library/Group Containers/team.studio"),
+      owner: "Shared container", evidence: "team.studio", reason: "Removing it can affect several apps.",
+      size: 500_000_000, date: sampleModel.date)
+    let fixtureDocker = DockerReview(socket: "unix:///fixture", items: [
+      .init(kind: .volume, key: "studio-db", label: "studio-db", size: "Protected"),
+      .init(kind: .stopped, key: String(repeating: "a", count: 64), label: "renderer", size: "860 MB"),
+      .init(kind: .image, key: "sha256:" + String(repeating: "b", count: 64), label: "studio:latest", size: "2 GB"),
+      .init(kind: .build, key: "builder", label: "All builders", size: "4 GB")])
+    let health = [HealthReading(id: "FileVault", value: "Unknown", detail: "Access unavailable."),
+                  HealthReading(id: "Full Disk Access", value: "Unknown", detail: "Review Files and Folders first.")]
+    let receiptRows: [SystemReceipt] = [
+      .init(state: .failed, operation: "Homebrew · sample", detail: "Offline. Check your network before retrying."),
+      .init(state: .recoverable, operation: "Go build", size: 32_000_000),
+      .init(state: .skipped, operation: "Cache review", detail: "Build running. Quit the tool and refresh.")]
+    let updates = [BrewUpdate(name: "sample", installed: "1.0", available: "1.1", cask: false)]
+    let clipboard = DesktopSession(fixture: true)
+    clipboard.history.start(allowed: true, count: 0, app: "example.editor")
+    for (i, text) in ["Thursday afternoon", "https://example.org/", "#067459", "Project notes"].enumerated() {
+      clipboard.history.observe(count: i + 1, app: "example.editor", exclusions: [], allowed: true,
+        safe: true, now: ProcessInfo.processInfo.systemUptime) { text }
+    }
+    clipboard.history.star(clipboard.history.entries[1].id)
+    clipboard.history.enqueue(clipboard.history.entries[2].id)
+    clipboard.history.enqueue(clipboard.history.entries[0].id)
+    let systemSuite: [(String, AnyView)] = [
+      ("M8Desktop", AnyView(DesktopUtilities(session: DesktopSession(fixture: true)))),
+      ("M8Clipboard", AnyView(DesktopUtilities(session: DesktopSession(fixture: true), tab: .clipboard))),
+      ("M8Queue", AnyView(DesktopUtilities(session: clipboard, tab: .clipboard))),
+      ("M8Capture", AnyView(DesktopUtilities(session: DesktopSession(fixture: true), tab: .capture))),
+      ("M8Integrations", AnyView(DesktopUtilities(session: DesktopSession(fixture: true), tab: .access))),
+      ("M7Explain", AnyView(SystemTools(findings: [sampleModel]))),
+      ("M7Storage", AnyView(SystemTools(tab: .storage, group: .apps, findings: [shared]))),
+      ("M7Docker", AnyView(SystemTools(tab: .docker, docker: fixtureDocker))),
+      ("M7AI", AnyView(SystemTools(tab: .ai, audit: HistoryAudit(sanitized: "Entry 1 · [masked] · possible credential\nEntry 2 · [masked]", warnings: 1)))),
+      ("M7Updates", AnyView(SystemTools(tab: .updates, updates: updates))),
+      ("M7Health", AnyView(SystemTools(tab: .health, health: health))),
+      ("M7Receipts", AnyView(SystemTools(tab: .receipts, history: receiptRows)))
+    ]
+    let suite: [(String, AnyView)] = try RoomChecks.suite(root) + systemSuite + [
+      ("SampleSearch", AnyView(SearchPane(session: exampleSearch, hub: absent,
+        chooseFiles: { _ in }, openRemote: { _ in }).padding(20).frame(width: 712, height: 412))),
+      ("SignInAgain", AnyView(AddCloudAccount(hub: planner, repair: accounts[1]))),
+      ("RepairWebDAV", AnyView(AddCloudAccount(hub: planner, repair: DriveAccount(name: "Studio Server", provider: .webDAV)))),
+      ("RepairNextcloud", AnyView(AddCloudAccount(hub: planner, repair: DriveAccount(name: "Studio Server", provider: .nextcloud)))),
+      ("ResumeUpload", AnyView(TransferRow(row: resumed, hub: planner).frame(width: 450).padding(14))),
+      ("CloudTransfer", AnyView(TransferRow(row: transfer, hub: planner).frame(width: 450).padding(14))),
+      ("CloudTransferPaused", AnyView(TransferRow(row: transfer, hub: planner)
+        .environmentObject(reopenedTransfer).frame(width: 450).padding(14))),
+      ("ScanChanges", AnyView(ScanChanges(comparison: delta))),
+      ("SimilarMedia", AnyView(SimilarityReview())),
+      ("FileTools", AnyView(FileTools(urls: [inputPhoto.url]))),
+      ("Launcher", AnyView(FileTools(urls: []))),
+      ("FindSource", AnyView(FileTools(urls: [], page: .find))),
+      ("FileShelf", AnyView(FileTools(urls: [], page: .shelf))),
+      ("NumberedRename", AnyView(FileActionReview(operation: .rename, files: [inputPhoto]) { _ in })),
+      ("QuickActionsOffline", AnyView(QuickActions(hub: offline, file: inputPhoto) { _ in })),
+      ("QuickActionsPending", AnyView(QuickActions(hub: pending, file: movie) { _ in })),
+      ("QuickActionsAbsent", AnyView(QuickActions(hub: absent, file: movie) { _ in })),
+      ("QuickActions", AnyView(QuickActions(hub: planner, file: movie) { _ in })),
+      ("ImageExport", AnyView(ImageExport(file: inputPhoto))),
+      ("StudioImage", AnyView(StudioPanel(files: [inputPhoto], command: .studio))),
+      ("StudioDocument", AnyView(StudioPanel(files: [inputPhoto], command: .docs))),
+      ("StudioMedia", AnyView(StudioPanel(files: [movie], command: .studio))),
+      ("StudioRedact", AnyView(StudioPanel(files: [inputPhoto], command: .redact))),
+      ("StudioQR", AnyView(StudioPanel(files: [], command: .recipes))),
+      ("LiveStatus", AnyView(SpaceHistoryView(monitor: meter, tab: 3))),
       ("FreeSpaceHistory", AnyView(SpaceHistoryView(monitor: meter))),
       ("CleanupActivity", AnyView(SpaceHistoryView(monitor: meter, tab: 1))),
       ("WidgetOptions", AnyView(SpaceHistoryView(monitor: meter, tab: 2))),
@@ -556,6 +863,8 @@ enum LayoutChecks {
       ("DropTray", AnyView(DropDestinations().frame(width: 480, height: 102))),
       ("RestoreSource", AnyView(Connect(restoring: true))),
       ("Connect", AnyView(Connect())), ("Help", AnyView(Help())),
+      ("ReleasePilot", AnyView(ReleasePilot(hub: sampleHub))),
+      ("PlacementLimits", AnyView(ReleasePilot(hub: sampleHub, tab: .safety))),
       ("Settings", AnyView(Preferences())),
       ("SettingsFiles", AnyView(Preferences(tab: .files))),
       ("SettingsPrivacy", AnyView(Preferences(tab: .vault))),
@@ -661,7 +970,7 @@ enum LayoutChecks {
           rootView: view.environmentObject(model).sheetStyle())
         panelWindow.contentView = panel
         panelWindow.setContentSize(panel.fittingSize)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        RunLoop.main.run(until: Date().addingTimeInterval(name == "ImageExport" ? 1 : 0.1))
         let size = panel.fittingSize
         panelWindow.setContentSize(size)
         panel.layoutSubtreeIfNeeded()
@@ -698,6 +1007,8 @@ enum LayoutChecks {
       }
     }
     try check(oversized.isEmpty, "Oversized panels · " + oversized.joined(separator: ", "))
+    paint.sort()
+    print("Settled bitmap draw, ms · median", paint[paint.count / 2], "p95", paint[paint.count * 95 / 100])
     print("PASS \(count) rendered layouts and \(suite.count * 2) panel checks")
   }
 }

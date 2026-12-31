@@ -1,5 +1,5 @@
 # Run with the extracted preview at -Folder. Uses disposable local data only.
-param([Parameter(Mandatory=$true)][string]$Folder)
+param([Parameter(Mandatory=$true)][string]$Folder,[switch]$Codecs)
 $ErrorActionPreference = 'Stop'
 $folder = (Resolve-Path -LiteralPath $Folder).Path
 $root = Join-Path ([IO.Path]::GetTempPath()) ('floppy-test-' + [guid]::NewGuid())
@@ -9,6 +9,16 @@ try {
   New-Item -ItemType Directory -Path $root | Out-Null
   $env:LOCALAPPDATA = $root
   $env:FLOPPY_GRANT = ''
+  $priorMode=$env:ELECTRON_RUN_AS_NODE
+  try {
+    $env:ELECTRON_RUN_AS_NODE='1'
+    & "$folder\Floppy.exe" (Join-Path $PSScriptRoot 'native-win.js') $folder | Out-Host
+    if ($LASTEXITCODE) {throw 'Packaged native integration failed.'}
+    if($Codecs) {
+      & "$folder\Floppy.exe" (Join-Path $PSScriptRoot 'codecs-win.js') $folder | Out-Host
+      if ($LASTEXITCODE) {throw 'Windows HEIC or face detector test failed.'}
+    }
+  } finally {$env:ELECTRON_RUN_AS_NODE=$priorMode}
   $kit = Join-Path $PSScriptRoot '..\..\Samples\RestoreDrill\Sample.floppykit'
   $vault = Join-Path $PSScriptRoot '..\..\Samples\RestoreDrill\Vault'
   & "$folder\floppy-recover.exe" $vault $kit "$root\Restored"

@@ -63,7 +63,7 @@ extension Model {
     let stamps = Dictionary(uniqueKeysWithValues: files.map { ($0.id, $0.stamp) })
     downloadIdeas = downloadIdeas.filter { stamps[$0.key] == $0.value.file.stamp }
     let queue = files.filter { downloadIdeas[$0.id] == nil }
-    let sync = drives.filter(\.sync).map(\.url)
+    let sync = protectedLocations
     // Run one OCR or model request at a time without occupying the transfer queue.
     namingDownloads = Task(priority: .utility) {
       for file in queue {
@@ -121,6 +121,7 @@ extension Model {
     let old = observed
     let history = receipts
     let root = offlineRoot
+    let excluded = storageExclusions
     guard let db = journal else {
       polling = false
       return
@@ -135,7 +136,8 @@ extension Model {
         var review = [Item]()
         do {
           try c.tick(0, "Checking stable files")
-          let files = try job.candidates()
+          try LocalSelection.checkURL(job.location.url, excluded: excluded, directory: true)
+          let files = try job.candidates().filter { (try? LocalSelection.validate($0, excluded: excluded)) != nil }
           next = Dictionary(uniqueKeysWithValues: files.map { ($0.url, $0.stamp) })
           let stable = job.preview(files, previous: old[job.id] ?? [:], receipts: history)
           let waiting = files.count - stable.count
@@ -149,6 +151,8 @@ extension Model {
             var count = 0
             for f in stable {
               try c.tick(0, "Organizing")
+              try LocalSelection.validate(f, excluded: excluded)
+              try check(!ScanExclusions(excluded).covers(job.location.url.child(job.folder).path), "Excluded folder.")
               _ = try MoveIntent.move(f, to: job.destination(f), db: db, progress: c.tick)
               count += 1
             }
@@ -184,9 +188,13 @@ extension Model {
       confirm(
         "Move \(f.name)?",
         "From \(f.url.path) into \(job.folder) as \(job.prefix+f.name). Conflicting names are numbered.",
-        "Move")
+        "Move", cancelDefault: true)
     else { return }
+    let excluded = storageExclusions
     run("Organizing") { c, db in
+      try check(try db.entry(FolderJob.self, id: job.id)?.paused == false &&
+        !ScanExclusions(excluded).covers(job.location.url.child(job.folder).path), "Rule revoked or excluded.")
+      try LocalSelection.validate(f, excluded: excluded)
       _ = try MoveIntent.move(f, to: job.destination(f), db: db, progress: c.tick)
       return "File moved · undo in Activity"
     } done: {
@@ -211,7 +219,7 @@ struct AutomationsPage: View {
           Text("Cache cleanup").font(.headline)
           if m.cacheSchedule.enabled {
             let next = m.cacheSchedule.next.formatted(date: .abbreviated, time: .shortened)
-            Text((m.cacheSchedule.permanent == true ? "Permanent · " : "") + m.cacheSchedule.frequency.rawValue + " · " + (m.cacheSchedule.next <= Date()
+            Text((m.cacheSchedule.dryRun != false ? "Preview · " : "Go to Trash · ") + m.cacheSchedule.cadence + " · " + (m.cacheSchedule.next <= Date()
                  ? "Waiting for eligible conditions" : "Next check " + next))
               .font(.callout).foregroundStyle(.secondary)
           } else {

@@ -32,6 +32,10 @@ const scenes = {
   Automations: ['activity', 'Wind', '805509', 'ffd16f', '162d26'],
   Agents: ['workflow', 'Aurora', '036969', '69e4cc', '071b39'],
   Settings: ['settings', 'Grove', '146455', '8cebd2', '102f36'],
+  Files: ['files', 'Lake', '006551', '85e699', '04241f'],
+  Studio: ['wand-sparkles', 'Coast', '076582', '7ddaf3', '07263a'],
+  'PC care': ['heart-pulse', 'Grove', '146455', '8cebd2', '102f36'],
+  Starter: ['panels-top-left', 'Aurora', '036969', '69e4cc', '071b39'],
   Location: ['hard-drive', 'Harbor', '126185', '7bceff', '09263c'],
 }
 let state,
@@ -70,6 +74,8 @@ function btn(label, fn, ic = '', cls = '', off = false, title = '') {
     (off ? 'disabled ' : '') +
     'data-do="' +
     bind(fn) +
+    '" aria-label="' +
+    esc(label || title) +
     '" title="' +
     esc(title || label) +
     '">' +
@@ -83,6 +89,8 @@ function select(values, current, fn, id = '') {
   return (
     '<select id="' +
     id +
+    '" aria-label="' +
+    esc(id ? id.replace(/([A-Z])/g, ' $1') : values.slice(0, 3).join(', ')) +
     '" data-change="' +
     bind((x) => fn(x.value)) +
     '">' +
@@ -185,19 +193,26 @@ function fail(err) {
 function closeDialog() {
   modal.close()
   modal.innerHTML = ''
+  sweep()
 }
+modal.addEventListener('cancel', (event) => {
+  event.preventDefault()
+  closeDialog()
+})
 function panel(title, html, actions = '', width = 580) {
   modal.style.width = 'min(' + width + 'px,92vw)'
   modal.innerHTML =
-    '<div class="row spaced"><h2>' +
+    '<div class="row spaced"><h2 id="dialogTitle" tabindex="-1">' +
     esc(title) +
     '</h2>' +
     btn('', closeDialog, 'x', 'flat', false, 'Close') +
     '</div><div class="stack" style="margin-top:15px">' +
     html +
-    '<div class="error" id="problem"></div></div>' +
+    '<div class="error" role="alert" id="problem"></div></div>' +
     (actions ? '<div class="buttons">' + actions + '</div>' : '')
+  modal.setAttribute('aria-labelledby', 'dialogTitle')
   if (!modal.open) modal.showModal()
+  $('#dialogTitle').focus({ preventScroll: true })
   modal.scrollTop = 0
   icons()
   sweep()
@@ -264,18 +279,43 @@ async function explorerSelection() {
   const selection = await call('explorerSelection')
   if (!selection) return
   if (modal.open || busy) throw Error('Finish this review before sending another selection from Explorer.')
+  if (selection.quick) return showShellSelection(selection)
   organizePanel(selection.files, undefined, undefined, selection.folder)
 }
 api.on((m) => {
+  if (m.room) showPlan(m.room).catch(fail)
+  if (m.quickSelection) {
+    if (modal.open || busy) fail(Error('Finish the open review first.'))
+    else showShellSelection(m.quickSelection)
+  }
+  if (m.palette && !busy && !modal.open) palette()
+  if (m.mailExpired && modal.querySelector('[data-mail]')?.dataset.mail === m.mailExpired) {
+    closeDialog()
+    toast('Mailbox disconnected. Reconnect to review headers.')
+  }
+  if (m.locked) {
+    copiedFiles = []
+    closeDialog()
+    if (page === 'Starter') render()
+  }
   if (m.explorer) explorerSelection().catch(fail)
-  if (m.paths && !modal.open) call('files', { paths: m.paths }).then(reviewCopy).catch(fail)
+  if (m.paths && !modal.open)
+    call('selection', { paths: m.paths, quick: true }).then(showShellSelection).catch(fail)
   if (m.page) navigate(m.page)
   if (m.error) fail(Error(m.error))
   if (m.changed) cloud = null
   if (m.changed)
     refresh().then(() => {
-      if (!modal.open && ['Cloud Drive', 'Automations', 'Agents'].includes(page)) render()
+      if (!modal.open && ['Cloud Drive', 'Activity', 'Automations', 'Agents'].includes(page)) render()
     })
+  if (m.progress?.label === 'First files' && scanning && m.progress.path === pendingScan && $('#scanning')) {
+    $('#scanning').innerHTML =
+      '<p>Scanning…</p>' +
+      m.progress.items
+        .slice(0, 6)
+        .map((x) => line(esc(x.name), bytes(x.size)))
+        .join('')
+  }
   if (m.progress && busy && m.progress.label !== 'Measuring') {
     const { done, total, label } = m.progress
     toast(label + '  ' + bytes(done) + ' of ' + bytes(total), false, true)
@@ -294,16 +334,42 @@ function sidebar() {
     '</span></button>'
   const group = (heading, ...names) => '<h4>' + heading + '</h4>' + names.map((n) => item(n)).join('')
   $('aside').innerHTML =
-    '<h1>Floppy</h1><nav>' +
-    Object.keys(scenes)
-      .slice(0, 5)
-      .map((n) => item(n))
+    '<h1>Floppy</h1>' +
+    btn(
+      'Menu',
+      () =>
+        panel(
+          'Go to',
+          Object.keys(scenes)
+            .filter((x) => x !== 'Location')
+            .map((x) => btn(x, () => navigate(x), scenes[x][0]))
+            .join('') +
+            disks
+              .map((v) => btn(v.name + ' · ' + bytes(v.free) + ' free', () => selectDisk(v), 'hard-drive'))
+              .join('') +
+            state.locations.map((loc) => btn(loc.name, () => navigate('Location', loc), 'folder')).join('') +
+            btn('Connect a Drive…', connect, 'circle-plus')
+        ),
+      'menu',
+      'compactMenu'
+    ) +
+    '<span class="currentPage">' +
+    esc(page) +
+    '</span><nav aria-label="Workspaces">' +
+    item('Overview') +
+    item('Files') +
+    item('Free Up Space') +
+    item('Cloud Drive') +
+    item('Activity') +
+    '<details open><summary>This PC</summary>' +
+    disks
+      .map((v) => btn(v.name + ' · ' + bytes(v.free) + ' free', () => selectDisk(v), 'hard-drive'))
       .join('') +
-    group('Locations', 'Cloud Drive') +
     state.locations.map((loc) => item('Location', loc.name, loc)).join('') +
     btn('Connect a Drive…', connect, 'circle-plus', 'connect') +
-    group('History', 'Activity', 'Recently Deleted') +
-    group('Tools', 'Applications', 'Automations', 'Agents') +
+    '</details>' +
+    group('Review', 'Space Map', 'Organize', 'Sharing', 'Recently Deleted') +
+    group('Tools', 'Starter', 'Studio', 'PC care', 'Applications', 'Automations', 'Agents') +
     '</nav><div class="row bottom"><div class="grow">' +
     item('Settings') +
     '</div>' +
@@ -316,6 +382,8 @@ async function navigate(name, loc) {
   locationItem = loc
   stack = []
   resetBrowser()
+  if (['Files', 'Organize', 'Free Up Space'].includes(page) && scanData)
+    selected = new Set(scanData.items.filter((x) => x.selected))
   main.scrollTop = 0
   await refresh()
   render()
@@ -333,6 +401,10 @@ function render() {
   sidebar()
   main.innerHTML = {
     Overview: overview,
+    Files: fileBrowser,
+    Studio: studioPage,
+    Starter: starterPage,
+    'PC care': carePage,
     'Space Map': spaceMap,
     'Free Up Space': fileBrowser,
     Organize: fileBrowser,
@@ -350,6 +422,8 @@ function render() {
   sweep()
   if (page === 'Space Map') drawBubbles()
   if ($('#rows')) filterRows()
+  $('aside button.selected')?.setAttribute('aria-current', 'page')
+  main.setAttribute('aria-label', page)
 }
 async function measure() {
   if (measuring) return
@@ -449,7 +523,11 @@ function overview() {
     ' used</span><b>' +
     Math.round(pct) +
     '%</b></div></div>' +
+    '<div class="row wrap">' +
     btn('Scan Folder…', chooseScan, 'file-search') +
+    btn('Review plan', showPlan, 'list-checks') +
+    btn('Commands', palette, 'command') +
+    '</div>' +
     '</div><div class="row specs small"><span class="row cpu clip" title="' +
     esc(sys.cpu) +
     '">' +
@@ -605,8 +683,23 @@ async function explore(x) {
   if (page !== 'Space Map') await navigate('Space Map')
   const items =
     x.children || (x.path ? await call('drill', x) : measurement.folders.filter((f) => f.group === x.name))
-  stack.push({ ...x, items })
+  stack.push({ ...x, items, previous: mapView() })
   render()
+}
+function mapView() {
+  return {
+    query: $('#mapFilter')?.value || '',
+    scroll: $('#categories')?.parentElement.scrollTop || 0,
+    chart: $('#bubbles')?.scrollTop || 0,
+  }
+}
+function restoreMap(view) {
+  render()
+  if (!view) return
+  $('#mapFilter').value = view.query
+  $('#mapFilter').oninput()
+  $('#categories').parentElement.scrollTop = view.scroll
+  $('#bubbles').scrollTop = view.chart
 }
 function spaceMap() {
   const l = level()
@@ -616,8 +709,7 @@ function spaceMap() {
       ? btn(
           '',
           () => {
-            stack.pop()
-            render()
+            restoreMap(stack.pop().previous)
           },
           'arrow-left',
           '',
@@ -627,7 +719,16 @@ function spaceMap() {
       : icon('hard-drive')) +
     '<h2 class="clip grow">' +
     esc(l.name) +
-    '</h2><input type="search" id="mapFilter" placeholder="Filter this level" hidden>' +
+    '</h2><input type="search" id="mapFilter" placeholder="Filter this level" style="min-width:80px;width:18%">' +
+    select(
+      ['Bubbles', 'Treemap', 'Ring', 'Bars', 'List'],
+      mapMode,
+      (v) => {
+        mapMode = v
+        restoreMap(mapView())
+      },
+      'mapMode'
+    ) +
     btn('Scan coverage', coverage, 'chart-pie', 'link') +
     btn(
       measuring ? 'Measuring…' : 'Rescan',
@@ -645,7 +746,7 @@ function spaceMap() {
     bytes(sys.free) +
     ' free of ' +
     bytes(sys.total) +
-    '</small></div><div id="bubbles"></div><div class="caption small" id="caption">Select a bubble to explore</div></div><div class="card scroll"><div class="row indent spaced"><b>' +
+    '</small></div><div id="bubbles"></div><div class="caption small" id="caption">Select an item to explore</div></div><div class="card scroll"><div class="row indent spaced"><b>' +
     (stack.length ? 'Locations' : 'Categories') +
     '</b>↓ Size</div><div id="categories"></div></div></div><small>Allocated space · Some files may share blocks.</small></div>'
   )
@@ -694,7 +795,89 @@ function drawBubbles() {
       })
     const circles = shown.filter((x) => x.size).map((x) => ({ r: Math.sqrt(x.size), item: x }))
     box.innerHTML = ''
-    if (!circles.length) return
+    if (!circles.length) {
+      icons()
+      sweep()
+      return
+    }
+    box.style.overflow = ['Bars', 'List'].includes(mapMode) ? 'auto' : 'hidden'
+    if (mapMode === 'Ring') {
+      let n = 0
+      const total = circles.reduce((s, x) => s + x.item.size, 0)
+      const segments = circles.map(({ item }, i) => {
+        const start = n
+        n += (item.size / total) * 100
+        return color(item, i) + ' ' + start + '% ' + n + '%'
+      })
+      box.innerHTML =
+        '<div role="img" aria-label="Shares of visible items" style="margin:auto;width:' +
+        Math.max(0, Math.min(w, h) - 10) +
+        'px;aspect-ratio:1;border-radius:50%;mask:radial-gradient(transparent 42%,black 43%);background:conic-gradient(' +
+        segments.join(',') +
+        ')"></div>'
+      box.firstChild.onclick = (e) => {
+        const r = e.currentTarget.getBoundingClientRect()
+        const x = e.clientX - r.left - r.width / 2,
+          y = e.clientY - r.top - r.height / 2
+        if (Math.hypot(x, y) < r.width * 0.3) return
+        let at = ((Math.atan2(x, -y) / (2 * Math.PI) + 1) % 1) * total
+        const hit = circles.find(({ item }) => (at -= item.size) < 0)
+        if (hit) explore(hit.item).catch(fail)
+      }
+      icons()
+      sweep()
+      return
+    }
+    if (['Bars', 'List'].includes(mapMode)) {
+      const peak = list.reduce((n, x) => Math.max(n, x.size), 1)
+      box.innerHTML = list
+        .map(
+          (x, i) =>
+            '<button class="category" style="color:inherit" data-do="' +
+            bind(() => explore(x)) +
+            '"><span class="grow clip">' +
+            esc(x.path || x.name) +
+            (mapMode === 'Bars' ? bar((100 * x.size) / peak, color(x, i)) : '') +
+            '</span>' +
+            bytes(x.size) +
+            '</button>'
+        )
+        .join('')
+      icons()
+      sweep()
+      return
+    }
+    if (mapMode === 'Treemap') {
+      const root = d3.hierarchy({ children: circles.map((x) => x.item) }).sum((x) => x.size || 0)
+      d3.treemap().size([w, h]).padding(3)(root)
+      box.innerHTML = root
+        .leaves()
+        .map(
+          ({ x0, x1, y0, y1, data }, i) =>
+            '<button class="tile" title="' +
+            label(data) +
+            '" data-do="' +
+            bind(() => explore(data)) +
+            '" style="left:' +
+            x0 +
+            'px;top:' +
+            y0 +
+            'px;width:' +
+            (x1 - x0) +
+            'px;height:' +
+            (y1 - y0) +
+            'px;background:' +
+            color(data, i) +
+            '">' +
+            esc(data.name) +
+            '<br>' +
+            bytes(data.size) +
+            '</button>'
+        )
+        .join('')
+      sweep()
+      return
+    }
     d3.packSiblings(circles)
     const bounds = d3.packEnclose(circles),
       scale = Math.min(w - 28, h - 8) / (2 * bounds.r)

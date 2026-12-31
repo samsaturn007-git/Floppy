@@ -52,6 +52,7 @@ private func overviewHeading(_ title: String) -> some View {
 
 struct Overview: View {
   @EnvironmentObject var m: Model
+  @ObservedObject private var cloud = CloudHub.shared
   @Local private var fits = false
   @Local private var section = 0
   @AppStorage("showStorageBars") private var bars = false
@@ -62,11 +63,22 @@ struct Overview: View {
     GeometryReader { frame in
       let compact = frame.size.width < 710
       let short = frame.size.height < 638
-      let inset = max(10, min(compact ? 16 : 24, (frame.size.height - 608) / 4))
-      let spacing: CGFloat = min(compact ? 18 : 22, inset + 2)
+      let inset = max(10, min(compact ? 16 : 22, (frame.size.height - 600) / 5))
+      let spacing: CGFloat = min(compact ? 16 : 18, inset + 2)
       ScrollView {
         VStack(alignment: .leading, spacing: spacing) {
-          StorageBanner(compact: compact || frame.size.height < 596, short: short)
+          if cloud.pending > 0 || cloud.needsAttention {
+            Button {
+              m.route = .page(.cloudDrive)
+            } label: {
+              HStack {
+                Label("Cloud Drive · " + cloud.shortStatus, systemImage: "icloud.and.arrow.up").font(.headline)
+                Spacer()
+                Text("Review saves").foregroundStyle(FloppyStyle.link)
+                Image(systemName: "chevron.forward").font(.caption)
+              }.padding(12).contentShape(Rectangle())
+            }.buttonStyle(RowButton()).card()
+          }
           if attention > 0 {
             Button {
               m.route = .page(.activity)
@@ -82,7 +94,8 @@ struct Overview: View {
               }.padding(14)
             }.buttonStyle(RowButton()).card()
           }
-          let height = min(232, max(166, (frame.size.height - 610) * 0.36 + 176))
+          StorageBanner(compact: compact || short, short: short)
+          let height = min(232, max(166, (frame.size.height - 632) * 0.36 + 176))
           VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
               Picker("Overview section", selection: $section) {
@@ -110,7 +123,7 @@ struct Overview: View {
             }
           }
           quickActions(
-            compact: frame.size.width < 810 || short, showHeading: frame.size.height >= 696)
+            compact: frame.size.width < 810 || short, showHeading: frame.size.height >= 736)
           if !m.receipts.isEmpty { activity }
           if !m.drives.isEmpty { locations }
           if !m.pins.isEmpty { OfflineList() }
@@ -271,11 +284,11 @@ struct ReceiptLine: View {
             .middle)
         Text(
           r.kind + " · "
-            + (r.restored != nil
+            + (r.outputUndone != nil ? "Undone" : r.restored != nil
               ? "Restored"
               : r.trash != nil
                 ? "Sent to Trash" : r.location?.sync == true ? "Saved locally" : "Verified")
-            + " · " + bytes(r.before.size)
+            + " · " + bytes(r.after.size)
         ).foregroundStyle(.secondary)
       }
       Spacer()

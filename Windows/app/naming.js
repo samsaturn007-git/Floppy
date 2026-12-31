@@ -5,7 +5,7 @@ const fs = require('node:fs'),
   p = require('node:path')
 const { reviewedFile, info, safe, check } = require('./files')
 let pdf, core, api
-async function recognize(input, raster) {
+async function recognize(input, raster, boxes = false) {
   if (!core) {
     core = await require('./assets/tesseract-core-simd-lstm.js')({ printErr: () => {} })
     const data = fs.readFileSync(p.join(__dirname, 'assets', 'eng.traineddata.gz'))
@@ -26,7 +26,7 @@ async function recognize(input, raster) {
       core.FS.writeFile('/input', input)
       check(api.SetImageFile(1, 0) === 0, 'Unsupported image.')
     }
-    return api.GetUTF8Text()
+    return boxes ? api.GetTSVText(0) : api.GetUTF8Text()
   } finally {
     api.Clear()
     if (ptr) core._free(ptr)
@@ -91,7 +91,15 @@ async function suggest({ path, identity }) {
 }
 async function run() {
   const results = []
-  for (const file of workerData) results.push(await suggest(file))
+  for (const file of workerData.files) {
+    if (workerData.index) {
+      const id = reviewedFile(file.path, file.identity)
+      const text = await excerpt(info(file.path)).catch(() => '')
+      reviewedFile(file.path, id)
+      results.push(text.slice(0, 16000))
+    } else results.push(await suggest(file))
+  }
   parentPort.postMessage({ results })
 }
-run().catch((e) => parentPort.postMessage({ error: e.message }))
+module.exports = { recognize, excerpt }
+if (require.main === module) run().catch((e) => parentPort.postMessage({ error: e.message }))

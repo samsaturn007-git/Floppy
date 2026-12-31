@@ -7,6 +7,9 @@ import (
 	"io"
 	"os"
 	"sync"
+
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/fshttp"
 )
 
 const gameBlockSize = 1 << 20
@@ -15,8 +18,15 @@ const gameSlots = 16
 var gameStream = os.Getenv("FLOPPY_GAME_STREAM") == "1"
 var gameReads gameCache
 
+// NFS often opens a new read handle for each page-in. Streaming uses its
+// own bounded RAM pool, never the game pool or the on-disk write cache.
+var finderReads gameCache
+var finderStream = !gameStream && os.Getenv("FLOPPY_RANGE_READS") == "1" && os.Getenv("FLOPPY_STATUS_DIR") != ""
+
 type gameKey struct {
 	mount                 *VFS
+	revision              string
+	epoch                 uint64
 	path                  string
 	size, modified, start int64
 }
@@ -82,20 +92,29 @@ func (c *gameCache) block(key gameKey, fetch func([]byte, int64) (int, error)) (
 	return b.data, b.err
 }
 
-func (fh *ReadFileHandle) gameReadAt(p []byte, off int64) (int, error) {
+func (fh *ReadFileHandle) windowReadAt(p []byte, off int64) (int, error) {
 	if fh.closed {
 		return 0, ECLOSED
 	}
 	obj := fh.file.getObject()
+	if obj == nil || obj.Size() != fh.size {
+		return 0, io.ErrUnexpectedEOF
+	}
+	pool := &gameReads
 	key := gameKey{mount: fh.file.VFS(), path: fh.remote, size: fh.size,
 		modified: floppyModTime(fh.file.ctx, obj).UnixNano()}
+	if finderStream {
+		pool = &finderReads
+		key.epoch = fshttp.FloppyEpoch.Load()
+		key.revision = fs.Fingerprint(fh.file.ctx, obj, true)
+	}
 	n := 0
 	for n < len(p) {
 		if off >= fh.size {
 			return n, io.EOF
 		}
 		key.start = off - off%gameBlockSize
-		data, err := gameReads.block(key, fh.sourceReadAt)
+		data, err := pool.block(key, fh.sourceReadAt)
 		if err != nil {
 			return n, err
 		}

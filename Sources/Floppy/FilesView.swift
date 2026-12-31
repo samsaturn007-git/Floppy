@@ -23,6 +23,7 @@ struct FileBrowser: View {
     !organize && [CleanupGroup.screenshots.rawValue, CleanupGroup.recordings.rawValue].contains(filter)
   }
   @Local var tidy = false
+  @Local private var explain: Item?
   @Local var inspect: Item?
   @Local var pair = false
   @Local private var pairFiles = [Item]()
@@ -81,14 +82,16 @@ struct FileBrowser: View {
         CleanupHome { selected in
           dashboard = false
           m.fileFilter = selected
-        } folders: { insights = true }
+        } quickActions: { m.openTools([$0.url]) } folders: { insights = true }
       } else {
-        browser(compact: bounds.size.width < 660)
+        browser(compact: bounds.size.width < 660, wide: bounds.size.width >= 810)
       }
     }
     .onChange(of: m.query) { if !m.query.isEmpty { dashboard = false } }
     .onChange(of: filter) { if filter != "All" { dashboard = false } }
     .onChange(of: organize) { if !organize { dashboard = true } }
+    .sheet(item: $explain) { SystemTools(initialURL: $0.url).sheetStyle() }
+    .sheet(item: $inspect) { f in Inspector(f: f).sheetStyle() }
     .sheet(isPresented: $insights) { StorageInsights(files: m.scan.files).sheetStyle() }
     .sheet(item: $trashReview) { review in TrashReview(review: review).sheetStyle() }
   }
@@ -195,12 +198,20 @@ struct FileBrowser: View {
     let count = m.scan.files.count
     let size = m.ideas.categories.values.reduce(0, +)
     let usage = m.ideas.categories.isEmpty ? "" : " · " + bytes(size) + " on disk"
-    WorkspaceBanner(
-      identity: .page(organize ? .organize : .clean), title: m.scanTitle,
-      detail: m.folderPhase?.label
-        ?? ("\(count.formatted()) \(count == 1 ? "file" : "files")" + usage)
-    )
-    .help(root.path).padding(.horizontal, 18).padding(.top, 14)
+    HStack(spacing: 10) {
+      Tile(icon: "folder.fill", color: FloppyStyle.jade, size: 34)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(m.scanTitle).font(.title2.weight(.semibold)).lineLimit(1).truncationMode(.middle)
+          .accessibilityAddTraits(.isHeader)
+        Text(m.folderPhase?.label ?? ("\(count.formatted()) \(count == 1 ? "file" : "files")" + usage))
+          .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+      }
+      Spacer()
+      if m.scan.skipped > 0 {
+        Label("\(m.scan.skipped) skipped", systemImage: "info.circle").foregroundStyle(.secondary)
+          .help("Restricted, excluded or unsupported items are outside these totals.")
+      }
+    }.help(root.path).padding(.horizontal, 20).padding(.top, 14)
     HStack(spacing: 10) {
       HStack {
         if !organize {
@@ -248,7 +259,7 @@ struct FileBrowser: View {
     }
   }
 
-  private func browser(compact: Bool) -> some View {
+  private func browser(compact: Bool, wide: Bool) -> some View {
     VStack(alignment: .leading, spacing: 0) {
       if m.selectionRoot == nil {
         StartPanel(
@@ -274,11 +285,19 @@ struct FileBrowser: View {
         folderHeader(root, compact: compact)
         suggestion
         options
-        if captures && gallery && !results.rows.isEmpty {
-          CaptureGallery(files: results.rows).disabled(filtering)
-        } else {
-          fileTable(compact: compact)
+        let selected = wide && m.selected.count == 1 ? results.rows.first { m.selected.contains($0.id) } : nil
+        HStack(spacing: 0) {
+          if captures && gallery && !results.rows.isEmpty {
+            CaptureGallery(files: results.rows).disabled(filtering)
+          } else {
+            fileTable(compact: compact || selected != nil)
+          }
+          if let selected {
+            SelectionDetails(file: selected, inspect: { inspect = selected }, actions: { m.openTools([selected.url]) })
+              .frame(width: 278).padding(.trailing, 16).id(selected.id)
+          }
         }
+        Divider().padding(.top, 8)
         selectionBar(compact: compact)
       }
     }
@@ -313,7 +332,6 @@ struct FileBrowser: View {
         m.startScan(root)
       }
     }
-    .sheet(item: $inspect) { f in Inspector(f: f).sheetStyle() }
     .sheet(isPresented: $pair) { DuplicatePair(pair: pairFiles).sheetStyle() }
     .sheet(isPresented: $tidy) {
       if let root = m.selectionRoot { Tidy(files: m.picked, root: root).sheetStyle() }
@@ -367,8 +385,16 @@ struct FileBrowser: View {
     }.id(compact).disabled(filtering).listSurface().padding(.horizontal, 16)
       .contextMenu(forSelectionType: URL.self) { ids in
         if let u = ids.first {
+          Button("Quick Actions…", systemImage: "circle.hexagongrid") {
+            m.openTools(m.scan.files.filter { ids.contains($0.url) }.map(\.url))
+          }
           Button("Quick Look", systemImage: "eye") { Preview.shared.show(u) }
           Button("Reveal in Finder", systemImage: "folder") { reveal(u) }
+          if ids.count == 1 {
+            Button("Explain this file…", systemImage: "doc.text.magnifyingglass") {
+              explain = m.scan.files.first { $0.url == u }
+            }
+          }
           Button("Inspect", systemImage: "info.circle") {
             inspect = m.scan.files.first { $0.url == u }
           }
@@ -447,6 +473,10 @@ struct FileBrowser: View {
         }
       }
       Spacer()
+      if !picked.isEmpty {
+        Button("Quick Actions", systemImage: "circle.hexagongrid") { m.openTools(picked.map(\.url)) }
+          .labelStyle(.iconOnly).help("Quick Actions").disabled(filtering || m.busy != nil)
+      }
       if !organize && !picked.isEmpty {
         FileCleanupMenu(compact: compact).disabled(m.busy != nil || filtering)
       }
@@ -484,6 +514,47 @@ struct FileBrowser: View {
     }.padding(.horizontal, 20).padding(.vertical, 12)
   }
 }
+private struct SelectionDetails: View {
+  @EnvironmentObject var model: Model
+  let file: Item
+  let inspect, actions: () -> Void
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 12) {
+        if ["Images", "Videos"].contains(file.category), !file.linked,
+           !ScanExclusions(model.storageExclusions).covers(file.url.path) {
+          CapturePreview(file: file).accessibilityHidden(true)
+        }
+        Label(file.name, systemImage: FileGlyph.style(file.category).symbol)
+          .font(.headline).lineLimit(2).truncationMode(.middle)
+        Text(file.url.parent.path).font(.callout).foregroundStyle(.secondary)
+          .textSelection(.enabled).lineLimit(3).truncationMode(.middle).help(file.url.path)
+        Divider()
+        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
+          field("Kind", file.category)
+          field("Size", bytes(file.size))
+          field("On disk", bytes(file.allocated))
+          field("Changed", file.modified.formatted(date: .abbreviated, time: .omitted))
+          field("Last used", file.used?.formatted(date: .abbreviated, time: .omitted) ?? "Unknown")
+        }.font(.callout).monospacedDigit()
+        Divider()
+        Label(model.duplicates[file.id] != nil ? "Exact match · keep one copy" : file.recommendation,
+              systemImage: "info.circle").foregroundStyle(FloppyStyle.link)
+        HStack {
+          Button("Details", action: inspect)
+          Button("Quick Actions", action: actions)
+        }
+        Button("Reveal in Finder", systemImage: "folder") { reveal(file.url) }.buttonStyle(.link)
+      }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+    }.scrollBounceBehavior(.basedOnSize).card(14)
+  }
+
+  private func field(_ label: String, _ value: String) -> some View {
+    GridRow { Text(label).foregroundStyle(.secondary); Text(value) }.accessibilityElement(children: .combine)
+  }
+}
+
 struct CategoryBar: View {
   let groups: [String: Int64]
   @Binding var filter: String
@@ -571,8 +642,12 @@ struct Inspector: View {
           Button(loading ? "Reading…" : "Read Text", systemImage: "text.viewfinder") {
             loading = true
             Task {
-              let file = f.url
-              let text = await Task.detached { (try? Excerpts.read(file)) ?? "" }.value
+              let excluded = m.storageExclusions, file = f
+              let text = await Task.detached(priority: .utility) {
+                guard (try? LocalSelection.validate(file, excluded: excluded)) != nil,
+                      let value = try? SearchLibrary.excerpt(file), file.stamp.matches(file.url) else { return "" }
+                return String(value.prefix(600))
+              }.value
               excerpt = text.isEmpty ? "" : text
               loading = false
               noText = text.isEmpty
@@ -672,23 +747,23 @@ private struct FileCleanupMenu: View {
   @ObservedObject var hub = CloudHub.shared
   var body: some View {
     Menu {
-      let providers = hub.accounts.filter { $0.provider != .folder }
-      if providers.isEmpty {
-        Button("Connect Cloud Drive…") { m.route = .page(.cloudDrive) }
-      } else {
-        Section("Offload and Keep Finder Shortcut") {
-          ForEach(providers) { account in
-            Button(account.name + "…", systemImage: "icloud.and.arrow.up") {
-              hub.offload(m.picked, to: account, model: m)
-            }.disabled(hub.busy != nil || hub.indexing)
+      let options = hub.choices(m.picked, model: m, scope: m.roomScope, manual: true)
+      if !options.isEmpty {
+        Section("Copy or Move to Cloud") {
+          ForEach(options) { option in
+            let reason = option.reason ?? (bytes(option.available ?? 0) + " free")
+            Button(option.account.name + " · " + reason, systemImage: "icloud.and.arrow.up") {
+              hub.offload(m.picked, to: option.account, model: m)
+            }.disabled(!option.allowed)
           }
         }
       }
 
+      Button("Manage Cloud Drive…") { m.route = .page(.cloudDrive) }
     } label: {
-      Label("Offload", systemImage: "icloud.and.arrow.up")
+      Label("Cloud", systemImage: "icloud.and.arrow.up")
     }
-    .labelStyle(CompactLabel(iconOnly: compact)).fixedSize().help("Move to cloud")
-      .accessibilityLabel("Move to cloud")
+    .labelStyle(CompactLabel(iconOnly: compact)).fixedSize().help("Copy or move to cloud")
+      .accessibilityLabel("Copy or move to cloud")
   }
 }

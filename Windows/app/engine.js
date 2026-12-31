@@ -16,6 +16,9 @@ const {
   info,
   scan,
 } = require('./files')
+const scope = require('./scope'),
+  native = require('./native'),
+  library = require('./library')
 const { Vault, send, receive } = require('./crypto')
 const { root, stop } = workerData,
   db = require('./state')(root),
@@ -30,8 +33,9 @@ function progress(done, total, label) {
 }
 const settings = () => db.get('settings', 'user') || {}
 const save = (j) => db.put('activity', j)
-const job = (type, source, target) =>
+const job = (type, source, target, ref = {}) =>
   save({
+    ...ref,
     id: uid(),
     type,
     source,
@@ -69,21 +73,42 @@ function offline(file) {
     )
   )
     return
-  check(
-    list.reduce((s, x) => s + x.size, 0) + fs.statSync(file).size <= (settings().budget || 8) * 2 ** 30,
-    'Offline storage budget reached.'
-  )
   const folder = p.join(root, 'Offline')
   fs.mkdirSync(folder, { recursive: true })
-  const j = fileCopy(file, folder, 'Offline')
+  ordinary(file)
+  check(!/\.floppykit$/i.test(file), 'Store recovery kits separately.')
+  const j = run(
+    db.atomic(() => {
+      const pending = job('Offline', file, free(child(folder, p.basename(file))))
+      // This row already holds the reservation.
+      require('./pins').reserve(db, 0)
+      return pending
+    })
+  )
   fs.chmodSync(j.target, 0o444)
   return j
 }
 function snapshot(dir, options = {}) {
-  return scan(dir, { progress, exclude: [root], ...options })
+  const excluded = [root, ...(settings().exclude || [])]
+  if (!options.includeSync)
+    excluded.push(
+      ...db
+        .list('locations')
+        .filter((x) => ['Vault', 'Sync'].includes(x.type))
+        .map((x) => x.path)
+    )
+  if (!options.includeSync) check(scope.permitted(dir, db), 'Folder excluded from scans.')
+  return scan(dir, { progress, exclude: excluded, ...options })
 }
 function organize(source, folder, name, base = p.dirname(source), identity) {
   localOrganizationPath(source)
+  check(
+    scope.permitted(source, db) &&
+      !db
+        .list('keepers')
+        .some((x) => x.path.toLowerCase() === source.toLowerCase() || x.identity === identity),
+    'This file is excluded or locked.'
+  )
   const before = reviewedFile(source, identity)
   const proposed = child(base, (folder ? folder + '/' : '') + safe(name))
   localOrganizationPath(p.dirname(proposed))
@@ -94,7 +119,9 @@ function organize(source, folder, name, base = p.dirname(source), identity) {
     'Keep the original file extension.'
   )
   reviewedFile(source, before)
-  return run(job('Organize', source, target))
+  const result = run(job('Organize', source, target))
+  if (db.get('shelf', before)) db.put('shelf', { ...info(target), id: before })
+  return result
 }
 function verified(j) {
   check(
@@ -158,38 +185,52 @@ function localOrganizationPath(path) {
   check(
     !file.startsWith('\\\\') &&
       !inDir(root) &&
-      !/(?:^|[\\/])(onedrive(?: - [^\\/]*)?|dropbox|google drive|icloud drive)(?:[\\/]|$)/i.test(file) &&
+      !/(?:^|[\\/])(onedrive(?: - [^\\/]*)?|dropbox|pcloud(?: drive| sync)?|drime(?: drive| sync)?|google drive|icloud drive)(?:[\\/]|$)/i.test(
+        file
+      ) &&
       !db.list('locations').some((x) => x.type === 'Sync' && inDir(x.path)),
     'Choose local files outside synced folders and Floppy data.'
   )
 }
+function reviewedPhoto(path, identity) {
+  localOrganizationPath(path)
+  check(identity && reviewedFile(path, identity) === identity)
+  const x = info(path)
+  check(
+    ['jpg', 'jpeg', 'png'].includes(x.ext) && x.size > 0 && x.size <= 8 * 1024 * 1024,
+    'Choose a local JPEG or PNG up to 8 MB.'
+  )
+  check(
+    !db
+      .list('accounts')
+      .some(
+        (a) => a.path && !p.relative(a.path, path).startsWith('..') && !p.isAbsolute(p.relative(a.path, path))
+      ),
+    'Choose an image outside a connected folder.'
+  )
+  return x
+}
+const savedText = require('./search-index').index(db, root)
 const operations = {
-  selection: ({ paths }) => {
-    check(
-      paths.length > 0 &&
-        paths.every((path) => typeof path === 'string' && p.isAbsolute(path) && !path.startsWith('\\\\')),
-      'Choose files in one local folder.'
-    )
-    const folder = p.dirname(paths[0])
-    const seen = new Set()
-    const files = paths.map((path) => {
-      check(!p.relative(folder, p.dirname(path)), 'Choose files in one local folder.')
-      check(
-        !/^(\.floppy-|.*\.(floppykit|part|crdownload)$)/i.test(p.basename(path)),
-        'Skip recovery kits and unfinished downloads.'
-      )
-      localOrganizationPath(path)
-      const id = reviewedFile(path)
-      check(!seen.has(id), 'Choose each file once.')
-      seen.add(id)
-      return info(path)
-    })
-    return { files, folder }
-  },
+  saveText: ({ files, texts, key }) =>
+    savedText.save(files, texts, operations.origins({ items: files }), key),
+  searchText: ({ query, key }) => savedText.search(query, key),
+  clearText: () => savedText.forget(),
+  selection: (args) => require('./shell-selection').selection(args, db, root),
+  directory: ({ path }) => require('./shell-selection').directory(path, db, root),
+  makeFolder: (args) => require('./shell-selection').makeFolder(args, db, root),
+  saveDownload: (args) => require('./recovery-copy')({ db, root, progress }, args),
   state() {
     const result = { settings: settings(), unlocked: [...vaults.keys()] }
     for (const k of [
       'activity',
+      'uploads',
+      'keepers',
+      'shelf',
+      'collections',
+      'volumes',
+      'care',
+      'removal',
       'locations',
       'jobs',
       'transfers',
@@ -199,6 +240,7 @@ const operations = {
       'grants',
     ])
       result[k] = db.list(k)
+    result.placements = require('./batches').status(db, result.activity, result.uploads)
     // Deleted vault paths exist only while the corresponding vault is open.
     result.vaultDeleted = [...vaults].flatMap(([path, v]) =>
       v.items
@@ -215,7 +257,153 @@ const operations = {
     return result
   },
   settings: (x) => db.put('settings', { ...settings(), ...x, id: 'user' }),
-  scan: ({ path, drive }) => snapshot(path, { includeSync: drive }),
+  careReview({ roots, processes, level }) {
+    return require('./care').inspect({ roots, processes, level, db, progress })
+  },
+  careFiles({ entry }) {
+    return require('./care').cacheFiles(entry, db, progress)
+  },
+  project({ path, processes }) {
+    scope.protect(path, db, root)
+    const care = require('./care')
+    return { ...care.project(path, processes), storage: care.projectStorage(path, db, progress) }
+  },
+  scan({ path, drive, key }) {
+    const result = snapshot(path, {
+      includeSync: drive,
+      first: (items) => parentPort.postMessage({ progress: { label: 'First files', path, items } }),
+    })
+    if (drive) return result
+    const id = native.volume(path) + '|' + path
+    const { changes, current } = library.compare(db.get('history', id)?.entries, result.items)
+    result.changes = changes
+    db.put('history', { id, path, schema: 1, time: Date.now(), entries: current })
+    require('./search-index').reconcile(db, root, result.items, progress)
+    if (key) savedText.attach(result.items, key)
+    const selected = new Set(db.get('selection', path)?.ids)
+    const keepers = new Set(db.list('keepers').map((k) => k.path))
+    for (const item of result.items) {
+      item.selected = selected.has(item.identity)
+      item.keeper = keepers.has(item.path)
+    }
+    return result
+  },
+  remember({ path, ids }) {
+    db.put('selection', { id: path, ids })
+  },
+  forgetLibrary({ path }) {
+    savedText.forget(path)
+    for (const x of db.list('history'))
+      if (scope.inside(x.path || x.id.slice(x.id.indexOf('|') + 1), path)) db.drop('history', x.id)
+    for (const x of db.list('collections'))
+      if (scope.inside(x.path, path) || scope.inside(path, x.path)) db.drop('collections', x.id)
+    for (const x of db.list('selection')) if (scope.inside(x.id, path)) db.drop('selection', x.id)
+    for (const x of db.list('shelf')) if (scope.inside(x.path, path)) db.drop('shelf', x.id)
+    for (const x of db.list('grants'))
+      if (scope.inside(x.path, path) || scope.inside(path, x.path)) db.drop('grants', x.id)
+    operations.settings({ last: null })
+  },
+  collection({ path, name, items, remove }) {
+    if (remove) return db.drop('collections', remove)
+    scope.protect(path, db, root)
+    check(
+      name.trim() && name.length <= 80 && items.length >= 1 && items.length <= 500,
+      'Name a collection of 1–500 files.'
+    )
+    const ids = items.map((x) => {
+      check(scope.inside(x.path, path) && x.identity)
+      scope.protect(x.path, db, root)
+      return reviewedFile(x.path, x.identity)
+    })
+    return db.put('collections', { id: uid(), schema: 1, path, name, ids, time: Date.now() })
+  },
+  favoriteReview({ items, folder, moveFiles, confirmed }) {
+    const loc = db.get('locations', folder)
+    check(
+      loc?.type === 'Folder' && items.length >= 1 && items.length <= 20,
+      'Choose a connected local folder and up to 20 files.'
+    )
+    scope.protect(folder, db, root)
+    const checkFolder = () => {
+      const s = fs.statSync(ordinary(folder), { bigint: true })
+      check(s.isDirectory() && loc.identity === [s.dev, s.ino].join(':'), 'Reconnect the original folder.')
+    }
+    checkFolder()
+    const names = new Set()
+    const plan = items.map((x) => {
+      scope.protect(x.path, db, root)
+      check(x.identity && reviewedFile(x.path, x.identity) === x.identity)
+      const name = safe(p.basename(x.path))
+      const target = p.join(folder, name)
+      check(
+        !names.has(name.toLowerCase()) && !fs.existsSync(target),
+        'A name is already in use. Choose another folder or rename first.'
+      )
+      names.add(name.toLowerCase())
+      if (moveFiles)
+        check(
+          native.volume(folder) &&
+            native.volume(folder) === native.volume(x.path) &&
+            !db.list('keepers').some((k) => k.identity === x.identity),
+          'Move within one volume and keep protected files in place.'
+        )
+      return { path: x.path, identity: x.identity, target }
+    })
+    if (!confirmed) return { plan, folderId: loc.identity }
+    check(
+      confirmed.folderId === loc.identity && JSON.stringify(plan) === JSON.stringify(confirmed.plan),
+      'Review changed destinations.'
+    )
+    return plan.map((x) => {
+      progress()
+      checkFolder()
+      check(!fs.existsSync(x.target))
+      reviewedFile(x.path, x.identity)
+      if (moveFiles) return organize(x.path, '', p.basename(x.path), folder, x.identity)
+      return run(job('Copy', x.path, x.target))
+    })
+  },
+  shelf({ items, remove }) {
+    if (remove) return db.drop('shelf', remove)
+    for (const x of items) {
+      scope.protect(x.path, db, root)
+      reviewedFile(x.path, x.identity)
+      db.put('shelf', { ...info(x.path), id: x.identity })
+    }
+  },
+  lockKeeper({ path, identity, hash, unlock, replace }) {
+    if (unlock) {
+      db.drop('keepers', hash)
+      return
+    }
+    return require('./search-index').lockKeeper(db, root, { path, identity, hash, replace }, progress)
+  },
+  placementFiles({ items }) {
+    const files = []
+    for (const x of items)
+      try {
+        files.push(scope.placement(x, db, root))
+      } catch {}
+    return files
+  },
+  origins({ items }) {
+    return items.map((x) => {
+      try {
+        scope.protect(x.path, db, root)
+        reviewedFile(x.path, x.identity)
+        if (process.platform === 'win32') {
+          const fd = fs.openSync(x.path + ':Zone.Identifier', 'r')
+          try {
+            const b = Buffer.alloc(8192)
+            return library.origin(b.toString('utf8', 0, fs.readSync(fd, b)))
+          } finally {
+            fs.closeSync(fd)
+          }
+        }
+      } catch {}
+      return 'unknown'
+    })
+  },
   disk: ({ path }) => snapshot(path, { disk: true }),
   drill: ({ path }) => {
     ordinary(path)
@@ -236,6 +424,38 @@ const operations = {
     return items.sort((a, b) => b.size - a.size)
   },
   inspect: ({ path }) => inspect(path),
+  photoInput({ path, identity }) {
+    const x = reviewedPhoto(path, identity)
+    const fd = fs.openSync(path, 'r')
+    try {
+      const data = require('./files').read(fd, x.size)
+      reviewedFile(path, identity)
+      return data
+    } finally {
+      fs.closeSync(fd)
+    }
+  },
+  exportImage({ path, identity, limit, buffer }) {
+    reviewedPhoto(path, identity)
+    const data = Buffer.from(buffer)
+    check(
+      [100000, 500000, 1000000, 2000000].includes(limit) &&
+        data.length <= limit &&
+        require('./image-export').staticPhoto(data, 'jpg') &&
+        data.readUInt16BE(data.length - 2) === 0xffd9,
+      'Invalid JPEG or file size limit exceeded.'
+    )
+    const { staged, write } = require('./files')
+    const output = free(p.join(p.dirname(path), safe(p.parse(path).name.slice(0, 60) + ' - Fitted.jpg')))
+    return staged(
+      output,
+      (fd) => {
+        write(fd, data)
+        reviewedFile(path, identity)
+      },
+      require('node:crypto').hash('sha256', data)
+    )
+  },
   files: ({ paths }) =>
     paths.flatMap((path) =>
       fs.lstatSync(path).isDirectory() ? snapshot(path).items : [info(ordinary(path))]
@@ -259,7 +479,10 @@ const operations = {
           if (!hashes.has(hash)) hashes.set(hash, [])
           hashes.get(hash).push({ ...x, hash })
         }
-    return [...hashes.values()].filter((g) => g.length > 1)
+    return [...hashes.values()]
+      .filter((g) => g.length > 1)
+      .map((g) => g.filter((x, i) => !i || require('./files').equalBytes(x.path, g[0].path, progress)))
+      .filter((g) => g.length > 1)
   },
   connect: ({ path, type, kit }) => {
     if (type === 'New Vault') {
@@ -319,6 +542,12 @@ const operations = {
       else v.update(id, action)
     }
   },
+  plannedCopy({ file, folder, folderId, batch, entry }) {
+    const s = fs.statSync(ordinary(folder), { bigint: true })
+    check(folderId === [s.dev, s.ino].join(':') && p.dirname(file.to) === folder && !fs.existsSync(file.to))
+    reviewedFile(file.path, file.identity)
+    return run(job('Copy', file.path, file.to, { batch, entry }))
+  },
   copy: ({ paths, folder, base, identities }) => {
     const loc = db.get('locations', folder)
     if (loc) {
@@ -349,21 +578,26 @@ const operations = {
     const j = db.get('activity', id)
     check(j.type === 'Offline' && !j.removed)
     verified(j)
-    check(
-      stamp(j.source) === j.identity && digest(j.source, progress) === j.hash,
-      'Original changed or missing.'
-    )
+    if (!j.pin)
+      check(
+        stamp(j.source) === j.identity && digest(j.source, progress) === j.hash,
+        'Original changed or missing.'
+      )
     return { ...j, snapshotIdentity: reviewedFile(j.target) }
   },
   resume: ({ id }) => {
     const j = db.get('activity', id)
     check(j.pending)
+    if (j.type === 'Offline') db.atomic(() => require('./pins').reserve(db, 0))
     if (fs.existsSync(j.target) && j.hash && digest(j.target, progress) === j.hash) {
+      if (j.type === 'Offline') fs.chmodSync(j.target, 0o444)
       if (['Organize', 'Undo'].includes(j.type))
         check(!fs.existsSync(j.source), 'Both paths exist. Review them manually.')
       return save({ ...j, pending: false })
     }
-    return run(j)
+    const result = run(j)
+    if (j.type === 'Offline') fs.chmodSync(j.target, 0o444)
+    return result
   },
   forget: ({ id }) => {
     check(db.get('activity', id).pending)
@@ -412,7 +646,13 @@ const operations = {
     const j = db.get('activity', id)
     check(j.type === 'Organize' && !j.undone)
     verified(j)
+    check(
+      j.identity === reviewedFile(j.target, j.identity) &&
+        !db.list('keepers').some((x) => x.identity === j.identity),
+      'This file has changed or is protected.'
+    )
     run(job('Undo', j.target, j.source))
+    if (db.get('shelf', j.identity)) db.put('shelf', { ...info(j.source), id: j.identity })
     save({ ...j, undone: true })
   },
   trashCheck: ({ path, expected, reviewed }) => {
@@ -430,6 +670,14 @@ const operations = {
     }
   },
   record: save,
+  cacheExport({ path, folder, identity, name }) {
+    const cache = p.join(root, 'Cache')
+    const item = require('./cloud')
+      .cached(cache)
+      .items.find((x) => x.path === path && x.identity === identity)
+    check(item, 'This edit is partial or changed. Preserve the cache.')
+    return fileCopy(item.path, folder, 'Recovered edit', p.basename(item.name))
+  },
   send: ({ path, folder }) => send(path, folder, progress),
   receive: ({ path, folder, code }) => receive(path, folder, code, progress),
   addJob: (j) => {

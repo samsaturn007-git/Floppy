@@ -4,20 +4,24 @@ const fs = require('fs'),
 async function plugin(folder, dir, portable, ps) {
   const dest = free(p.join(ordinary(folder), 'Floppy Local Plugin'))
   check(
-    !/(?:^|[\\/])(OneDrive|Dropbox|iCloud Drive|Google Drive)/i.test(folder),
+    !/(?:^|[\\/])(OneDrive|Dropbox|pCloud(?: Drive| Sync)?|Drime(?: Drive| Sync)?|iCloud Drive|Google Drive)/i.test(
+      folder
+    ),
     'Choose a folder outside synced storage.'
   )
   const exe = p.join(dir, 'floppy-agent.exe')
   check(fs.existsSync(exe), 'Use the packaged Windows application.')
   const plugin = portable ? '' : 'plugins/floppy/'
-  const root = portable ? fs.mkdtempSync(p.join(require('os').tmpdir(), 'Floppy-plugin-')) : dest
+  const root = portable
+    ? fs.mkdtempSync(p.join(fs.realpathSync.native(require('os').tmpdir()), 'Floppy-plugin-'))
+    : dest
   if (!portable) fs.mkdirSync(root)
   const json = (file, value) =>
     fs.writeFileSync(child(root, file), JSON.stringify(value, null, 2), { flag: 'wx' })
   try {
     json(plugin + '.codex-plugin/plugin.json', {
       name: 'floppy',
-      version: '1.0.0',
+      version: require('../package.json').version,
       mcpServers: './.mcp.json',
       description: 'Review file details and propose moves. Approve each change in Floppy.',
     })
@@ -55,7 +59,23 @@ async function plugin(folder, dir, portable, ps) {
         check(fs.lstatSync(source).isFile())
         fs.copyFileSync(source, child(root, name))
       }
-      for (const name of ['agent.js', 'files.js', 'state.js'])
+      json('resources/app/package.json', {
+        name: 'floppy-agent',
+        version: require('../package.json').version,
+      })
+      for (const name of [
+        'agent.js',
+        'files.js',
+        'state.js',
+        'scope.js',
+        'native.js',
+        'space-plan.js',
+        'assets/koffi/index.js',
+        'assets/koffi/indirect.js',
+        'assets/koffi/LICENSE.txt',
+        'assets/koffi/package.json',
+        'assets/koffi/build/koffi/win32_x64/koffi.node',
+      ])
         fs.copyFileSync(p.join(__dirname, name), child(root, 'resources/app/app/' + name))
       const output = free(dest + '.zip')
       await ps('zip', { path: root, output })

@@ -5,7 +5,7 @@ const {resolve} = require('node:path')
 const assert = require('node:assert/strict')
 const site = name => pathToFileURL(resolve(__dirname,'../Website', name+'.html')).href
 async function main() {
-  const browser = await chromium.launch({channel:'chrome',headless:true})
+  const browser = await chromium.launch({channel:'chrome',executablePath:process.env.FLOPPY_TEST_CHROME || undefined,headless:true})
   try {
     for(const [width,height,colorScheme] of [[1260,950,'light'],[375,812,'dark']]) {
       const page = await browser.newPage({viewport:{width,height},colorScheme})
@@ -83,7 +83,10 @@ async function main() {
       await page.locator('#filter').fill('unavailable-topic')
       await verify('#count','No matching guides')
       await page.locator('#filter').clear()
-      assert.equal(await page.locator('details:visible').count(),21)
+      const topics = await page.evaluate(() => floppyGuides.map(guide => guide.id))
+      assert.equal(await page.locator('details:visible').count(),topics.length)
+      for (const id of ['room','recovery','find','studio','privacy','pilot']) assert(topics.includes(id))
+      await verify('#automation','Dry run only')
       await fit()
       assert.deepEqual(issues,[])
       console.log('PASS demo review, protection, recovery, cache disposal, reset and guide search at',width,colorScheme)

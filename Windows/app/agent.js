@@ -3,12 +3,15 @@ const fs = require('fs'),
   crypto = require('crypto'),
   readline = require('readline')
 const { check, uid, scan, stamp, ordinary } = require('./files')
-const db = require('./state')(p.join(process.env.LOCALAPPDATA, 'Floppy'))
+const root = p.join(process.env.LOCALAPPDATA, 'Floppy')
+const db = require('./state')(root)
 const desktop = process.argv[2] === '--desktop-plugin'
 let session,
   until = 0
 const grantID = desktop ? 'desktop' : crypto.hash('sha256', process.env.FLOPPY_GRANT || '')
 const candidates = new Map()
+const { permitted, inside, protect } = require('./scope')
+let priorScope
 const tools = [
   'scan',
   'list_candidates',
@@ -24,7 +27,7 @@ function invoke(method, params = {}) {
     return {
       protocolVersion: params.protocolVersion || '2025-03-26',
       capabilities: { tools: {} },
-      serverInfo: { name: 'floppy', version: '1.0.0' },
+      serverInfo: { name: 'floppy', version: require('../package.json').version },
     }
   if (method === 'ping') return {}
   if (method === 'tools/list')
@@ -82,12 +85,26 @@ function invoke(method, params = {}) {
       (!desktop || (session === latest.session && Date.now() < until))
     )
   }
-  check(valid())
+  check(valid() && permitted(g.path, db))
+  protect(g.path, db, root)
+  const excluded = [
+    root,
+    ...(db.get('settings', 'user')?.exclude || []),
+    ...db
+      .list('locations')
+      .filter((x) => ['Sync', 'Vault'].includes(x.type))
+      .map((x) => x.path),
+  ]
+  const scope = JSON.stringify([g.session, g.path, g.folder, g.names, excluded])
+  if (scope !== priorScope) {
+    candidates.clear()
+    priorScope = scope
+  }
   let value
   if (name === 'scan' || name === 'list_candidates') {
     if (name === 'scan') {
       candidates.clear()
-      for (const x of scan(g.path)
+      for (const x of scan(g.path, { exclude: excluded })
         .items.sort((a, b) => b.size - a.size)
         .filter((x) => fs.lstatSync(x.path).nlink === 1)
         .slice(0, 500))
@@ -101,12 +118,15 @@ function invoke(method, params = {}) {
       check(prior?.grant === grantID && prior.receipt, 'No matching approved action.')
       x = prior
     } else {
-      check(x && stamp(ordinary(x.path)) === x.identity, 'Rescan first.')
+      check(
+        x && inside(x.path, g.path) && permitted(x.path, db) && stamp(ordinary(x.path)) === x.identity,
+        'Rescan first.'
+      )
     }
     if (name === 'propose_offload') check(g.folder, 'No copy destination.')
     check(
       db.list('requests').filter((x) => x.grant === grantID && !x.status && x.expires > Date.now()).length <
-        50,
+        20,
       'Review pending requests first.'
     )
     check(valid())
@@ -127,24 +147,52 @@ function invoke(method, params = {}) {
   check(valid())
   return { content: [{ type: 'text', text: JSON.stringify(value) }] }
 }
-readline.createInterface({ input: process.stdin }).on('line', (line) => {
-  let id = null
+if (process.argv[2] === '--preview') {
   try {
-    check(line.length <= 65536)
-    const msg = JSON.parse(line.replace(/^\uFEFF/, ''))
-    if (msg.id === undefined) return
-    id = msg.id
-    console.log(JSON.stringify({ jsonrpc: '2.0', id, result: invoke(msg.method, msg.params) }))
-  } catch {
-    console.log(
-      JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        error: {
-          code: -32602,
-          message: 'Request denied or invalid. Check grant, candidate and approval status.',
-        },
+    const rows = JSON.parse(invoke('tools/call', { name: 'scan' }).content[0].text)
+      .slice(0, 20)
+      .map((x) => {
+        if (x.name) x.proposedFolder = candidates.get(x.id).kind
+        return x
       })
+    console.log(
+      process.argv.includes('--json')
+        ? JSON.stringify(rows)
+        : rows
+            .map(
+              (x) =>
+                (x.name || x.id) +
+                ' · ' +
+                x.bytes +
+                ' bytes' +
+                (x.proposedFolder ? ' → ' + x.proposedFolder : '')
+            )
+            .join('\n')
     )
+  } catch {
+    console.error('Preview denied. Check the current grant.')
+    process.exitCode = 1
   }
-})
+  db.close()
+} else
+  readline.createInterface({ input: process.stdin }).on('line', (line) => {
+    let id = null
+    try {
+      check(line.length <= 65536)
+      const msg = JSON.parse(line.replace(/^\uFEFF/, ''))
+      if (msg.id === undefined) return
+      id = msg.id
+      console.log(JSON.stringify({ jsonrpc: '2.0', id, result: invoke(msg.method, msg.params) }))
+    } catch {
+      console.log(
+        JSON.stringify({
+          jsonrpc: '2.0',
+          id,
+          error: {
+            code: -32602,
+            message: 'Request denied or invalid. Check grant, candidate and approval status.',
+          },
+        })
+      )
+    }
+  })

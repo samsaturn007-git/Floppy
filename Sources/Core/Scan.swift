@@ -139,11 +139,27 @@ public struct Scan {
       .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
     ]
     let exclusions = ScanExclusions(excludedFolders)
+    let resourceKeys = Set(keys)
     for root in roots {
+      try Task.checkCancellation()
       if !excludedFolders.isEmpty && (exclusions.covers(root.standardizedFileURL.path)
         || exclusions.covers(root.resolvingSymlinksInPath().standardizedFileURL.path)) {
         result.skipped += 1
         continue
+      }
+      // A single file or a separately selected subtree must satisfy the same
+      // local-only rules as an entry reached through a directory scan.
+      if localOnly {
+        var info = stat()
+        let path = root.resolvingSymlinksInPath()
+        guard lstat(root.path, &info) == 0, info.st_flags & UInt32(SF_DATALESS) == 0,
+              info.st_mode & S_IFMT != S_IFLNK, !root.isSync, !path.isSync,
+              !skipDependencies || !path.pathComponents.contains("node_modules"),
+              let values = try? root.resourceValues(forKeys: [.volumeIsLocalKey, .isUbiquitousItemKey]),
+              values.volumeIsLocal == true, values.isUbiquitousItem != true else {
+          result.skipped += 1
+          continue
+        }
       }
       if root.pathExtension.lowercased() == "floppykit" || root.inVault
         || (try? root.resourceValues(forKeys: [.isPackageKey]).isPackage) == true
@@ -152,7 +168,7 @@ public struct Scan {
         continue
       }
       if (try? Stamp(root)) != nil {
-        let v = try root.resourceValues(forKeys: Set(keys))
+        let v = try root.resourceValues(forKeys: resourceKeys)
         if v.isAliasFile == true
           || (v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded)
         {
@@ -182,7 +198,7 @@ public struct Scan {
       for case let url as URL in enumerator {
         if Task.isCancelled { throw CancellationError() }
         do {
-          let v = try url.resourceValues(forKeys: Set(keys))
+          let v = try url.resourceValues(forKeys: resourceKeys)
           if localOnly {
             var info = stat()
             if lstat(url.path, &info) != 0 || info.st_dev != device
@@ -202,9 +218,13 @@ public struct Scan {
             result.skipped += 1
             continue
           }
+          if !excludedFolders.isEmpty && exclusions.matches(url.standardizedFileURL.path) {
+            if v.isDirectory == true { enumerator.skipDescendants() }
+            result.skipped += 1
+            continue
+          }
           if v.isDirectory == true {
-            if (!excludedFolders.isEmpty && exclusions.matches(url.standardizedFileURL.path))
-              || url.child(Vault.header).exists
+            if url.child(Vault.header).exists
               || ["MobileSync", "Mail", "Messages", "Containers", "Group Containers"].contains(
                 url.name)
             {
@@ -280,4 +300,21 @@ public func relocate(
   try publish(source, dest)
   return Receipt(
     source: source, target: dest, before: item.stamp, after: try Stamp(dest), hash: h, kind: kind)
+}
+
+// The app and the stdio helper consult the same persisted folder exclusions.
+public struct ScanOptions: Codable, Identifiable {
+  public var id = UUID()
+  public var compareLocal: Bool
+  public var minimumMB: Int?
+  public var excluded: Set<String>
+  public init(compareLocal: Bool = false, minimumMB: Int? = nil, excluded: Set<String> = []) {
+    self.compareLocal = compareLocal
+    self.minimumMB = minimumMB
+    self.excluded = excluded
+  }
+  public var minimumBytes: Int64 { Int64(min(100, max(0, minimumMB ?? 0))) * 1_000_000 }
+  public func excludes(_ url: URL) -> Bool {
+    ScanExclusions(excluded).covers(url.standardizedFileURL.path)
+  }
 }

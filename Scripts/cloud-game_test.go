@@ -48,3 +48,26 @@ func TestFloppyGameBlocks(t *testing.T) {
 		t.Fatal("failed to retry", err)
 	}
 }
+
+func TestFloppyGameFinderVersion(t *testing.T) {
+	var pool gameCache
+	var calls int
+	fetch := func(p []byte, off int64) (int, error) { calls++; p[0] = byte(calls); return 1, nil }
+	key := gameKey{path: "Account/media", revision: "revA", size: 1}
+	for i := 1; i <= 4; i++ {
+		for range 10 {
+			b, err := pool.block(key, fetch)
+			if err != nil || len(b) != 1 || int(b[0]) != i {
+				t.Fatal("wrong window", i, b, err)
+			}
+		}
+		switch i {
+		case 1:
+			key.revision = "revB"
+		case 2:
+			key.path = "Other/media"
+		case 3:
+			key.epoch++
+		}
+	}
+}

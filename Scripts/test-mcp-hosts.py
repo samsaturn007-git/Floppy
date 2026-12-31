@@ -27,7 +27,12 @@ import Foundation
 let base = URL(fileURLWithPath: fm.currentDirectoryPath)
 let root = base.child("Downloads")
 let db = try Journal(base.child("State"))
-if CommandLine.arguments.count == 3 {
+if CommandLine.arguments.last == "exclude" {
+  try db.save(ScanOptions(excluded: [root.child("Sample.txt").path]))
+} else if CommandLine.arguments.last == "reset" {
+  for option in try db.load(ScanOptions.self) { try db.remove(option.id) }
+  try check(try db.load(AgentProposal.self).isEmpty, "Stale proposal was persisted")
+} else if CommandLine.arguments.count == 3 {
   try DesktopCatalog.export(to:base.child("Floppy Plugin"), agent:URL(fileURLWithPath:CommandLine.arguments[2]))
 } else if CommandLine.arguments.count == 1 {
   try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -65,12 +70,15 @@ if CommandLine.arguments.count == 3 {
         return sp.Popen(['codex','app-server'],env=env,cwd=work,text=True,stdin=sp.PIPE,stdout=sp.PIPE,
                     stderr=sp.DEVNULL,start_new_session=True)
     host = start_host()
-    def rpc(method,params):
+    def rpc(method,params,*,expected_error=None):
         host.stdin.write(json.dumps(dict(id=1,method=method,params=params))+'\n')
         host.stdin.flush()
         for line in host.stdout:
             reply=json.loads(line)
             if reply.get('id')==1 and 'method' not in reply:
+                if expected_error is not None:
+                    assert reply.get('error',{}).get('code') == expected_error, 'Expected a rejected request'
+                    return reply['error']
                 if 'error' in reply: raise RuntimeError(str(reply['error']).replace(token,'[redacted]')[:240])
                 return reply['result']
         raise RuntimeError("Codex app server exited")
@@ -102,6 +110,15 @@ if CommandLine.arguments.count == 3 {
         files=call("scan")
         assert len(files)==1 and set(files[0])=={'id','bytes'} and files==call("list_candidates")
         original=root/'Downloads/Sample.txt'
+        sp.run([fixture,'exclude'],cwd=root,check=True)
+        stale=rpc('mcpServer/tool/call',dict(threadId=thread,server='floppy',tool='propose_trash',
+                                            arguments={'id':files[0]['id']}),expected_error=-32602)
+        assert stale['message']=='Invalid, expired or unavailable request. Check access in Floppy.'
+        assert original.exists() and call("list_candidates")==[]
+        sp.run([fixture,'reset'],cwd=root,check=True)
+        files=call("scan")
+        assert len(files)==1
+        print("PASS updated exclusions invalidated file IDs before a Trash proposal could be queued")
         request=call('propose_organization',id=files[0]['id'])
         assert original.exists()
         sp.run([fixture,request['proposal']],cwd=root,check=True)

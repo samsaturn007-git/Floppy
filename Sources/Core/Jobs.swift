@@ -135,6 +135,17 @@ public struct FolderJob: Identifiable, Codable {
 public struct MoveIntent: Identifiable, Codable {
   public var id = UUID()
   public let source: URL, target: URL, stamp: Stamp, hash: String, kind: String
+  private var originalParent: String?
+  private var batch: UUID?
+  private func commit(_ r: Receipt, db: Journal) throws {
+    var result = r
+    result.originalParent = originalParent
+    result.batch = batch
+    try db.transaction {
+      try db.save(result)
+      try ShelfEntry.follow(result, db: db)
+    }
+  }
   public func reconcile(_ db: Journal) throws {
     if stamp.matches(source) && !target.exists {
       try db.remove(id)
@@ -150,10 +161,10 @@ public struct MoveIntent: Identifiable, Codable {
     var r = Receipt(
       source: source, target: target, before: stamp, after: next, hash: hash, kind: kind)
     r.id = id
-    try db.save(r)
+    try commit(r, db: db)
   }
   public static func move(
-    _ f: Item, to dest: URL, db: Journal, kind: String = "Organize", exact: Bool = false,
+    _ f: Item, to dest: URL, db: Journal, kind: String = "Organize", exact: Bool = false, batch: UUID? = nil,
     progress: ProgressHandler
   ) throws -> Receipt {
     let target = exact ? dest : dest.vacant()
@@ -161,18 +172,24 @@ public struct MoveIntent: Identifiable, Codable {
     try check(
       !f.linked && !target.parent.inVault && f.stamp.matches(f.url),
       "File linked, changed or target inside a vault.")
+    let original = try Location.fingerprint(f.url.parent)
+    let destination = try Location.fingerprint(target.parent)
     let h = try digest(f.url, progress: progress)
-    let job = MoveIntent(source: f.url, target: target, stamp: f.stamp, hash: h, kind: kind)
+    var job = MoveIntent(source: f.url, target: target, stamp: f.stamp, hash: h, kind: kind)
+    job.originalParent = original
+    job.batch = batch
     try db.save(job)
     try progress(f.size, "Moving")
-    try check(f.stamp.matches(f.url), "Changed during move. Review the file.")
+    try check(try f.stamp.matches(f.url) && Location.fingerprint(f.url.parent) == original && Location.fingerprint(target.parent) == destination, "Changed during move. Review the file.")
     try publish(f.url, target)
     let final = try Stamp(target)
     try check(final.key == f.stamp.key, "Moved item changed before commit.")
     var r = Receipt(
       source: f.url, target: target, before: f.stamp, after: final, hash: h, kind: kind)
     r.id = job.id
-    try db.save(r)
+    r.originalParent = original
+    r.batch = batch
+    try job.commit(r, db: db)
     return r
   }
 }

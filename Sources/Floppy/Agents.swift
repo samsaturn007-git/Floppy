@@ -90,7 +90,10 @@ struct AgentAccess: View {
             WorkspacePath(title: "Folder", path: g.root.url.path)
             Label((g.names ? "Includes filenames" : "File IDs and sizes") + (g.cleanupDetails == true ? " · Cleanup details" : ""), systemImage: "eye")
               .font(.callout).foregroundStyle(FloppyStyle.muted)
-            if g.desktopPlugin == true { DesktopPluginExport() }
+            if let expires = g.expires {
+              Text(g.active ? "Expires " + expires.formatted() : "Expired · revoke to replace").font(.caption)
+            }
+            if g.desktopPlugin == true && g.active { DesktopPluginExport() }
           }.padding(8)
         }
         Section("Requests and local history") {
@@ -113,7 +116,7 @@ struct AgentAccess: View {
               WorkspacePath(title: "From", path: p.source.path, query: m.query)
               WorkspacePath(title: "To", path: p.target.path, query: m.query)
               if let keeper = p.keeper { WorkspacePath(title: "Keep", path: keeper.path) }
-              let expired = p.status == "Pending" && !p.awaitingApproval()
+              let expired = p.status == "Pending" && (!p.awaitingApproval() || !grants.contains { $0.id == p.client && $0.active })
               Text(
                 bytes(p.stamp.size) + " · " + p.stamp.date.formatted() + " · "
                   + (expired ? "Expired" : p.status)
@@ -148,7 +151,7 @@ struct AgentAccess: View {
                         trash
                           ? "\(p.source.path)\nNo backup will be made. Restore before emptying Trash."
                           : "\(p.source.path) → \(p.target.path)",
-                        trash ? "Move to Trash" : "Approve", destructive: trash)
+                        trash ? "Move to Trash" : "Approve", destructive: trash, cancelDefault: true)
                     else { return }
                     m.run("Applying proposal") { c, db in
                       try p.approve(db, progress: c.tick)
@@ -211,6 +214,7 @@ struct AgentSetup: View {
   @EnvironmentObject var m: Model
   @Environment(\.dismiss) var dismiss
   @Local var client = ""
+  @Local var lifetime = 900
   @Local var root: URL?
   @Local var names = false
   @Local var details = false
@@ -256,6 +260,11 @@ struct AgentSetup: View {
               Text(d.title).tag(Optional(d.id))
             }
           }
+          Picker("Grant expires", selection: $lifetime) {
+            Text("15 minutes").tag(900)
+            Text("1 day").tag(86400)
+            Text("7 days").tag(604800)
+          }
           Toggle("Allow filenames", isOn: $names)
           Toggle("Share types, dates and exact matches", isOn: $details)
           if details {
@@ -293,7 +302,8 @@ struct AgentSetup: View {
               let grant = try AgentGrant(
                 name: desktop ? "Desktop plugin" : client, root: root,
                 destination: m.drives.first { $0.id == target },
-                token: token, names: names, desktopPlugin: desktop, cleanupDetails: details)
+                token: token, names: names, desktopPlugin: desktop, cleanupDetails: details,
+                expires: Date().addingTimeInterval(TimeInterval(lifetime)))
               let tool = Bundle.main.executableURL!.parent.child("floppy-agent")
               try check(tool.exists, "Use the packaged build to configure a client.")
               if desktop {

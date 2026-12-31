@@ -27,6 +27,8 @@ class Drive(BaseHTTPRequestHandler):
     errors = []
 
     def log_request(self, code, size=None):
+        if int(code) == 403 and self.offline.with_suffix(".denied").exists():
+            return
         if int(code) >= 400:
             self.errors.append((self.command, urlsplit(self.path).path, code))
 
@@ -98,6 +100,8 @@ class Drive(BaseHTTPRequestHandler):
                 events.append(dict(fileId='original', file=self.metadata()))
             return self.reply(dict(changes=events, newStartPageToken='2'))
         if path == 'files':
+            if self.offline.with_suffix(".denied").exists():
+                return self.send_error(403)
             if self.offline.exists():
                 Drive.content = b'rival'
                 # Reproduce a stalled connection (including a queued token
@@ -108,6 +112,13 @@ class Drive(BaseHTTPRequestHandler):
                 self.close_connection = True
                 return
             term = query.get('q', [''])[0]
+            if "'cancel' in parents" in term:
+                sleep(5)
+                try:
+                    self.reply(dict(files=[]))
+                except OSError:
+                    pass
+                return
             if "'slow' in parents" in term:
                 Drive.slow_requests += 1
                 sleep(6)
@@ -126,7 +137,7 @@ class Drive(BaseHTTPRequestHandler):
                 return self.reply(result)
             folders = [dict(id=key, name=key, parents=['root-id'],
                             mimeType='application/vnd.google-apps.folder',
-                            modifiedTime='2025-12-01T12:00:00.000Z') for key in [*self.sizes, 'slow']]
+                            modifiedTime='2025-12-01T12:00:00.000Z') for key in [*self.sizes, 'slow', 'cancel']]
             files = [self.metadata()] + folders + [record for record, _ in self.created.values()]
             if 'name=' in term:
                 files = [f for f in files if "name='%s'" % f['name'] in term]

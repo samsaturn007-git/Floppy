@@ -6,6 +6,7 @@ package nfs
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"github.com/rclone/rclone/fs/fshttp"
 	"os"
 	"sync"
 	"time"
@@ -22,6 +23,7 @@ type floppyPages struct {
 	lock   sync.Mutex
 	recent []floppyPage
 	count  int
+	epoch  uint64
 }
 
 type floppyPage struct {
@@ -68,6 +70,11 @@ func (p *floppyPages) VerifierFor(path string, entries []os.FileInfo) uint64 {
 	}
 	p.lock.Lock()
 	defer p.lock.Unlock()
+	if epoch := fshttp.FloppyEpoch.Load(); epoch != p.epoch {
+		p.recent = nil
+		p.count = 0
+		p.epoch = epoch
+	}
 	for i, previous := range p.recent {
 		if previous.path == path && previous.verifier == verifier {
 			p.drop(i)
@@ -93,6 +100,11 @@ func (p *floppyPages) drop(i int) {
 func (p *floppyPages) DataForVerifier(path string, verifier uint64) []os.FileInfo {
 	p.lock.Lock()
 	defer p.lock.Unlock()
+	if epoch := fshttp.FloppyEpoch.Load(); epoch != p.epoch {
+		p.recent = nil
+		p.count = 0
+		p.epoch = epoch
+	}
 	for i := len(p.recent) - 1; i >= 0; i-- {
 		page := p.recent[i]
 		if time.Now().After(page.until) {

@@ -81,3 +81,33 @@ enum SpacePacking {
     return result
   }
 }
+
+/// Recursively bisect the longer axis close to half the total allocation.
+/// Preserve the input indices so a tile and the corresponding list row agree.
+enum Treemap {
+  static func frames(_ sizes: [Int64], in canvas: CGSize) -> [CGRect] {
+    var frames = Array(repeating: CGRect.zero, count: sizes.count)
+    guard canvas.width > 0, canvas.height > 0 else { return frames }
+    let indices = sizes.indices.filter { sizes[$0] > 0 }
+    func place(_ group: ArraySlice<Int>, _ box: CGRect) {
+      guard let first = group.first else { return }
+      if group.count == 1 { frames[first] = box; return }
+      let sum = group.reduce(0.0) { $0 + Double(sizes[$1]) }
+      var weight = Double(sizes[first])
+      var cut = group.startIndex + 1
+      while cut < group.endIndex - 1 {
+        let next = weight + Double(sizes[group[cut]])
+        if abs(sum / 2 - next) >= abs(sum / 2 - weight) { break }
+        weight = next
+        cut += 1
+      }
+      let wide = box.width >= box.height
+      let (a, b) = box.divided(atDistance: (wide ? box.width : box.height) * (weight / sum),
+                               from: wide ? .minXEdge : .minYEdge)
+      place(group[..<cut], a)
+      place(group[cut...], b)
+    }
+    place(indices[...], CGRect(origin: .zero, size: canvas))
+    return frames
+  }
+}

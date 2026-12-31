@@ -8,6 +8,8 @@ Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable dri
 
 The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [compatibility and testing](#compatibility-and-testing) before using the app with important files.
 
+> **Development build** · For [M9 Release Pilot](Mac-M9.md), [M8 Desktop Utilities and privacy](Mac-M8.md), [M7 System Tools and revised cleanup rules](Mac-M7.md), [offline media and document tools](Mac-M6.md), the new five-section sidebar, Quick Actions, Similar Media and transfer recovery, see the [Mac implementation and test record](Mac-Implementation.md). This guide describes build 35.
+
 ## Extend your Mac’s storage in Finder
 
 1. Choose **Overview → Cloud Drive → Add Account → Sign in with Google** or choose another provider. Apps running as you can access mounted files. Eject after uploads finish.

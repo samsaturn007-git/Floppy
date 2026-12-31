@@ -483,7 +483,32 @@ func reveal(_ url: URL) {}
                 && reopened == names, "Large Drive folder returned missing or reordered names")
       print("Drive", count, "entries · first", firstOpen, "repeat", repeatOpen)
       try check(repeatOpen < .seconds(1), "Repeated directory listing was too slow")
+      if count == 10000 {
+        var samples = [Duration]()
+        for _ in 0..<20 {
+          let begin = ContinuousClock.now
+          let warm = try DriveCache.names(in: catalog)
+          samples.append(ContinuousClock.now - begin)
+          try check(warm == names, "Warm listing changed")
+        }
+        print("R1 warm listing p95", samples.sorted()[18])
+        try check(samples.sorted()[18] < .milliseconds(150), "Warm directory p95 exceeded 150 ms")
+      }
     }
+    let cancelFolder = file.parent.appendingPathComponent("cancel", isDirectory: true)
+    let requested = ContinuousClock.now
+    let listing = Task.detached { try? DriveCache.names(in: cancelFolder) }
+    while (disk.activity()?.listing ?? 0) == 0 && ContinuousClock.now - requested < .seconds(2) {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let progress = ContinuousClock.now - requested
+    let stopping = ContinuousClock.now
+    try disk.cancelListing()
+    let cancelled = await listing.value
+    let latency = ContinuousClock.now - stopping
+    print("R1 cold progress", progress, "cancellation", latency)
+    try check(cancelled == nil && progress < .milliseconds(300) && latency < .seconds(1),
+              "A cold listing missed its progress or cancellation target")
     let slow = file.parent.appendingPathComponent("slow", isDirectory: true)
     let waiting = ContinuousClock.now
     let initial = try? DriveCache.names(in: slow)
@@ -508,6 +533,9 @@ func reveal(_ url: URL) {}
       "Lost the cached Drive file during a transport interruption")
     try Data("late save".utf8).write(to: file.parent.child("late.txt"))
     let stalled = ContinuousClock.now - began
+    try await eventually("Stale listing age was not reported", seconds: 4) {
+      (disk.activity()?.stale?[account.id.uuidString] ?? 0) > 0
+    }
     try Data("offline draft".utf8).write(to: file)
     // The provider can still be inside its own transport retries for a minute.
     try await eventually("Offline save was never retried", seconds: 80) {
@@ -578,6 +606,23 @@ func reveal(_ url: URL) {}
     }
     try check(worker.isRunning && disk.mounted, "Quota recovery interrupted the mount")
     print("PASS last-known quota, uninterrupted file access and automatic provider recovery")
+    let denied = offline.appendingPathExtension("denied")
+    try Data().write(to: denied, options: .withoutOverwriting)
+    try disk.refresh()
+    try await eventually("Denied listing reused previously visible names") {
+      let result = try? DriveCache.names(in: file.parent)
+      return result == nil && disk.activity()?.denied?[account.id.uuidString] == true
+    }
+    let search = CloudSearch(disk: disk, domain: "local.floppy.test." + UUID().uuidString)
+    let prior = DriveFile(account: account.id, relative: "example.txt", size: 11)
+    try await search.publish([prior], accounts: [account])
+    let revoked = try search.refreshAvailable([account])
+    try check(revoked.files.isEmpty && revoked.denied == [account.id], "Access revocation kept names")
+    let remaining = try await search.exclude(Set(revoked.denied))
+    try check(try remaining == 0 && search.load().isEmpty, "Spotlight retained revoked metadata")
+    try await search.clear()
+    try fm.removeItem(at: denied)
+    print("PASS Finder metadata and opt-in Spotlight entries withdrawn after 403")
     try disk.eject()
     worker.waitUntilExit()
     try check(stalled < .seconds(1), "Offline create blocked on a stalled listing for \(stalled)")
@@ -618,13 +663,20 @@ func reveal(_ url: URL) {}
     let item = try Item(original)
     let batch = UUID()
     let worker = try disk.start(limit: 1, streamReads: true)
-    let path = try disk.upload(item, to: account, batch: batch) { _, _ in }
-    let target = try disk.shortcutTarget(path, size: item.size) { _, _ in }
-    let db = try Journal(disk.root.parent.child("Offload History"))
-    let part = try RemovalPart.files([item], root: original.parent, knownSync: [])[0]
-    let id = try TrashRecord.move(
-      part, title: item.name, batch: batch, db: db, cloudPath: path, shortcutTo: target)
-    guard let entry = try db.load(TrashRecord.self).first(where: { $0.id == id }) else {
+    let state = disk.root.parent.child("Offload History")
+    var transfer = try CloudPlacement(file: item, root: original.parent, batch: batch,
+      account: account.id, accountName: account.name, provider: account.provider.rawValue, move: true, protected: [])
+    let journal = try Journal(state)
+    try journal.save(transfer)
+    try disk.withArchiveLock(account: account) {
+      try transfer.execute(in: journal, backend: $0, protected: [])
+    }
+    let path = transfer.path
+    let target = disk.mount.child(path)
+    let db = try Journal(state)
+    guard try db.entry(CloudPlacement.self, id: transfer.id) == transfer, transfer.finished,
+      transfer.verifiedAt != nil, let id = transfer.trashID,
+      let entry = try db.load(TrashRecord.self).first(where: { $0.id == id }) else {
       throw Problem("Missing verified offload receipt")
     }
     defer { if entry.canPutBack && entry.destination.exists { try? entry.restore(db) } }
@@ -642,6 +694,14 @@ func reveal(_ url: URL) {}
     try disk.eject()
     worker.waitUntilExit()
     try check(try Data(contentsOf: disk.offlineFile(copy)) == bytes, "Offline copy changed after eject.")
+    let mappings = try disk.accounts()
+    for from in [true, false] {
+      let changed = try disk.switchFinder(accounts: mappings, from: from, limit: 1,
+        volume: FinderVolume("Archive"), days: 1, journal: db)
+      try check(try changed.stream != from && disk.route(for: mappings) == changed && !disk.mounted,
+                "Failed to switch a tracked shortcut")
+    }
+    print("PASS verified shortcut and offline snapshot across route switch and rollback")
     let fresh = try disk.start(limit: 1, streamReads: true, volume: FinderVolume("Archive"))
     try check(try Data(contentsOf: original) == bytes, "The shortcut broke after remount.")
     try entry.restore(db)
@@ -649,6 +709,31 @@ func reveal(_ url: URL) {}
               && Data(contentsOf: target) == bytes, "Undo changed the original or cloud copy.")
     try disk.removeOfflineCopy(copy)
     try check(try disk.offlineCopies().isEmpty, "Offline copy removal failed.")
+    if ProcessInfo.processInfo.environment["FLOPPY_DAV_PAUSE"] == "1" {
+      let file = disk.root.parent.child("floppy-retry-check.txt")
+      try bytes.write(to: file)
+      var paused = try CloudPlacement(file: Item(file), root: file.parent, batch: UUID(),
+        account: account.id, accountName: account.name, provider: account.provider.rawValue,
+        move: true, protected: [])
+      try db.save(paused)
+      let start = Date()
+      do {
+        try disk.withArchiveLock(account: account) {
+          try paused.execute(in: db, backend: $0, protected: [])
+        }
+        throw Problem("503 did not pause the archive")
+      } catch let problem as ProviderFailure where problem.status == 503 {}
+      let reopened = try Journal(state)
+      let limits = try reopened.load(ArchivePause.self)
+      try check(try limits.count == 1 && limits.first?.account == account.id
+        && (limits.first?.until?.timeIntervalSince(start) ?? 0) > 88
+        && paused.issue == .waiting && !paused.canRecheck(limits)
+        && reopened.entry(CloudPlacement.self, id: paused.id) == paused && paused.trashID == nil
+        && Data(contentsOf: file) == bytes
+        && !DriveCache.names(in: disk.root).contains { $0.hasPrefix(".transfer-") },
+        "Server pause was not preserved or the original was moved")
+      print("PASS packaged HTTPS 503, Retry-After, preserved source and reopened account pause")
+    }
     try disk.eject()
     fresh.waitUntilExit()
     print("PASS path-based shortcut after remount, streaming, bounded offline copy and Put Back")
@@ -683,6 +768,31 @@ func reveal(_ url: URL) {}
         if (try? unmount.run()) != nil { unmount.waitUntilExit() }
       }
       if !disk.mounted && !disk.gameDisk.mounted { try? fm.removeItem(at: root) }
+    }
+    if CommandLine.arguments.contains("--finder-media") {
+      try await media(&disk)
+      return
+    }
+    if CommandLine.arguments.contains("--finder-routes") {
+      try await routes(disk)
+      return
+    }
+    if CommandLine.arguments.contains("--auth-fixture") {
+      try oauthRotation(disk)
+      return
+    }
+    if CommandLine.arguments.contains("--repair") {
+      try await credentialChecks(disk)
+      return
+    }
+    if CommandLine.arguments.contains("--conflicts") {
+      try await conflictChecks(disk)
+      return
+    }
+    if CommandLine.arguments.contains("--archive") {
+      disk.simulatedAlias = true
+      try archiveChecks(disk)
+      return
     }
     if CommandLine.arguments.contains("--workspaces") {
       try await workspaceChecks(disk)
@@ -866,6 +976,10 @@ func reveal(_ url: URL) {}
     try await search.publish(partial.files, accounts: [unavailable, accounts[0]])
     try check(try search.load().contains { $0.name == name }, "Missing healthy search result")
     print("PASS Spotlight refreshed a healthy account and retained names for an unavailable account")
+    let remaining = try await search.exclude([unavailable.id])
+    try check(try remaining > 0 && !search.load().contains { $0.account == unavailable.id },
+              "Denied account remained indexed")
+    print("PASS selective Spotlight removal preserved the other account")
     try await search.publish([], accounts: accounts)
     try check(try search.load().isEmpty, "Missing removal of stale filenames")
     try await search.clear()
@@ -890,6 +1004,28 @@ func reveal(_ url: URL) {}
     offline = nil
     try check(!snapshot.exists && recent.file.exists, "Temporary preview cleanup damaged the cache")
     print("PASS independent offline preview after eject and temporary file cleanup")
+    if let dav, env["FLOPPY_DAV_ROOT"] != nil {
+      try check(disk.testKey != nil && largeRoot.name == "dav" && largeRoot.parent.name == "www"
+                && largeRoot.parent.parent.name.hasPrefix("FloppyLive-"), "Requires the loopback Apache fixture")
+      let file = DriveFile(account: dav.id, relative: "Review-" + UUID().uuidString + ".txt", size: 7)
+      let local = largeRoot.child(file.relative)
+      try Data("fixture".utf8).write(to: local, options: .withoutOverwriting)
+      // Apache uses a weak ETag for very recent writes. Give the fixture
+      // distinct, settled mtimes. Weak tags must remain ineligible.
+      try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-10)], ofItemAtPath: local.path)
+      let approval = try disk.reviewRemoval(file, account: dav)
+      try check(approval.Action == "delete", "Missing DAV precondition support")
+      let journal = try Journal(disk.root.parent.child("Removal"))
+      try Data("updated".utf8).write(to: local, options: .atomic)
+      try fm.setAttributes([.modificationDate: Date().addingTimeInterval(-5)], ofItemAtPath: local.path)
+      try check((try? disk.removeReviewed(file, account: dav, approval: approval, journal: journal)) == nil
+                && local.exists, "Changed DAV object removed")
+      let reviewed = try disk.reviewRemoval(file, account: dav)
+      try disk.removeReviewed(file, account: dav, approval: reviewed, journal: journal)
+      try check(try !local.exists && journal.load(CloudRemoval.self).filter(\.confirmed).count == 1,
+                "Missing DAV removal receipt")
+      print("PASS real Apache DAV preconditions, replacement preserved and approved file removed")
+    }
     let next = try disk.start(limit: 1, volume: renamed, cacheDays: 3)
     let nextDirectory = try checkPrivateMount(disk, next, name: renamed.name)
     try check(try Data(contentsOf: url) == Data("Hello Disk".utf8),

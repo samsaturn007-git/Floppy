@@ -84,7 +84,7 @@ enum AppRemoval {
   }
 
   static func initiallySelected(_ part: RemovalPart) -> Bool {
-    !part.byName && part.label != "LaunchAgents" && (part.isBundle || part.size != nil)
+    part.isBundle
   }
 
   static func review(_ app: Installed, library: URL) throws -> [RemovalPart] {
@@ -212,13 +212,15 @@ struct CleanupSelection: Identifiable {
   // One pass over the scan makes this a union even for a large, old installer
   // that also has exact matches. Keepers are chosen across the complete scan.
   static func combined(root: URL, files: [Item], matches: [URL: Int], now: Date,
-                       groups: Set<CleanupGroup>, preference: CopyPreference) throws -> Self {
+                       groups: Set<CleanupGroup>, preference: CopyPreference, protected: URL? = nil) throws -> Self {
     var items = [Item]()
     var seen = Set<String>()
+    let keepFolder = ScanExclusions(protected.map { [$0.standardizedFileURL.path] } ?? [])
     let captures = groups.contains(.screenshots) || groups.contains(.recordings)
     for file in files {
       try Task.checkCancellation()
       guard !file.linked, !file.url.isSync, !protectedCleanupName(file.url),
+        !keepFolder.covers(file.url.standardizedFileURL.path),
         !["Developer", "Caches & logs"].contains(file.category),
         (groups.contains(.large) && file.size >= 100_000_000)
           || (groups.contains(.copies) && matches[file.id] != nil)
@@ -260,28 +262,57 @@ struct CleanupSelection: Identifiable {
   }
 }
 
+// Keep a count-only summary alongside the per-file Trash records. A crash
+// leaves an interrupted batch whose completed items are still individually recoverable.
+struct CleanupReceipt: Codable, Identifiable {
+  var id: UUID { UUID(uuidString: "A03B73B5-5066-458D-9EAC-F7DFAA98E20F")! }
+  enum Outcome: String, Codable { case interrupted, completed, cancelled, failed }
+  let batch: UUID
+  let date: Date
+  let selected, skipped: Int
+  var outcome = Outcome.interrupted
+  var moved = 0
+  var pendingBytes: Int64 = 0
+  var label: String {
+    switch outcome {
+    case .completed: "Moved to Trash"
+    case .cancelled: "Cleanup stopped"
+    case .interrupted: "Check interrupted cleanup"
+    case .failed: "Cleanup needs review"
+    }
+  }
+}
+
 extension Model {
-  func removeParts(_ parts: [RemovalPart], app: Installed) {
-    guard idle, !parts.isEmpty, app.removable, let package = parts.first(where: { $0.isBundle }),
-      confirm(
-        "Move \(app.name) and \(parts.count - 1) related items to Trash?",
-        "Support data and containers may include documents and sign-ins. This makes no backup. Use Recently Deleted before you empty Trash. Confirm this is an unmanaged app.",
-        "Move to Trash", destructive: true)
+  func removeParts(_ parts: [RemovalPart], app: Installed, reset: Bool = false,
+                   snapshots: [URL: MaintenanceEntry.Snapshot] = [:]) {
+    let title = reset ? "Reset selected data for \(app.name)?" : "Uninstall \(app.name)?"
+    let detail = reset ? "The app stays installed. Close all helpers. Settings or saved windows can reset."
+      : "Support data can include documents and sign-ins. Confirm this is an unmanaged app."
+    let paths = parts.map(\.id.path).joined(separator: "\n")
+    guard idle, !parts.isEmpty, app.removable, AppCare.helpers(app).isEmpty,
+      confirm(title, detail + " Use Put Back before you empty Trash.\n\n" + paths, "Move to Trash", destructive: true)
     else { return }
-    let batch = UUID()
-    run("Checking app and related data") { c, db in
-      try AppRemoval.authorize(app, parts: parts)
-      // Keep the application in place if the user cancels or a data folder is protected.
-      for part in parts.filter({ !$0.isBundle }) + [package] {
+    let home = home, excluded = protectedLocations, batch = UUID()
+    let library = home.child("Library")
+    run(reset ? "Resetting selected app data" : "Checking app and related data") { c, db in
+      let package = try Stamp(app.id, directory: true)
+      try AppCare.validate(app, parts: parts, folders: AppInventory.folders, library: library,
+                           excluded: excluded, reset: reset)
+      for part in parts.sorted(by: { !$0.isBundle && $1.isBundle }) {
         try c.tick(0, part.label)
-        try package.checkCurrent()
-        try check(DispatchQueue.main.sync { app.removable }, "The app is running or protected.")
+        if part.directory && !part.isBundle {
+          let fresh = try MaintenanceEntry.Snapshot.read(part.id, home: home, excluded: excluded)
+          try check(fresh == snapshots[part.id], "App data changed. Refresh the review.")
+        }
+        try check(try Stamp(app.id, directory: true) == package && !AppCare.service(app, library: library)
+          && DispatchQueue.main.sync { app.removable && AppCare.helpers(app).isEmpty },
+          "The app changed, is running or has a service. Use the vendor’s tools.")
+        try c.checkpoint()
         try TrashRecord.move(part, title: app.name, bundle: app.bundle, batch: batch, db: db)
       }
       return "\(parts.count) items moved to Trash · restore in Recently Deleted"
-    } done: {
-      self.loadApplications()
-    }
+    } done: { self.loadApplications() }
   }
 
   func trashSelected(_ review: CleanupSelection, checked: Set<URL>) {
@@ -293,19 +324,39 @@ extension Model {
     let knownSync = protectedLocations
     let batch = UUID()
     run("Moving files to Trash") { c, db in
-      let parts = try review.parts(checked, knownSync: knownSync)
-      for part in parts {
-        try c.tick(0, part.id.name)
-        try review.checkKeeper(part.id)
-        try TrashRecord.move(part, title: part.id.name, batch: batch, db: db)
+      var result = CleanupReceipt(batch: batch, date: Date(), selected: checked.count,
+                                  skipped: review.items.count - checked.count)
+      try db.save(result)
+      do {
+        let parts = try review.parts(checked, knownSync: knownSync)
+        for part in parts {
+          try c.tick(0, part.id.name)
+          try review.checkKeeper(part.id)
+          try TrashRecord.move(part, title: part.id.name, batch: batch, db: db)
+          result.moved += 1
+          result.pendingBytes += part.size ?? 0
+        }
+        result.outcome = .completed
+        try db.save(result)
+      } catch {
+        result.outcome = error is CancellationError ? .cancelled : .failed
+        try? db.save(result)
+        throw error
       }
-      return "\(parts.count) moved to Trash · restore in Recently Deleted"
+      return "\(result.moved) moved to Trash · restore in Recently Deleted"
     } done: {
       self.startScan(review.root, stay: true)
     }
   }
   func putBack(_ records: [TrashRecord]) {
     guard idle, !records.isEmpty else { return }
+    let alternate = records.count == 1 ? records[0].numberedTarget : nil
+    if let alternate {
+      guard confirm("Keep both files?", "The original path is occupied. Restore the file as " + alternate.path + "?", "Keep Both") else { return }
+    } else if records.count > 1, records.contains(where: { $0.numberedTarget != nil }) {
+      alert = "A file already exists at a restore location. Choose Put Back for that item to keep both."
+      return
+    }
     run("Putting items back") { c, db in
       for record in records {
         try c.tick(0, record.original.name)
@@ -314,7 +365,7 @@ extension Model {
             NSRunningApplication.runningApplications(withBundleIdentifier: bundle).isEmpty,
             "Quit the app before restoring its files.")
         }
-        try record.restore(db)
+        try record.restore(db, numbered: alternate)
       }
       return "Restored \(records.count) items"
     } done: {
@@ -330,6 +381,9 @@ struct RemovalReview: View {
   @EnvironmentObject var m: Model
   @Environment(\.dismiss) private var dismiss
   let app: Installed
+  var reset = false
+  @Local private var blocked = [URL: String]()
+  @Local private var snapshots = [URL: MaintenanceEntry.Snapshot]()
   @Local private var parts = [RemovalPart]()
   @Local private var checked = Set<URL>()
   @Local private var issue: String?
@@ -337,9 +391,10 @@ struct RemovalReview: View {
   var body: some View {
     let selected = parts.filter { checked.contains($0.id) }
     VStack(alignment: .leading, spacing: 12) {
-      Text("Uninstall \(app.name)").font(.title2.bold()).lineLimit(1).truncationMode(.middle)
+      Text((reset ? "Reset or repair " : "Uninstall ") + app.name).font(.title2.bold()).lineLimit(1).truncationMode(.middle)
       Text(
-        "Containers can include your work. Inspect name-only matches and login agents before selecting them. Moving a login agent won’t stop a running process."
+        reset ? "For a broken window, try Saved Application State first. Select Caches to trigger a rebuild or Preferences to reset settings. Keep the app installed."
+          : "Only the application starts selected. Related data can include personal work and sign-ins."
       )
       .fixedSize(horizontal: false, vertical: true)
       if let issue {
@@ -361,8 +416,11 @@ struct RemovalReview: View {
                 Text((part.id.path as NSString).abbreviatingWithTildeInPath)
                   .foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(
                     part.id.path)
+                if let reason = blocked[part.id] {
+                  Text(reason).font(.caption).foregroundStyle(.secondary).lineLimit(2).help(reason)
+                }
               }
-            }.disabled(part.isBundle)
+            }.disabled(part.isBundle || blocked[part.id] != nil)
             Spacer()
             Text(part.size.map(bytes) ?? "Unknown").monospacedDigit()
             Button("Reveal", systemImage: "folder") { reveal(part.id) }.labelStyle(.iconOnly)
@@ -381,18 +439,32 @@ struct RemovalReview: View {
         Spacer()
         Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
         Button("Move to Trash…", role: .destructive) {
-          m.removeParts(selected, app: app)
+          m.removeParts(selected, app: app, reset: reset, snapshots: snapshots)
           if m.busy != nil { dismiss() }
-        }.disabled(selected.isEmpty || m.busy != nil)
+        }.disabled(selected.isEmpty || (!reset && !selected.contains(where: \.isBundle)) || m.busy != nil)
       }
     }.padding(20).frame(width: 560)
       .task {
         do {
-          let review = try await Task.detached {
-            try AppRemoval.review(app, library: fm.homeDirectoryForCurrentUser.child("Library"))
+          let home = m.home, excluded = m.protectedLocations, library = home.child("Library")
+          let result = try await Task.detached(priority: .background) {
+            let review = try AppRemoval.review(app, library: library)
+            let inventory = try AppInventory.discover(in: AppInventory.folders, library: library)
+            var reasons = [URL: String](), trees = [URL: MaintenanceEntry.Snapshot]()
+            for part in review {
+              reasons[part.id] = AppCare.blocked(app, part: part, inventory: inventory, library: library,
+                                                excluded: excluded, reset: reset)
+              if reasons[part.id] == nil && part.directory && !part.isBundle {
+                do { trees[part.id] = try MaintenanceEntry.Snapshot.read(part.id, home: home, excluded: excluded) }
+                catch { reasons[part.id] = "Linked, protected or changing data. Keep in place." }
+              }
+            }
+            return (review, reasons, trees)
           }.value
-          parts = review
-          checked = Set(review.filter(AppRemoval.initiallySelected).map(\.id))
+          parts = result.0
+          blocked = result.1
+          snapshots = result.2
+          checked = Set(parts.filter { AppRemoval.initiallySelected($0) && !reset && blocked[$0.id] == nil }.map(\.id))
         } catch { issue = error.localizedDescription }
       }
   }

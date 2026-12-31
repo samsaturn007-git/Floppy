@@ -15,8 +15,9 @@ for (const group of groups.length ? groups : [{ id: 1, lang: 1033 }])
     file.icons.map((i) => i.data)
   )
 const info = Resource.VersionInfo.fromEntries(res.entries)[0] || Resource.VersionInfo.createEmpty()
-info.setFileVersion(1, 0, 0, 1, 1033)
-info.setProductVersion(1, 0, 0, 1, 1033)
+const version = JSON.parse(fs.readFileSync('package.json')).windowsVersion.split('.').map(Number)
+info.setFileVersion(...version, 1033)
+info.setProductVersion(...version, 1033)
 info.setStringValues(
   { lang: 1033, codepage: 1200 },
   {

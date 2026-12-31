@@ -72,7 +72,9 @@ typealias Local<T> = SwiftUI.State<T>
         && photo.folder == "Receipts" && scannedPhoto.folder == "Receipts"
         && photo.title != photo.original && scannedPhoto.title != scannedPhoto.original
         && receipt.exists && scan.exists && bill.exists && model.receipts.isEmpty,
-      "Document, image or scanned PDF review failed")
+      "Document review failed. PDF \(invoice.folder), image \(photo.folder), scan \(scannedPhoto.folder). "
+        + "Image title changed \(photo.title != photo.original), PDF title changed \(invoice.title != invoice.original). "
+        + "Inputs retained \(receipt.exists && scan.exists), receipts \(model.receipts.count).")
     print(
       "PASS PDF text and Vision OCR on image and scan. Model availability:",
       SystemLanguageModel.default.availability, "title basis:", invoice.basis)
@@ -123,6 +125,11 @@ typealias Local<T> = SwiftUI.State<T>
     let domain = "local.floppy.appearance.\(UUID())"
     let prefs = UserDefaults(suiteName: domain)!
     defer { prefs.removePersistentDomain(forName: domain) }
+    try check(FloppyAppearance.load(from: prefs) == .system, "New installations must follow system appearance")
+    try check(Page.primary == [.overview, .clean, .organize, .cloudDrive, .activity]
+              && Page.spaceMap.sidebarPage(pinMap: false) == .clean
+              && Page.shared.sidebarPage(pinMap: false) == .organize
+              && Page.deleted.sidebarPage(pinMap: false) == .activity, "Incorrect workspace navigation")
     for (old, style) in [
       ("AMOLED Black", FloppyAppearance.dark), ("Light", .light), ("Match Mac", .system),
     ] {
@@ -543,6 +550,15 @@ typealias Local<T> = SwiftUI.State<T>
         !combined.items.contains { $0.id == files[4].id || $0.id == expected } &&
         combined.keeper(dated[1].id)?.id == expected, "Combined review lost its keeper or counted an overlap")
     }
+    let safeFolder = folder.child("Protected")
+    try fm.createDirectory(at: safeFolder, withIntermediateDirectories: true)
+    let inside = safeFolder.child("safe.txt")
+    try Data("same bytes".utf8).write(to: inside)
+    let protectedCopy = try Item(inside), scoped = all + [protectedCopy]
+    let guarded = try CleanupSelection.combined(root: folder, files: scoped, matches: Scan.duplicates(scoped),
+      now: later, groups: [.copies, .downloads], preference: .oldest, protected: safeFolder)
+    try check(guarded.keeper(copies[0].id)?.id == inside && !guarded.items.contains(protectedCopy),
+              "Protected copy entered a combined review")
     let justCopies = try CleanupSelection.combined(root: folder, files: all, matches: groups,
       now: later, groups: [.copies], preference: .newest)
     try check(try justCopies.parts(Set(justCopies.items.map(\.id)), knownSync: []).count == 2,
@@ -624,6 +640,21 @@ typealias Local<T> = SwiftUI.State<T>
     try Data(#"{"packageManager":"npm@11.0.0","dependencies":{"demo":"1"}}"#.utf8).write(to: package)
     let lock = Data(#"{"lockfileVersion":3,"packages":{"":{"dependencies":{"demo":"1"}},"node_modules/demo":{"version":"1.0.0"}}}"#.utf8)
     try lock.write(to: lockfile)
+    try Data(#"{"name":"demo","version":"1.0.0"}"#.utf8).write(to: dependencies.child("package.json"))
+    try Data("node_modules/\n".utf8).write(to: project.child(".gitignore"))
+    func git(_ args: String...) throws {
+      let p = Process()
+      p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+      p.arguments = ["-C", project.path, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Fixture",
+                     "-c", "user.email=fixture@example.invalid"] + args
+      p.environment = ["PATH": "/usr/bin:/bin", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+      try p.run()
+      p.waitUntilExit()
+      try check(p.terminationStatus == 0, "Create isolated worktree")
+    }
+    try git("init", "-q")
+    try git("add", ".gitignore", "package.json", "package-lock.json")
+    try git("commit", "-q", "-m", "fixture")
     func review() throws -> MaintenanceEntry {
       let rows = try MaintenanceEntry.scan(.tools, home: home, apps: [], files: projectFiles,
                                            excluded: [], now: later)
@@ -632,13 +663,18 @@ typealias Local<T> = SwiftUI.State<T>
     }
     let npm = try review()
     try check(npm.project != nil && !CacheReviewLevel.standard.allows(npm, now: later)
-      && CacheReviewLevel.advanced.allows(npm, now: later), "npm review level")
+      && CacheReviewLevel.advanced.allows(npm, now: later), "npm review level · " + npm.note)
     try check((try? npm.removal(home: home, excluded: [], now: later) { ["node"] }) == nil
       && (try? npm.removal(home: home, excluded: [project], now: later) { [] }) == nil
       && (try? npm.removal(home: home, excluded: [], now: Date()) { [] }) == nil,
       "Active, excluded or recent project was removable")
     try Data("edited".utf8).write(to: project.child("README.md"))
     try check((try? npm.removal(home: home, excluded: [], now: later) { [] }) == nil, "Stale project review")
+    let dirty = try review()
+    let explained = try SystemFinding.explain(project, home: home, excluded: [], running: [])
+    try check(dirty.project == nil && dirty.note.contains("Uncommitted") && explained.reason.contains("Uncommitted"),
+              "Dirty worktree allowed")
+    try fm.removeItem(at: project.child("README.md"))
     let approved = try review().removal(home: home, excluded: [], now: later) { [] }
     let receiptID = try TrashRecord.move(approved, title: npm.title, batch: UUID(), db: db)
     guard let receipt = try db.load(TrashRecord.self).first(where: { $0.id == receiptID }) else {
@@ -663,13 +699,12 @@ typealias Local<T> = SwiftUI.State<T>
     _ = runProject(["node"])
     try check(modules.exists, "Scheduled removal of an active project")
     let batch = runProject([])
-    guard let moved = try db.load(TrashRecord.self).first(where: { $0.batch == batch }) else {
-      throw Problem("Missing scheduled dependency receipt")
-    }
-    try moved.restore(db)
+    try check(try modules.exists && !db.load(TrashRecord.self).contains { $0.batch == batch },
+              "A dry run moved project dependencies")
+    try check(try scheduled.review(home: home, excluded: [], now: later).size > 0, "Project preview failed")
     try lock.write(to: lockfile, options: .atomic)
     _ = runProject([])
-    try check(modules.exists, "Replaced lockfile did not invalidate schedule")
+    try check(modules.exists && (try? scheduled.review(home: home, excluded: [], now: later)) == nil, "Replaced lockfile did not invalidate schedule")
     try Data("{}".utf8).write(to: package)
     try check(try review().project == nil, "Accepted inconsistent lockfile")
     try Data(#"{"dependencies":{"demo":"1"}}"#.utf8).write(to: package)
@@ -679,7 +714,7 @@ typealias Local<T> = SwiftUI.State<T>
     try fm.removeItem(at: looseFile)
     try fm.createSymbolicLink(at: bin.child("escape"), withDestinationURL: backup)
     try check(try review().project == nil, "Dependency tree allowed a link outside the project")
-    print("PASS npm lockfile, active tool, exclusions, project changes, bin links, Trash and restoration")
+    print("PASS M7 clean and dirty worktrees, npm lockfile, active tool, exclusions, project changes, bin links, Trash and restoration")
     print("PASS cleanup categories, protected keys, duplicate keepers, cache review and restore, System Data and old projects")
   }
 
@@ -771,24 +806,27 @@ typealias Local<T> = SwiftUI.State<T>
     run(later, [], Control()) { passes += 1; return passes == 1 ? [] : ["npm"] }
     try check(try item.exists && db.load(TrashRecord.self).isEmpty, "Scheduled cache protection")
     run(later, [], Control()) { [] }
+    try check(try item.exists && db.load(TrashRecord.self).isEmpty, "A scheduled preview moved an npm cache")
+    let part = try entry.removal(home: root, excluded: [])
+    try entry.finish(part, title: "npm", home: root, excluded: [], permanent: false,
+                     batch: UUID(), db: db, control: Control())
     guard let receipt = try db.load(TrashRecord.self).first else { throw Problem("Missing cache receipt") }
     try check(!cache.exists, "Cache was not moved")
     try receipt.restore(db)
-    try check(try Data(contentsOf: item) == Data("cache test".utf8), "Scheduled cache restore")
+    try check(try Data(contentsOf: item) == Data("cache test".utf8), "Cache restore")
     let second = root.child(CacheTool.pip.rawValue)
     try fm.createDirectory(at: second, withIntermediateDirectories: true)
     try Data("cache two".utf8).write(to: second.child("data"))
     let partial = Control(), batchID = UUID()
-    var calls = 0
-    let message = CacheSchedule.execute([.npm, .pip], home: root, excluded: [], now: later,
-                                         batch: batchID, control: partial, db: db, processes: {
-      calls += 1
-      if calls == 3 { partial.cancel() }
-      return []
-    })
+    let fresh = try CacheTool.npm.review(home: root, excluded: [], running: [], now: later)
+    try fresh.finish(fresh.removal(home: root, excluded: []), title: "npm", home: root,
+                     excluded: [], permanent: false, batch: batchID, db: db, control: partial)
+    partial.cancel()
+    let message = CacheSchedule.execute([.pip], home: root, excluded: [], now: later,
+                                         batch: batchID, control: partial, db: db, processes: { [] })
     let moved = try db.load(TrashRecord.self).filter { $0.batch == batchID }
     try check(message.hasPrefix("Stopped") && moved.count == 1 && !cache.exists && second.exists,
-              "Partial schedule ignored cancellation or missed a receipt")
+              "Partial batch ignored cancellation or missed a receipt")
     try moved[0].restore(db)
     try check(try Data(contentsOf: item) == Data("cache test".utf8), "Partial batch restoration")
     let app = Installed(id: root.child("Example.app"), size: nil, bundle: "org.example.FloppyTest",
@@ -820,6 +858,11 @@ typealias Local<T> = SwiftUI.State<T>
     _ = cleanApp(later, [app], []) { runningChecks += 1; return runningChecks > 1 }
     try check(runningChecks == 2 && blob.exists, "Moved an ineligible app cache")
     let cacheBatch = cleanApp(later, [app], []) { false }
+    try check(try blob.exists && !db.load(TrashRecord.self).contains { $0.batch == cacheBatch },
+              "A dry run changed the app cache")
+    let (cacheEntry, cachePart) = try options[0].reviewed(home: root, excluded: [], now: later)
+    try cacheEntry.finish(cachePart, title: "Fixture", home: root, excluded: [], permanent: false,
+                          batch: cacheBatch, db: db, control: Control())
     guard let record = try db.load(TrashRecord.self).first(where: { $0.batch == cacheBatch }) else {
       throw Problem("No receipt for approved app cache")
     }
@@ -836,13 +879,13 @@ typealias Local<T> = SwiftUI.State<T>
       batch: UUID(), db: db, control: Control())) == nil && changed.exists,
       "Permanent cleanup accepted changed content")
     let deletionBatch = UUID()
-    let logMessage = CacheSchedule.execute([.pip], home: root, excluded: [], now: later,
-      batch: deletionBatch, control: Control(), db: db, permanent: true, processes: { [] })
+    let deletion = try CacheTool.pip.review(home: root, excluded: [], running: [], now: later)
+    try deletion.finish(deletion.removal(home: root, excluded: []), title: "pip", home: root,
+                        excluded: [], permanent: true, batch: deletionBatch, db: db, control: Control())
     let removed = try db.load(CacheDeletion.self)
     try check(try !second.exists && removed.count == 1 && removed[0].batch == deletionBatch
       && !db.load(TrashRecord.self).contains(where: { $0.batch == deletionBatch })
-      && logMessage.contains("1 permanently deleted") && item.exists && blob.exists,
-      "Permanent cleanup scope or receipt: " + logMessage)
+      && item.exists && blob.exists, "Permanent manual cleanup scope or receipt")
     let weeks = CleanupWeek.summarize(try db.load(TrashRecord.self), releases: [], deletions: removed, now: Date())
     try check(weeks.count == 4 && weeks.last?.deletions == 1 && weeks.last?.restores == 3
       && weeks.last?.moves == 3 && weeks.last?.deletedBytes == removed[0].size, "Weekly activity counts")
@@ -906,6 +949,15 @@ typealias Local<T> = SwiftUI.State<T>
     sign.waitUntilExit()
     try check(sign.terminationStatus == 0, "signing test app")
     let installed = Installed(id: app, bundle: bundle, support: [], used: nil)
+    let resetParts = try AppRemoval.review(installed, library: library).filter { $0.id.path == settings.path }
+    try AppCare.validate(installed, parts: resetParts, folders: [app.parent], library: library, excluded: [], reset: true)
+    let resetDB = try Journal(root.child("ResetJournal"))
+    let resetID = try TrashRecord.move(resetParts[0], title: installed.name, bundle: bundle, batch: UUID(), db: resetDB)
+    try check(!settings.exists && app.exists && support.exists && shared.exists, "Reset escaped its scope")
+    guard let resetReceipt = try resetDB.entry(TrashRecord.self, id: resetID) else { throw Problem("No reset receipt") }
+    try resetReceipt.restore(resetDB)
+    try check(try Data(contentsOf: settings) == Data("prefs".utf8), "Reset could not be undone")
+    print("PASS M7 signed test app reset and Put Back with bundle, work and shared state retained")
     let agent = library.child("LaunchAgents/" + bundle + ".plist")
     try fm.createDirectory(at: agent.parent, withIntermediateDirectories: true)
     let wrong = ["Label": bundle, "Program": "/usr/bin/true"]
@@ -922,7 +974,9 @@ typealias Local<T> = SwiftUI.State<T>
       "unsafe app-data review")
     let db = try Journal(root.child("Journal"))
     let batch = UUID()
-    for part in parts where AppRemoval.initiallySelected(part) {
+    try check(parts.filter(AppRemoval.initiallySelected).map(\.id) == [app], "App data preselected")
+    // Simulate individual manual choices to exercise the underlying recovery API.
+    for part in parts where part.isBundle || [support.path, containers.path, settings.path].contains(part.id.path) {
       try TrashRecord.move(part, title: "Film Lab", bundle: bundle, batch: batch, db: db)
     }
     let records = try db.load(TrashRecord.self)
@@ -951,6 +1005,53 @@ typealias Local<T> = SwiftUI.State<T>
     print(
       "PASS app, preferences, support and container Trash + undo, name, shared, symlink, replacement and stale protections"
     )
+  }
+
+  @MainActor static func checkReviewRecovery(_ home: URL) async throws {
+    let folder = home.child("Folder"), state = home.child("State")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.child("sample.txt")
+    let data = Data("My original file".utf8)
+    try data.write(to: file)
+    let first = Model(state: state)
+    first.startScan(folder)
+    await first.work?.value
+    try check(first.scanChange == nil, "First scan must not infer a comparison")
+    first.route = .page(.organize)
+    first.query = "sample"
+    first.selected = [file]
+    first.route = .page(.shared)
+    first.goBack()
+    try check(first.route == .page(.organize) && first.query == "sample" && first.selected == [file],
+              "Back lost the search or selection")
+    let original = try Item(file)
+    let plan = CleanupSelection(root: folder, items: [original], scan: [original], matches: [:])
+    first.trashSelected(plan, checked: [file])
+    while let work = first.work { await work.value }
+    let next = Model(state: state)
+    guard let db = next.journal, let moved = next.trashRecords.first else { throw Problem("No restart receipt") }
+    defer { if moved.presentInTrash && !file.exists { try? moved.restore(db) } }
+    try check(next.cleanupReceipt?.outcome == .completed && next.cleanupReceipt?.moved == 1
+              && moved.presentInTrash && first.scanChange?.delta == -original.allocated,
+              "Cleanup receipt or scan delta missing")
+    try Data("Keep this".utf8).write(to: file, options: .withoutOverwriting)
+    guard let alternate = moved.numberedTarget else { throw Problem("No numbered restore") }
+    try Data("Also keep this".utf8).write(to: alternate, options: .withoutOverwriting)
+    try check((try? moved.restore(db, numbered: alternate)) == nil && moved.presentInTrash,
+              "Restore overwrote a collision")
+    guard let target = moved.numberedTarget else { throw Problem("No next restore location") }
+    try moved.restore(db, numbered: target)
+    try check(try Data(contentsOf: target) == data && Data(contentsOf: file) == Data("Keep this".utf8)
+              && Data(contentsOf: alternate) == Data("Also keep this".utf8)
+              && Model(state: state).trashRecords.isEmpty, "Restored wrong content after relaunch")
+    next.startScan(folder)
+    await next.work?.value
+    try check(next.scanChange?.delta ?? 0 > 0, "No growth recorded after restart")
+    var options = next.scanOptions
+    options.excluded.insert(folder.path)
+    try check(try next.applyOptions(options) && next.scanChange == nil && db.load(ScanHistory.self).isEmpty,
+              "Exclusion failed to invalidate prior scan totals")
+    print("PASS Back, reviewed Trash, persistent summary, restart, occupied path, numbered restore and scan history")
   }
 
   @MainActor static func main() async throws {
@@ -1002,16 +1103,42 @@ typealias Local<T> = SwiftUI.State<T>
         print("PASS cloud panel layout \(size), file selection and credential reset")
       }
     }
-    let root = fm.temporaryDirectory.child("Floppy-Flow-\(UUID())")
+    guard let physical = realpath(fm.temporaryDirectory.path, nil) else { throw Problem("Temporary folder unavailable") }
+    let root = URL(fileURLWithPath: String(cString: physical), isDirectory: true).child("Floppy-Flow-\(UUID())")
+    free(physical)
     let source = root.child("From")
     let dest = root.child("To")
     let nested = source.child("nested")
     try fm.createDirectory(at: nested, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: root) }
     try fm.createDirectory(at: dest, withIntermediateDirectories: false)
+    let previous = SystemReading(when: 1, ticks: [1, 1, 1, 1], wired: nil, received: 50, sent: 20, battery: nil, available: nil)
+    let now = SystemReading(when: 3, ticks: [11, 16, 76, 1], wired: nil, received: 2050, sent: 10, battery: nil, available: nil)
+    try check(now.cpu(since: previous) == 0.25 && now.rate(\.received, since: previous) == 1000
+              && now.rate(\.sent, since: previous) == nil && now.cpu(since: now) == nil,
+              "Incorrect CPU or network rates on counter resets")
+    let actual = SystemReading.read()
+    try check(actual.ticks?.count == 4 && (actual.wired ?? 0) > 0 && (actual.available ?? -1) >= 0,
+              "Missing Mac storage or memory reading")
+    let monitorModel = Model(state: root.child("MonitorState"))
+    for scheme in [ColorScheme.light, .dark] {
+      let panel = NSHostingView(rootView: SpaceHistoryView(monitor: monitorModel.space, tab: 3)
+        .environmentObject(monitorModel).environment(\.colorScheme, scheme))
+      try check(panel.fittingSize.width == 555 && (360...540).contains(panel.fittingSize.height),
+                "Live status panel overflow")
+    }
+    print("PASS host CPU, memory, disk, live status layout and network rates with counter reset")
+    try M7Checks.run(root.child("SystemTools"))
+    if CommandLine.arguments.contains("--m7") {
+      try checkCleanup(root.child("Cleanup"))
+      try await checkMaintenance(root.child("Maintenance"))
+      try checkRemoval(root.child("Removal"))
+      return
+    }
     try checkDiskUsage(root.child("DiskUsage"))
     try await checkDiscovery(root.child("Discovery"))
     try checkCleanup(root.child("Cleanup"))
+    try await checkReviewRecovery(root.child("ReviewRecovery"))
     try await checkPersonalScan(root.child("Personal"))
     try await checkMaintenance(root.child("Maintenance"))
     try checkRemoval(root.child("Removal"))

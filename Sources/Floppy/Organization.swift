@@ -34,6 +34,7 @@ struct OrganizationChange: Identifiable {
 
   func checkSource(in root: Location, sync: [URL]) throws {
     let path = file.url
+    try LocalSelection.validate(file, excluded: Set(sync.map(\.path)))
     try check(
       root.connected && !root.sync && !root.url.inVault && file.readyToOrganize
         && file.stamp.matches(path) && path.within(root.url) && !path.inVault
@@ -86,7 +87,7 @@ extension Model {
   func applyOrganization(_ changes: [OrganizationChange], in root: Location) {
     let approved = changes.filter { $0.included && $0.changed }
     guard !approved.isEmpty, idle else { return }
-    let sync = drives.filter(\.sync).map(\.url)
+    let sync = protectedLocations
     run("Organizing") { c, db in
       // Do a full preflight before creating the first folder.
       for change in approved {
@@ -203,7 +204,7 @@ struct Tidy: View {
       }.padding(22).frame(width: 604)
         .task(id: reading) {
           guard reading, let location else { return }
-          let sync = m.drives.filter(\.sync).map(\.url)
+          let sync = m.protectedLocations
           for i in changes.indices {
             guard !Task.isCancelled else { return }
             let old = changes[i]

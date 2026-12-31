@@ -42,6 +42,49 @@ func extract(f *zip.File, dest string) error {
 	}
 	return closeErr
 }
+
+//go:embed maintain.ps1
+var maintenance string
+
+//go:embed app/explorer.ps1
+var explorerCommand string
+
+func shortcuts(dest, operation string) error {
+	ps := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", explorerCommand+"\n"+maintenance)
+	ps.Env = append(os.Environ(), "FLOPPY_EXE="+filepath.Join(dest, "Floppy.exe"), "FLOPPY_OPERATION="+operation)
+	ps.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return ps.Run()
+}
+
+func owned(dir string) bool {
+	for _, name := range []string{"", "Floppy.exe", "floppy-drive.exe", "resources", "resources/app", "resources/app/package.json"} {
+		s, err := os.Lstat(filepath.Join(dir, name))
+		if err != nil || s.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+	}
+	body, err := os.ReadFile(filepath.Join(dir, "resources", "app", "package.json"))
+	return err == nil && bytes.Contains(body, []byte(`"name": "floppy-windows"`))
+}
+
+// Keep one deterministic recovery location, even across a process exit between renames.
+// Never recursively remove a previous installation or merge trees.
+func replace(stage, dest, backup string) error {
+	if _, err := os.Lstat(backup); !os.IsNotExist(err) {
+		return errors.New("A previous build is already saved. Move the previous program folder to a safe location before updating again.")
+	}
+	if err := os.Rename(dest, backup); err != nil {
+		return err
+	}
+	if err := os.Rename(stage, dest); err != nil {
+		if os.Rename(backup, dest) != nil {
+			return errors.New("The previous build is preserved at " + backup + ". Run Setup --rollback.")
+		}
+		return err
+	}
+	return nil
+}
+
 func install() error {
 	local := os.Getenv("LOCALAPPDATA")
 	if !filepath.IsAbs(local) {
@@ -49,11 +92,63 @@ func install() error {
 	}
 	parent := filepath.Join(local, "Programs")
 	dest := filepath.Join(parent, "Floppy")
-	if _, err := os.Lstat(dest); !os.IsNotExist(err) {
-		return errors.New("Floppy already exists at " + dest + ". Quit Floppy and move the existing program folder before installing again. Your data folder is separate.")
+	prior := dest + ".previous"
+	mode := "install"
+	if len(os.Args) == 2 {
+		mode = os.Args[1]
 	}
-	if message("Install Floppy for your Windows account and add a Start menu shortcut?\n\n"+dest+"\n\nKeep backups and try this preview with test files first. Cloud Drive mounting requires WinFsp.", 0x24) != 6 {
+	_, err := os.Lstat(dest)
+	exists := err == nil
+	if exists && !owned(dest) {
+		return errors.New("Unrecognized installation. Keep it intact at " + dest)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if exists && shortcuts(dest, "check") != nil {
+		return errors.New("Quit Floppy, its drive and recovery tools first.")
+	}
+	switch mode {
+	case "--uninstall":
+		if !exists {
+			return errors.New("No installed Floppy application.")
+		}
+		if message("Remove Floppy and its shortcuts? Program files will be parked in "+dest+".removed for review. Accounts, edits, receipts and backups stay intact.", 0x124) != 6 {
+			return nil
+		}
+		if err := os.Rename(dest, dest+".removed"); err != nil {
+			return err
+		}
+		if err := shortcuts(dest, "remove"); err != nil {
+			return errors.New("Program removed. Check your Start menu and Send to shortcuts.")
+		}
 		return nil
+	case "--rollback":
+		if !owned(prior) {
+			return errors.New("No verified previous program directory.")
+		}
+		if message("Restore the previous application? Your separate data directory and recovery files stay in place.", 0x124) != 6 {
+			return nil
+		}
+		if exists {
+			err = replace(prior, dest, dest+".newer")
+		} else {
+			err = os.Rename(prior, dest)
+		}
+		if err != nil {
+			return err
+		}
+		return shortcuts(dest, "install")
+	case "install":
+		prompt := "Install Floppy for your Windows account and add a Start menu shortcut?"
+		if exists {
+			prompt = "Update Floppy and save this installation in " + prior + "? Your data directory stays separate. Run Setup --rollback to switch back."
+		}
+		if message(prompt+"\n\n"+dest+"\n\nKeep backups and try this preview with test files first. Cloud Drive mounting requires WinFsp.", 0x24) != 6 {
+			return nil
+		}
+	default:
+		return errors.New("Use Setup, Setup --uninstall or Setup --rollback.")
 	}
 	if err := os.MkdirAll(parent, 0700); err != nil {
 		return err
@@ -83,15 +178,20 @@ func install() error {
 			return err
 		}
 	}
-	if err := os.Rename(stage, dest); err != nil {
+	if !owned(stage) {
+		return errors.New("Incomplete installation stage.")
+	}
+	if exists {
+		err = replace(stage, dest, prior)
+	} else {
+		err = os.Rename(stage, dest)
+	}
+	if err != nil {
 		return err
 	}
 	exe := filepath.Join(dest, "Floppy.exe")
-	ps := exec.Command(filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe"), "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; $f=Join-Path ([Environment]::GetFolderPath('Programs')) 'Floppy.lnk'; if(Test-Path -LiteralPath $f){exit 1}; $s=(New-Object -ComObject WScript.Shell).CreateShortcut($f); $s.TargetPath=$env:FLOPPY_EXE; $s.Save()")
-	ps.Env = append(os.Environ(), "FLOPPY_EXE="+exe)
-	ps.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	if ps.Run() != nil {
-		message("Floppy was installed, but the Start menu shortcut could not be added. Open "+exe, 0x30)
+	if shortcuts(dest, "install") != nil {
+		message("Check the Start menu shortcut. Open "+exe, 0x30)
 	}
 	cmd := exec.Command(exe)
 	cmd.Dir = dest

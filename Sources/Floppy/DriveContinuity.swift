@@ -16,12 +16,13 @@ struct DriveRetry {
     due = nil
   }
 
-  mutating func interrupted(now: Date = Date()) {
+  mutating func interrupted(now: Date = Date(), jitter: Double = .random(in: 0.9...1.1)) {
     if let mountedAt, now.timeIntervalSince(mountedAt) >= 60 { attempts = 0 }
     mountedAt = nil
     wanted = true
     let delays: [TimeInterval] = [2, 5, 10, 20, 40, 60, 120]
-    due = now.addingTimeInterval(delays[min(attempts, delays.count - 1)])
+    let delay = delays[min(attempts, delays.count - 1)] * max(0.9, min(1.1, jitter))
+    due = now.addingTimeInterval(min(120, delay))
     attempts += 1
   }
 

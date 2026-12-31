@@ -1,0 +1,24 @@
+--- oauthutil.go
++++ oauthutil.go
+@@ -1142,1 +1142,6 @@
+-		s.result <- res
++		// Only the first callback is needed. A late callback must not block
++		// shutdown if the OAuth operation has already ended.
++		select {
++		case s.result <- res:
++		default:
++		}
+@@ -1234,5 +1239,8 @@
+-	close(s.result)
+-	_ = s.listener.Close()
+-
+-	// close the server
+-	_ = s.server.Close()
++	// The callback handler can still be writing its response when the
++	// receiver gets the result. Let HTTP finish the response before exit.
++	// No other consumer waits on result after Stop.
++	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
++	defer cancel()
++	if err := s.server.Shutdown(ctx); err != nil {
++		_ = s.server.Close()
++	}

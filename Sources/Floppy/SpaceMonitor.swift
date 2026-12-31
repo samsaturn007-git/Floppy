@@ -332,16 +332,18 @@ struct SpaceHistoryView: View {
         Text("Free space").tag(0)
         Text("Cleanup activity").tag(1)
         Text("Widget & alerts").tag(2)
+        Text("Live status").tag(3)
       }.pickerStyle(.segmented).labelsHidden()
       Group {
         if tab == 1 { ScrollView { CleanupActivity() }.scrollBounceBehavior(.basedOnSize).frame(height: 396) }
         else if tab == 2 {
           VStack(alignment: .leading, spacing: 15) { MonitorOptions(monitor: monitor) }
             .padding(16).card()
-        } else { graph }
+        } else if tab == 3 { LiveStatus() }
+        else { graph }
       }.frame(maxWidth: .infinity, minHeight: 360, alignment: .topLeading)
       HStack {
-        if tab != 1 {
+        if tab == 0 || tab == 2 {
           Button("Clear History…") {
             if confirm("Clear free-space history?", "This removes saved readings. Your activity records stay in place.", "Clear", destructive: true) {
               monitor.clear()

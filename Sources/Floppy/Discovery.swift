@@ -267,6 +267,23 @@ enum FileFocus: String, CaseIterable {
   }
 }
 
+struct DiskHeadroom {
+  let name: String
+  let total, free: Int64
+  var goal: Int64 { min(total, max(15_000_000_000, min(total / 10, 50_000_000_000))) }
+  var shortfall: Int64 { max(0, goal - free) }
+  var pressure: Double { Double(shortfall) / Double(max(1, goal)) }
+
+  static func read(_ url: URL) -> Self? {
+    guard let v = try? url.resourceValues(forKeys: [.volumeNameKey, .volumeTotalCapacityKey,
+      .volumeAvailableCapacityKey, .volumeIsLocalKey, .volumeIsReadOnlyKey]),
+          v.volumeIsLocal == true, v.volumeIsReadOnly == false,
+          let total = v.volumeTotalCapacity, let free = v.volumeAvailableCapacity,
+          total > 0, free >= 0, free <= total else { return nil }
+    return Self(name: v.volumeName ?? "Local disk", total: Int64(total), free: Int64(free))
+  }
+}
+
 struct FileIdeas {
   struct Summary: Identifiable {
     let id: FileFocus
@@ -280,6 +297,9 @@ struct FileIdeas {
     var allocated: Int64 = 0
   }
   var review = [CleanupGroup: ReviewTotal]()
+  var cloudCandidate: Item?
+  var candidateBytes: Int64 = 0
+  var candidateDisk: DiskHeadroom?
   var possibleMatches = false
   var reviewPlan: CleanupSelection?
   var reviewBytes: Int64 = 0
@@ -317,11 +337,16 @@ struct FileIdeas {
     return nil
   }
 
-  static func compute(_ files: [Item], duplicates: [URL: Int], now: Date, root: URL? = nil) -> Self {
+  static func compute(_ files: [Item], duplicates: [URL: Int], now: Date, root: URL? = nil,
+                      managed: [URL] = [], pins: Set<URL> = [], ignored: Set<String> = [],
+                      excluded: Set<String> = []) -> Self {
     var result = Self()
+    let protected = ScanExclusions(excluded)
     var seen = Set<String>()
     var sizes = Set<Int64>()
     var kept = Set<Int>()
+    var volumes = [Int32: DiskHeadroom]()
+    var unavailable = Set<Int32>()
     for file in files {
       if Task.isCancelled { break }
       let unique = seen.insert(file.stamp.key).inserted
@@ -343,6 +368,25 @@ struct FileIdeas {
         result.include(.copies, bytes: extra)
       } else if let kind = reviewKind(file, now: now) {
         result.add(kind, file.allocated)
+        let device = file.stamp.device
+        guard kind == .large, ["Audio", "Images", "Videos", "Archives"].contains(file.category),
+              now.timeIntervalSince(max(file.date, file.modified)) >= 90 * 86400,
+              !file.url.pathComponents.contains("Library"), !unavailable.contains(device) else { continue }
+        guard let disk = volumes[device] ?? DiskHeadroom.read(file.url) else {
+          unavailable.insert(device)
+          continue
+        }
+        volumes[device] = disk
+        let previous = result.candidateDisk?.pressure ?? 0
+        guard disk.pressure > previous || (disk.pressure == previous && file.allocated > result.candidateBytes),
+              !managed.contains(where: { file.url.within($0) }),
+              RoomSource.reason(file, device: device, excluded: protected, pinned: pins,
+                                keepers: [], ignored: ignored, now: now) == nil else { continue }
+        let reclaimable = RoomSource.reclaimable(file.url, allocated: file.allocated)
+        guard reclaimable > 0, disk.pressure > previous || reclaimable > result.candidateBytes else { continue }
+        result.candidateBytes = reclaimable
+        result.candidateDisk = disk
+        result.cloudCandidate = file
       }
     }
     if let root, !result.review.isEmpty, !Task.isCancelled {
@@ -375,10 +419,19 @@ extension Item {
 }
 
 extension Model {
+  var pinnedFolders: Set<String> { Set(jobs.filter { $0.pin && !$0.paused }.map { $0.location.url.path }) }
+
+  var managedRoots: [URL] {
+    drives.filter { $0.sync || $0.vault }.map(\.url) + connectedFolders
+  }
+
   func refreshIdeas() {
     ideasTask?.cancel()
     let files = scan.files
     let groups = duplicates
+    let managed = managedRoots
+    let excluded = storageExclusions.union(pinnedFolders)
+    let ignored = roomPolicy.ignored, pins = roomPins
     let root = selectionRoot
     let now = Date()
     referenceDate = now
@@ -387,7 +440,8 @@ extension Model {
       return
     }
     ideasTask = Task.detached(priority: .utility) {
-      let calculated = FileIdeas.compute(files, duplicates: groups, now: now, root: root)
+      let calculated = FileIdeas.compute(files, duplicates: groups, now: now, root: root, managed: managed,
+                                         pins: pins, ignored: ignored, excluded: excluded)
       await MainActor.run {
         guard !Task.isCancelled else { return }
         self.ideas = calculated

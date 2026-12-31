@@ -6,7 +6,6 @@ extension Model {
     fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy").child(
       "Offline")
   }
-  var pins: [Receipt] { receipts.filter { $0.kind == "Offline" } }
   func keep(_ f: Item, _ d: Location) {
     guard
       confirm(

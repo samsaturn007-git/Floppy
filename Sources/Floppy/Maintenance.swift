@@ -7,10 +7,10 @@ enum CacheReviewLevel: String, CaseIterable {
   case advanced = "Advanced"
   var days: Int { self == .cautious ? 30 : self == .standard ? 7 : 0 }
   var detail: String {
-    days == 0 ? "Includes recent caches and eligible Xcode builds." : "Idle for at least \(days) days."
+    days == 0 ? "Includes recent caches and verified npm projects." : "Idle for at least \(days) days."
   }
   func allows(_ row: MaintenanceEntry, now: Date = Date()) -> Bool {
-    guard let snapshot = row.snapshot else { return false }
+    guard row.protection == nil, let snapshot = row.snapshot else { return false }
     if self == .advanced { return true }
     if row.project != nil { return false }
     return row.id.name != "DerivedData" && now.timeIntervalSince(snapshot.latest) >= Double(days * 86400)
@@ -40,6 +40,7 @@ struct MaintenanceEntry: Identifiable {
   let snapshot: Snapshot?
   let note: String
   var project: ProjectCleanup?
+  var protection: String?
 
   // Compare the whole tree before moving a cache. Editing an existing file
   // does not change the top-level folder's modification date.
@@ -103,16 +104,7 @@ struct MaintenanceEntry: Identifiable {
   // Only dedicated cache trees. Browser profiles under Application Support
   // can contain local data, passwords, sessions and cookies.
   static func cachePaths(_ bundle: String) -> [String] {
-    let browsers = [
-      "com.google.chrome": "Google/Chrome",
-      "com.google.chrome.beta": "Google/Chrome Beta",
-      "com.microsoft.edgemac": "Microsoft Edge",
-      "org.mozilla.firefox": "Firefox/Profiles",
-      "com.brave.browser": "BraveSoftware/Brave-Browser",
-      "com.vivaldi.vivaldi": "Vivaldi",
-      "org.chromium.chromium": "Chromium",
-      "com.google.chrome.canary": "Google/Chrome Canary",
-    ]
+    let browsers = BrowserScope.profiles
     let paths = [bundle] + (browsers[bundle.lowercased()].map { [$0] } ?? [])
     return paths.map { "Library/Caches/" + $0 }
   }
@@ -169,13 +161,15 @@ struct MaintenanceEntry: Identifiable {
       let url = project.appendingPathComponent("node_modules", isDirectory: true)
       guard !ScanExclusions.overlaps(project, excluded), !url.isSync,
         (try? Stamp(url, directory: true)) != nil else { continue }
-      let review = try? ProjectCleanup.inspect(url, home: home, excluded: excluded, now: now)
+      var review: ProjectCleanup?
+      var reason = "Idle 30+ days · clean Git tree · npm ci may download and run scripts"
+      do { review = try ProjectCleanup.inspect(url, home: home, excluded: excluded, now: now) }
+      catch { reason = "Keep · " + error.localizedDescription }
       try Task.checkCancellation()
-      guard size > 0 || review != nil else { continue }
+
       rows.append(Self(id: url, title: project.name + " · node_modules", bundle: nil,
                        size: review?.modules.size ?? size, snapshot: review?.modules,
-                       note: review == nil ? "View only · could not verify an idle npm project"
-                         : "Idle 30+ days · reinstall with npm ci or use Put Back", project: review))
+                       note: reason, project: review))
     }
     return rows.sorted { $0.id.path < $1.id.path }
   }
@@ -205,8 +199,14 @@ struct MaintenanceEntry: Identifiable {
       else { continue }
       if scope != .system, let snapshot = try? Snapshot.read(url, home: home, excluded: excluded) {
         if snapshot.size > 0 {
+          var protection: String?
+          if let bundle {
+            do { try BrowserScope.check(bundle, home: home) } catch { protection = error.localizedDescription }
+          } else if relative == "Library/Developer/Xcode/DerivedData" {
+            protection = "May include checkouts and local edits. Review in Xcode."
+          }
           rows.append(Self(id: url, title: name, bundle: bundle, size: snapshot.size, snapshot: snapshot,
-                           note: "\(snapshot.count.formatted()) items"))
+                           note: "\(snapshot.count.formatted()) items", protection: protection))
         }
       } else {
         var meter = DiskMeter()
@@ -223,7 +223,7 @@ struct MaintenanceEntry: Identifiable {
   }
 
   func toolActive(_ processes: Set<String>, home: URL) -> Bool {
-    if project != nil { return ProjectCleanup.active(processes) }
+    if project != nil || id.name == "node_modules" { return ProjectCleanup.active(processes) }
     if let tool = CacheTool.allCases.first(where: { home.child($0.rawValue).path == id.path }) {
       return tool.active(processes)
     }
@@ -232,6 +232,8 @@ struct MaintenanceEntry: Identifiable {
 
   func removal(home: URL, excluded: [URL], now: Date = Date(),
                processes: () throws -> Set<String> = CacheTool.processes) throws -> RemovalPart {
+    try check(protection == nil, protection ?? "Protected location.")
+    if let bundle { try BrowserScope.check(bundle, home: home) }
     if let project {
       try check(try !ProjectCleanup.active(processes()), "Close Node.js and other package tools first.")
       let current = try ProjectCleanup.inspect(id, home: home, excluded: excluded, now: now)
@@ -279,7 +281,8 @@ extension Model {
         if let bundle = row.bundle {
           try check(DispatchQueue.main.sync {
             !NSWorkspace.shared.runningApplications.contains {
-              $0.bundleIdentifier?.caseInsensitiveCompare(bundle) == .orderedSame
+              $0.bundleIdentifier?.caseInsensitiveCompare(bundle) == .orderedSame ||
+                $0.bundleIdentifier?.lowercased().hasPrefix(bundle.lowercased() + ".") == true
             }
           }, "Quit \(row.title) before clearing its cache.")
         } else if row.project == nil {
@@ -357,6 +360,7 @@ struct MaintenanceView: View {
   init(initialScope: MaintenanceScope = .apps) {
     _scope = Local(initialValue: initialScope)
   }
+  @Local private var system = false
   @Local private var level = CacheReviewLevel.standard
   @Local private var rows = [MaintenanceEntry]()
   @Local private var chosen = Set<URL>()
@@ -370,7 +374,9 @@ struct MaintenanceView: View {
   @Local private var permanent = false
 
   private func active(_ row: MaintenanceEntry) -> Bool {
-    row.bundle.map { running.contains($0.lowercased()) } == true || busyTools.contains(row.id)
+    row.bundle.map { bundle in
+      running.contains { $0 == bundle.lowercased() || $0.hasPrefix(bundle.lowercased() + ".") }
+    } == true || busyTools.contains(row.id)
   }
 
   private func refreshRunning() {
@@ -383,6 +389,7 @@ struct MaintenanceView: View {
       HStack {
         Text("Caches & System Data").font(.title2.bold())
         Spacer()
+        Button("Explain…") { system = true }
         if scope != .system {
           Picker("Review level", selection: $level) {
             ForEach(CacheReviewLevel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -410,7 +417,8 @@ struct MaintenanceView: View {
         }.font(.callout)
       }
       footer
-    }.padding(20).frame(width: 628)
+    }.padding(20).frame(width: 660)
+      .sheet(isPresented: $system) { SystemTools(group: scope == .system ? .library : .developer).sheetStyle() }
       .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) {
         _ in refreshRunning()
       }
@@ -537,9 +545,9 @@ struct MaintenanceView: View {
       VStack(alignment: .leading, spacing: 3) {
         Text(row.title).font(.headline).lineLimit(1).truncationMode(.middle)
         Text(row.id.path).lineLimit(1).truncationMode(.middle).help(row.id.path)
-        Text(busy ? (scope == .tools ? "Close active tools, then refresh" : "Quit the app first") :
+        Text(row.protection ?? (busy ? (scope == .tools ? "Close active tools, then refresh" : "Quit the app first") :
              row.project != nil && !eligible ? "Choose Advanced to review npm dependencies" :
-             row.snapshot != nil && !eligible ? "Outside this review level" : row.note)
+             row.snapshot != nil && !eligible ? "Outside this review level" : row.note))
           .font(.callout).foregroundStyle(busy ? FloppyStyle.amber : FloppyStyle.muted)
       }
       Spacer()

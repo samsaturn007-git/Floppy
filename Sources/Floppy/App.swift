@@ -30,6 +30,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
       if m.automaticStorage { m.measureStorage() }
     }
     DropTray.shared.start()
+    GlobalFind.shared.configure(UserDefaults.standard.string(forKey: "findAnywhere") ?? "")
     m.checkStorage()
     ConnectionMonitor.shared.start { CloudHub.shared.networkChanged(online: $0) }
     timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
@@ -62,6 +63,19 @@ final class Delegate: NSObject, NSApplicationDelegate {
       }
     }
   }
+  @MainActor @objc func quickActionsInFloppy(
+    _ pasteboard: NSPasteboard, userData: String?,
+    error errorPointer: AutoreleasingUnsafeMutablePointer<NSString?>
+  ) {
+    let files = pasteboard.readObjects(forClasses: [NSURL.self],
+      options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    let m = Model.shared
+    guard !files.isEmpty, m.panel == nil, !m.welcome, m.busy == nil,
+          !NSApp.windows.contains(where: { $0.identifier?.rawValue == "main" && $0.attachedSheet != nil })
+    else { errorPointer.pointee = "Select files and finish any open Floppy review first."; return }
+    m.showTools(files)
+  }
+
   @MainActor @objc func organizeInFloppy(
     _ pasteboard: NSPasteboard, userData: String?,
     error errorPointer: AutoreleasingUnsafeMutablePointer<NSString?>
@@ -139,15 +153,16 @@ final class Delegate: NSObject, NSApplicationDelegate {
     guard mounted else { return .terminateNow }
     // Give Finder time to remove managed links without blocking AppKit on
     // Launch Services during logout.
-    let reply = DispatchWorkItem { sender.reply(toApplicationShouldTerminate: true) }
+    var replied = false
+    let reply: @MainActor @Sendable () -> Void = {
+      guard !replied else { return }
+      replied = true
+      sender.reply(toApplicationShouldTerminate: true)
+    }
     DriveLinks.queue.async {
-      DispatchQueue.main.async {
-        if !reply.isCancelled { reply.perform(); reply.cancel() }
-      }
+      DispatchQueue.main.async { reply() }
     }
-    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-      if !reply.isCancelled { reply.perform(); reply.cancel() }
-    }
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { reply() }
     return .terminateLater
   }
 }
@@ -194,6 +209,7 @@ struct FloppyApp: App {
   var body: some Scene {
     Window("Floppy", id: "main") {
       Shell(showSidebar: $showSidebar).environmentObject(m).frame(minWidth: 760, minHeight: 540)
+        .onReceive(CloudHub.shared.$accounts) { m.connectedFolders = $0.compactMap(\.source) }
         .onContinueUserActivity(CSSearchableItemActionType) { activity in
           if let id = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String {
             CloudHub.shared.openResult(id)
@@ -239,6 +255,7 @@ extension FocusedValues {
 private struct WorkspaceCommands: Commands {
   @ObservedObject var m: Model
   @Binding var showSidebar: Bool
+  @AppStorage("commandKey") private var commandKey = "p"
   @FocusedValue(\.canFindInWorkspace) private var canFind
   private var unavailable: Bool { canFind == nil || m.panel != nil }
   private var locked: Bool { unavailable || m.busy != nil }
@@ -269,6 +286,16 @@ private struct WorkspaceCommands: Commands {
       }
     }
     CommandGroup(after: .newItem) {
+      Button("Quick Actions…", systemImage: "circle.hexagongrid") {
+        m.openTools(m.picked.map(\.url))
+      }.keyboardShortcut(KeyEquivalent(commandKey.first ?? "p"), modifiers: [.command, .shift]).disabled(locked)
+      Button("Find Files by Text or Source…", systemImage: "text.viewfinder") {
+        m.openTools(page: .find)
+      }.keyboardShortcut("f", modifiers: [.command, .shift]).disabled(locked)
+      Button("Desktop Utilities…", systemImage: "switch.2") { m.panel = .utilities }.disabled(locked)
+      Button("Release Pilot…", systemImage: "checklist") { m.panel = .releasePilot }.disabled(unavailable)
+      Button("File Shelf…", systemImage: "tray.full") { m.openTools(page: .shelf) }.disabled(locked)
+      Divider()
       Button("Connect a Drive…", systemImage: "externaldrive.badge.plus") {
         m.plan = []
         m.panel = .connect
@@ -369,14 +396,20 @@ private struct FloppySidebar: View {
   @Environment(\.accessibilityReduceTransparency) var opaque
   @Environment(\.colorSchemeContrast) var contrast
   @Namespace private var selection
+  @AppStorage("pinSpaceMap") private var pinMap = false
+  @Local private var toolsOpen = false
+  private var activeRoute: Route? {
+    if case .page(let page) = m.route { return .page(page.sidebarPage(pinMap: pinMap)) }
+    return m.route
+  }
 
   private func sidebarItem(_ target: Route, title: String, icon: String, scene: Scenery, badge: Int = 0)
     -> some View
   {
-    let active = m.route == target
+    let active = activeRoute == target
     let palette = scene.palette
     return Button {
-      if !active { m.route = target }
+      if m.route != target { m.route = target }
     } label: {
       HStack(spacing: 10) {
         Image(systemName: icon)
@@ -417,7 +450,7 @@ private struct FloppySidebar: View {
     ForEach(items) { page in
       sidebarItem(
         .page(page), title: page.rawValue, icon: page.icon, scene: page.scenery,
-        badge: page == .activity ? m.interrupted.count + m.pending.count : 0)
+        badge: page == .activity ? m.interrupted.count + m.pending.count + m.outstandingPlacements : 0)
     }
   }
 
@@ -432,9 +465,9 @@ private struct FloppySidebar: View {
                 .foregroundStyle(FloppyStyle.ink)
             }.padding(.leading, 7)
               .padding(.top, compact ? 10 : 19).padding(.bottom, compact ? 10 : 18)
-            pages([.overview, .spaceMap, .clean, .organize, .shared])
+            pages(Page.primary)
+            if pinMap { pages([.spaceMap]) }
             sectionTitle("Locations")
-            pages([.cloudDrive])
             ForEach(m.drives) { d in
               sidebarItem(
                 .drive(d.id), title: d.title,
@@ -456,19 +489,21 @@ private struct FloppySidebar: View {
               }.foregroundStyle(FloppyStyle.link)
                 .padding(.horizontal, 11).frame(height: compact ? 30 : 36)
             }.buttonStyle(RowButton()).disabled(m.busy != nil).help("Connect a drive (⌘K)")
-            sectionTitle("History")
-            pages([.activity, .deleted])
-            sectionTitle("Tools")
-            pages([.apps, .automations, .agents])
+            DisclosureGroup(isExpanded: $toolsOpen) {
+              pages(Page.tools)
+            } label: {
+              Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(FloppyStyle.muted)
+            }.padding(.top, compact ? 6 : 14)
           }.padding(.horizontal, 11).padding(.bottom, compact ? 6 : 14)
         }.scrollBounceBehavior(.basedOnSize).clipped()
-          .onChange(of: m.route, initial: true) {
-            if let target = m.route { proxy.scrollTo(target) }
+          .onChange(of: activeRoute, initial: true) {
+            if case .page(let page) = activeRoute, Page.tools.contains(page) { toolsOpen = true }
+            if let target = activeRoute { DispatchQueue.main.async { proxy.scrollTo(target) } }
           }
           .onGeometryChange(for: CGFloat.self) {
             $0.size.height
           } action: { _ in
-            if let target = m.route { proxy.scrollTo(target) }
+            if let target = activeRoute { proxy.scrollTo(target) }
           }
       }
       Divider().padding(.horizontal, 18)
@@ -516,7 +551,7 @@ struct Shell: View {
     switch m.route {
     case .page(.clean), .page(.organize): return m.scan.files.isEmpty ? nil : "Search files"
     case .page(.automations): return m.jobs.isEmpty ? nil : "Search folders"
-    case .page(.activity): return m.receipts.isEmpty && m.trashRecords.isEmpty ? nil : "Search activity"
+    case .page(.activity): return m.receipts.isEmpty && m.trashRecords.isEmpty && m.placements.isEmpty && m.cloudRemovals.isEmpty ? nil : "Search activity"
     case .page(.deleted):
       let deleted =
         !m.trashRecords.isEmpty || m.entries.contains { $0.deleted != nil }
@@ -538,11 +573,14 @@ struct Shell: View {
       if showSidebar {
         GeometryReader { size in
           // Leave space for the first few locations before the list needs to scroll.
-          let regularHeight = 715 + 40 * min(3, m.drives.count)
+          let regularHeight = 604 + 40 * min(3, m.drives.count)
           FloppySidebar(compact: size.size.height < CGFloat(regularHeight))
-        }.frame(minWidth: 216, idealWidth: 224, maxWidth: 236, maxHeight: .infinity)
+        }.frame(minWidth: 196, idealWidth: 208, maxWidth: 216, maxHeight: .infinity)
       }
       detail
+    }
+    .onChange(of: m.busy) {
+      if let phase = m.busy ?? m.notice { AccessibilityNotification.Announcement(phase).post() }
     }
     .onPreferenceChange(SearchScope.self) { pageSearch = $0 }
     .onChange(of: searchLabel) { if searchLabel == nil { m.query = "" } }
@@ -560,6 +598,12 @@ struct Shell: View {
         }
       }
 
+      if m.canGoBack && m.route != .page(.spaceMap) {
+        ToolbarItem(placement: .navigation) {
+          Button("Back", systemImage: "chevron.backward") { m.goBack() }
+            .keyboardShortcut("[", modifiers: .command).help("Back")
+        }
+      }
       if let searchLabel {
         ToolbarItem {
           ToolbarSearch(prompt: searchLabel, text: $m.query, focus: searchFocus)
@@ -587,7 +631,7 @@ struct Shell: View {
     .tint(FloppyStyle.link)
     .dropDestination(for: URL.self) { urls, _ in
       guard m.busy == nil, m.panel == nil else { return false }
-      m.prepare(urls)
+      m.openTools(urls)
       return true
     } isTargeted: {
       hovering = $0 && m.busy == nil && m.panel == nil
@@ -620,11 +664,20 @@ struct Shell: View {
     .sheet(isPresented: $m.welcome) { ScanWelcome().sheetStyle() }
     .sheet(
       isPresented: Binding(get: { m.panel != nil }, set: { if !$0 { m.panel = nil } }),
-      onDismiss: { m.plan = [] }
+      onDismiss: {
+        m.plan = []
+        m.toolURLs = []
+        let next = m.afterTools
+        m.afterTools = nil
+        next?()
+      }
     ) {
       Group {
         switch m.panel {
         case nil: EmptyView()
+        case .utilities: DesktopUtilities(session: .shared)
+        case .releasePilot: ReleasePilot(hub: .shared)
+        case .tools: FileTools(urls: m.toolURLs, page: m.toolPage)
         case .network, .restoreNetwork: NetworkFolder()
         case .restoreCloud: SharePanel(cloud: true, receiving: true) { m.panel = .restoreSource }
         case .restoreSource: Connect(restoring: true)
@@ -656,6 +709,27 @@ struct Shell: View {
     }
   }
 
+  private func workspaceTabs(_ pages: [Page], title: String) -> some View {
+    HStack {
+      Picker(title, selection: $m.route) {
+        ForEach(pages) { page in
+          Text(page == .organize ? "Organize" : page == .activity ? "History" : page.rawValue)
+            .tag(Optional(Route.page(page)))
+        }
+      }.pickerStyle(.segmented).labelsHidden().fixedSize()
+      Spacer()
+      if title == "Activity" {
+        Button("Restore Files…", systemImage: "arrow.uturn.backward") { m.panel = .restore }
+          .disabled(m.busy != nil)
+      } else {
+        Button("Tools…", systemImage: "circle.hexagongrid") { m.openTools(m.picked.map(\.url)) }
+          .disabled(m.busy != nil).help("Quick Actions, Find and Shelf")
+        Button("Copy Files…", systemImage: "doc.on.doc") {
+          m.prepare(choose("Review Copy", files: true, multiple: true))
+        }.disabled(m.busy != nil)
+      }
+    }.padding(.horizontal, 20).padding(.top, 12)
+  }
   private var detail: some View {
     VStack(spacing: 0) {
       if let stream = m.stream {
@@ -670,6 +744,11 @@ struct Shell: View {
         }.padding(12).background(FloppyStyle.sidebar)
       }
 
+      if m.route == .page(.organize) || m.route == .page(.shared) {
+        workspaceTabs([.organize, .shared], title: "Files")
+      } else if m.route == .page(.activity) || m.route == .page(.deleted) {
+        workspaceTabs([.activity, .deleted], title: "Activity")
+      }
       switch m.route {
       case .page(.clean), .page(.organize): FileBrowser(organize: m.route == .page(.organize))
       case .page(.spaceMap): SpaceMap(group: m.initialMapGroup)
@@ -701,8 +780,8 @@ struct Shell: View {
                 FloppyStyle.link, style: StrokeStyle(lineWidth: 2, dash: [8, 5])))
           VStack(spacing: 12) {
             Mascot(size: 110)
-            Text("Drop files to review a copy").font(.title2.bold())
-            Text("You’ll choose a destination before copying.").foregroundStyle(.secondary)
+            Text("Drop for Quick Actions").font(.title2.bold())
+            Text("Review files, add to the shelf or choose an action.").foregroundStyle(.secondary)
           }
         }.padding(16).allowsHitTesting(false)
           .transition(reduceMotion ? .opacity : .scale(scale: 0.98).combined(with: .opacity))

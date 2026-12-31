@@ -359,6 +359,23 @@ async function run() {
         }
         assert.ok(!fs.existsSync(shortcut))
       })
+      await exercise('Classic Explorer command round trip', async () => {
+        const key = 'HKCU\\Software\\Classes\\*\\shell\\Floppy.QuickActions\\command'
+        const query = () =>
+          require('node:child_process').execFileSync(
+            path.join(process.env.SystemRoot, 'System32', 'reg.exe'),
+            ['query', key, '/ve'],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+          )
+        assert.throws(query)
+        try {
+          await call('settings', { explorerCommand: true })
+          assert.ok(query().includes('--floppy-actions "%1"'))
+        } finally {
+          await call('settings', { explorerCommand: false })
+        }
+        assert.throws(query)
+      })
       await exercise('Launch at login registration and removal', async () => {
         const registered = () =>
           app.evaluate(({ app }) => app.getLoginItemSettings({ path: process.execPath }).openAtLogin)
@@ -473,6 +490,13 @@ async function run() {
       assert.deepEqual(fs.readFileSync(path.join(backup, 'Inbox restored', path.basename(fixture))), bytes)
     })
     await exercise('Recycle Bin and Put Back', async () => {
+      await app.evaluate(({ dialog }, file) => {
+        const original = dialog.showMessageBox
+        dialog.showMessageBox = async (_parent, opts) => {
+          dialog.showMessageBox = original
+          return { response: opts.buttons[1] === 'Recycle' && opts.detail.split('\n')[0] === file ? 1 : 0 }
+        }
+      }, fixture)
       await call('trash', { items: await call('files', { paths: [fixture] }) })
       assert.ok(!fs.existsSync(fixture))
       const j = (await state()).activity.find((j) => j.type === 'Recycle')
