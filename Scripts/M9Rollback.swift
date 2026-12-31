@@ -80,7 +80,7 @@ import Foundation
       try verifyExports(["Legacy.txt": message])
       try vault.store(source, path: "Updated.bin", stamp: Stamp(source))
       try job.perform(db)
-      print("PASS build 36 validated the shortcut and resumed the build 35 copy after expiry")
+      print("PASS current build validated the shortcut and resumed the build 35 copy after expiry")
     } else {
       try verifyExports(["Legacy.txt": message, "Updated.bin": data])
       try check(try action == "verify" && record.restored != nil && MacPilot.load(db).ended &&

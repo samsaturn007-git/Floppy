@@ -72,7 +72,7 @@ globalThis.floppyGuides = [
   },
   {
     "id" : "automation",
-    "text" : "In Automations → Cache cleanup, start with Dry run only. Choose Weekly or Daily below and a space limit. Review the paths and approve the schedule. Runs wait for external power and five idle minutes. Only verified Go build outputs can move automatically to Trash. App caches and npm projects are preview only. Scheduled deletion is never permanent in build 36. Review earlier schedules again after upgrading.",
+    "text" : "In Automations → Cache cleanup, start with Dry run only. Choose Weekly or Daily below and a space limit. Review the paths and approve the schedule. Runs wait for external power and five idle minutes. Only verified Go build outputs can move automatically to Trash. App caches and npm projects are preview only. Scheduled cleanup never deletes files permanently. Review earlier schedules again after upgrading.",
     "title" : "Schedule cache cleanup"
   },
   {

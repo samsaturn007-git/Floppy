@@ -7,8 +7,8 @@
 <key>CFBundleExecutable</key><string>Floppy</string>
 <key>CFBundleIdentifier</key><string>local.floppy.mac</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.4.0</string>
-<key>CFBundleVersion</key><string>36</string>
+<key>CFBundleShortVersionString</key><string>1.5.0</string>
+<key>CFBundleVersion</key><string>37</string>
 <key>LSMinimumSystemVersion</key><string>26.2</string>
 <key>NSAppleEventsUsageDescription</key><string>Floppy uses Finder to show or empty Trash after confirmation. On request it reads selected Mail counts and sizes or controls Music and shows the current track.</string>
 <key>NSNetworkVolumesUsageDescription</key><string>Floppy opens cloud projects, game folders and files you select on network drives.</string>

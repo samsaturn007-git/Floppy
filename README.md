@@ -173,6 +173,8 @@ For an encrypted example, try the [sample vault and recovery kit](Samples/Restor
 
 [Mac PRD](Docs/PRD-Mac.md) · [Windows PRD](Docs/PRD-Windows.md) · [Competitive research and shared requirements](Docs/ProductResearch.md) · [Build 35 milestones](Docs/Milestones.md)
 
+**Mac 1.5.0 RC1 (build 37)** is the current [release candidate](Docs/Mac-M9.md). The Mac download above is 1.4.0 (build 35). Test the candidate with a separate macOS user and disposable files. It shares the installed app’s profile and omits the Google sign-in client.
+
 On Mac, [M5 file search and Quick Actions](Docs/Mac-M5.md) adds on-device text search, Finder Services, a persistent file shelf and reviewed CLI proposals. [M6 local tools](Docs/Mac-M6.md) adds image redaction, PDFs, video and audio conversion, print layouts, QR codes and invoices. [M7 System Tools](Docs/Mac-M7.md) adds file explanations, local history auditing, Docker review, reset and repair, update checks and process monitoring. In M7, schedules default to dry runs. Only verified Go build archives can move automatically, always to Trash.
 
 [M8 Desktop Utilities](Docs/Mac-M8.md) adds opt-in clipboard history and a paste queue, screenshots, color sampling, focus and awake timers, screen cleaning and Music controls. Mail, the Chrome companion and a one-file ClamAV review are separate requests. Open **File → Desktop Utilities** in the Mac development build.

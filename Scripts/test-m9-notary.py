@@ -39,7 +39,9 @@ xcrun)
     *) exit 4 ;;
     esac ;;
 syspolicy_check) [[ $FAIL != policy ]] ;;
-package-dmg.sh) touch "$FLOPPY_DIST/Floppy-1.4.0.dmg" ;;
+package-dmg.sh)
+    version=$(plutil -extract CFBundleShortVersionString raw Scripts/Info.plist)
+    touch "$FLOPPY_DIST/Floppy-$version.dmg" ;;
 esac
 '''
 

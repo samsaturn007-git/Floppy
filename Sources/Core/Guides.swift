@@ -31,7 +31,7 @@ public enum FloppyGuides {
     ("storage", "Understand disk usage",
      "Overview shows measured categories and scan coverage. Switch between a ring and bars. In Space Map, choose Compare folder to compare file types and large subfolders. Some system areas may stay inaccessible."),
     ("automation", "Schedule cache cleanup",
-     "In Automations → Cache cleanup, start with Dry run only. Choose Weekly or Daily below and a space limit. Review the paths and approve the schedule. Runs wait for external power and five idle minutes. Only verified Go build outputs can move automatically to Trash. App caches and npm projects are preview only. Scheduled deletion is never permanent in build 36. Review earlier schedules again after upgrading."),
+     "In Automations → Cache cleanup, start with Dry run only. Choose Weekly or Daily below and a space limit. Review the paths and approve the schedule. Runs wait for external power and five idle minutes. Only verified Go build outputs can move automatically to Trash. App caches and npm projects are preview only. Scheduled cleanup never deletes files permanently. Review earlier schedules again after upgrading."),
     ("drive", "Recover pending Drive uploads",
      "Floppy retries interrupted mounts while open. Eject pauses recovery. Restore Shortcuts repairs Finder Favorites and the Desktop alias. Save a separate copy of important edits, check the upload queue and use Refresh Drive after reconnecting. Wait for uploads to finish before ejecting."),
     ("large", "Find large files",
