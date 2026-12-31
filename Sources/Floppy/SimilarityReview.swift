@@ -37,7 +37,8 @@ struct SimilarityReview: View {
         }.listSurface()
       } else if operation != nil {
         VStack(spacing: 10) {
-          ProgressView(value: fraction).frame(width: 240)
+          ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.68).frame(height: 158)
+          ProgressView(value: fraction).frame(width: 190)
           Text(message).monospacedDigit()
           Button("Stop") { stop(); message = "Comparison stopped." }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -112,7 +113,7 @@ struct SimilarityReview: View {
           DispatchQueue.main.async {
             guard generation == token else { return }
             fraction = Double(n) / Double(max(1, total))
-            message = "Comparing \(n) of \(total)"
+            message = "Comparing local media…"
           }
         }
       }

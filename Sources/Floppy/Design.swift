@@ -40,11 +40,11 @@ enum FloppyStyle {
   static let accent = Color(light: 0x00745E, dark: 0x126C36)
   static let jade = Color(light: 0x078069, dark: 0x58C77C)
   static let link = Color(light: 0x006551, dark: 0x85E699)
-  static let slate = Color(light: 0x4F648A, dark: 0xB6C6C2)
+  static let slate = Color(light: 0x49645C, dark: 0xB6C6C2)
   static let amber = Color(light: 0xA35B14, dark: 0xF1BE72)
   static let canvas = Color(light: 0xF7F8F7, dark: 0x000000)
-  static let sidebar = Color(light: 0xEDF0EE, dark: 0x080A09)
-  static let surface = Color(light: 0xFFFFFF, dark: 0x111412)
+  static let sidebar = Color(light: 0xEDF0EE, dark: 0x060807)
+  static let surface = Color(light: 0xFFFFFF, dark: 0x0E110F)
   static let ink = Color(light: 0x192621, dark: 0xEFF3F0)
   static let muted = Color(light: 0x5A6863, dark: 0xA3AEA7)
   static let selected = Color(light: 0xCDE9DE, dark: 0x113720)
@@ -52,7 +52,18 @@ enum FloppyStyle {
   static let greenMidtone = Color(light: 0x00997F, dark: 0x48BD6A)
   static let greenShadow = Color(light: 0x00604C, dark: 0x1B8544)
   static let hairline = ink.opacity(0.105)
-  static let response = Animation.spring(response: 0.28, dampingFraction: 1)
+  static func rim(_ scheme: ColorScheme, primary: Bool = false) -> LinearGradient {
+    let highlight = Color.white.opacity(scheme == .dark || primary ? 0.24 : 0.92)
+    let edge = primary ? Color.white.opacity(0.11) : hairline
+    return LinearGradient(colors: [highlight, edge, edge], startPoint: .top, endPoint: .bottom)
+  }
+  static func display(_ size: CGFloat = 29) -> Font {
+    .system(size: size, weight: .semibold)
+  }
+  static func amount(_ size: CGFloat) -> Font {
+    .system(size: size, weight: .semibold, design: .rounded)
+  }
+  static let response = Animation.spring(response: 0.30, dampingFraction: 0.88)
 }
 
 extension Color {
@@ -85,6 +96,42 @@ struct Mascot: View {
   }
 }
 
+// Glass is reserved for controls and navigation above the readable content layer.
+// A tinted backing keeps both the system and reduced-transparency versions legible.
+private struct GlassPlate<S: InsettableShape>: ViewModifier {
+  let shape: S
+  let tint: Color
+  let interactive: Bool
+  @Environment(\.accessibilityReduceTransparency) private var opaque
+  @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.colorScheme) private var scheme
+  @ReducedMotion private var reduce: Bool
+
+  func body(content: Content) -> some View {
+    let solid = opaque || contrast == .increased
+    // Apply color in the shape layer. Tinted glass clears the entire
+    // offscreen backing store during macOS window snapshotting.
+    let glass = Glass.regular
+    return content
+      .background {
+        if solid {
+          shape.fill(tint)
+        } else {
+          shape.fill(tint.opacity(scheme == .dark ? 0.74 : 0.57))
+            .glassEffect(interactive && !reduce ? glass.interactive() : glass, in: shape)
+        }
+      }
+      .overlay {
+        if solid {
+          shape.strokeBorder(contrast == .increased ? FloppyStyle.ink.opacity(0.5) : FloppyStyle.hairline)
+            .allowsHitTesting(false)
+        } else {
+          shape.strokeBorder(FloppyStyle.rim(scheme)).allowsHitTesting(false)
+        }
+      }
+  }
+}
+
 private struct Surface: ViewModifier {
   @Environment(\.colorSchemeContrast) var contrast
   let radius: CGFloat
@@ -93,20 +140,35 @@ private struct Surface: ViewModifier {
     let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
     content.background {
       shape.fill(FloppyStyle.surface)
-        .shadow(color: .black.opacity(0.06), radius: 6, y: 2)
+        .shadow(color: Color(rgb: 0x08251B).opacity(0.05), radius: 8, y: 3)
     }
     .overlay {
-      shape.strokeBorder(FloppyStyle.ink.opacity(contrast == .increased ? 0.48 : 0.10))
+      shape.strokeBorder(FloppyStyle.ink.opacity(contrast == .increased ? 0.48 : 0.075))
         .allowsHitTesting(false)
     }
   }
 }
 
 extension View {
-  func card(_ radius: CGFloat = 16) -> some View { modifier(Surface(radius: radius)) }
+  func glassPlate(_ radius: CGFloat = 15, tint: Color = FloppyStyle.surface,
+                  interactive: Bool = false) -> some View {
+    modifier(GlassPlate(shape: RoundedRectangle(cornerRadius: radius, style: .continuous),
+                        tint: tint, interactive: interactive))
+  }
+
+  func glassDisc(tint: Color = FloppyStyle.surface, interactive: Bool = false) -> some View {
+    modifier(GlassPlate(shape: Circle(), tint: tint, interactive: interactive))
+  }
+
+  func utilitySelector() -> some View {
+    pickerStyle(.segmented).labelsHidden()
+      .padding(3).glassPlate(11)
+  }
+
+  func card(_ radius: CGFloat = 14) -> some View { modifier(Surface(radius: radius)) }
 
   func sheetStyle() -> some View {
-    tint(FloppyStyle.link).background(FloppyStyle.canvas)
+    tint(FloppyStyle.link).background(WorkspaceBackground())
   }
 
   func listSurface() -> some View {
@@ -116,28 +178,7 @@ extension View {
   }
 
   func glassAction(primary: Bool = false) -> some View {
-    modifier(GlassAction(primary: primary))
-  }
-}
-
-private struct GlassAction: ViewModifier {
-  let primary: Bool
-  @Environment(\.accessibilityReduceTransparency) var opaque
-  @Environment(\.colorSchemeContrast) var contrast
-
-  @ViewBuilder func body(content: Content) -> some View {
-    if opaque || contrast == .increased {
-      if primary {
-        content.buttonStyle(.borderedProminent).tint(FloppyStyle.accent)
-      } else {
-        content.buttonStyle(.bordered).tint(nil as Color?)
-      }
-    } else if primary {
-      // Keep the primary label legible on both opaque and translucent sheets.
-      content.buttonStyle(WorkspaceAction())
-    } else {
-      content.buttonStyle(.glass).tint(nil as Color?)
-    }
+    buttonStyle(WorkspaceAction(primary: primary))
   }
 }
 
@@ -151,15 +192,25 @@ struct Tile: View {
       .foregroundStyle(color)
       .frame(width: size, height: size)
       .background(
-        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-          .fill(
-            .linearGradient(
-              colors: [color.opacity(0.19), color.opacity(0.075)],
-              startPoint: .topLeading, endPoint: .bottomTrailing)
-          )
-          .overlay(RoundedRectangle(cornerRadius: size * 0.28).strokeBorder(color.opacity(0.12)))
-      )
+        LinearGradient(colors: [color.opacity(0.18), color.opacity(0.075)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing),
+        in: RoundedRectangle(cornerRadius: size * 0.28, style: .continuous))
+      .overlay(RoundedRectangle(cornerRadius: size * 0.28).strokeBorder(color.opacity(0.09)))
       .accessibilityHidden(true)
+  }
+}
+
+struct UtilityTitle: View {
+  let title: String
+  let icon: String
+
+  var body: some View {
+    HStack(spacing: 9) {
+      Tile(icon: icon, color: FloppyStyle.jade, size: 30)
+      Text(title).font(.system(size: 19, weight: .semibold)).tracking(-0.4)
+        .foregroundStyle(FloppyStyle.ink).lineLimit(1).minimumScaleFactor(0.84)
+        .accessibilityAddTraits(.isHeader)
+    }
   }
 }
 
@@ -172,7 +223,7 @@ struct PanelHeading: View {
     HStack(alignment: .top, spacing: 14) {
       Tile(icon: icon, color: color, size: 44)
       VStack(alignment: .leading, spacing: 5) {
-        Text(title).font(.system(size: 17, weight: .semibold)).tracking(-0.2).foregroundStyle(
+        Text(title).font(.system(size: 15, weight: .semibold)).tracking(-0.2).foregroundStyle(
           FloppyStyle.ink
         )
         .accessibilityAddTraits(.isHeader)
@@ -225,32 +276,27 @@ struct StartPanel<Actions: View>: View {
 
   var body: some View {
     GeometryReader { proxy in
+      let short = proxy.size.height < 370
       ScrollView {
-        VStack(alignment: .leading, spacing: 0) {
-          WorkspaceBanner(identity: identity, title: title, roomy: true, joined: true)
-          VStack(alignment: .leading, spacing: 16) {
-            Text(detail).font(.system(size: 15)).foregroundStyle(FloppyStyle.ink)
-              .lineSpacing(4).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            GlassEffectContainer(spacing: 10) {
-              ActionRows(spacing: 12) { actions }.controlSize(.large)
-            }
-          }
-          .padding(.horizontal, 26).padding(.vertical, 22)
-          .background(
-            LinearGradient(colors: [identity.scene.palette.accent.opacity(0.065), .clear],
-                           startPoint: .topLeading, endPoint: .bottomTrailing))
+        VStack(spacing: short ? 12 : 18) {
+          Image(systemName: identity.icon)
+            .font(.system(size: short ? 29 : 38, weight: .regular))
+            .symbolRenderingMode(.hierarchical)
+            .foregroundStyle(FloppyStyle.jade)
+            .frame(width: short ? 64 : 86, height: short ? 64 : 86)
+            .glassDisc(tint: FloppyStyle.selected)
+            .shadow(color: FloppyStyle.accent.opacity(0.09), radius: 12, y: 4)
+            .accessibilityHidden(true)
+          VStack(spacing: 8) {
+            Text(title).font(FloppyStyle.display(short ? 25 : 31))
+              .foregroundStyle(FloppyStyle.ink).accessibilityAddTraits(.isHeader)
+            Text(detail).font(.system(size: 14)).foregroundStyle(FloppyStyle.muted)
+              .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: 405)
+          }.multilineTextAlignment(.center)
+          ActionRows(spacing: 10) { actions }.controlSize(.large).padding(.top, 4)
         }
-        .frame(maxWidth: 772, alignment: .leading)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .card(18)
-        .background {
-          RoundedRectangle(cornerRadius: 18, style: .continuous)
-            .fill(FloppyStyle.surface)
-            .shadow(color: identity.scene.palette.accent.opacity(0.11), radius: 20, y: 4)
-        }
-        .padding(.horizontal, 18).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: proxy.size.height)
+        .padding(16).frame(maxWidth: .infinity, minHeight: proxy.size.height)
       }.scrollBounceBehavior(.basedOnSize)
     }
   }

@@ -195,16 +195,12 @@ struct FileBrowser: View {
   }
 
   @ViewBuilder private func folderHeader(_ root: URL, compact: Bool) -> some View {
-    let count = m.scan.files.count
     let size = m.ideas.categories.values.reduce(0, +)
-    let usage = m.ideas.categories.isEmpty ? "" : " · " + bytes(size) + " on disk"
-    HStack(spacing: 10) {
-      Tile(icon: "folder.fill", color: FloppyStyle.jade, size: 34)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(m.scanTitle).font(.title2.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-          .accessibilityAddTraits(.isHeader)
-        Text(m.folderPhase?.label ?? ("\(count.formatted()) \(count == 1 ? "file" : "files")" + usage))
-          .font(.callout).foregroundStyle(.secondary).monospacedDigit()
+    HStack(alignment: .firstTextBaseline, spacing: 9) {
+      Text(m.scanTitle).font(FloppyStyle.display(compact ? 24 : 28))
+        .lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+      if !m.ideas.categories.isEmpty {
+        Text(bytes(size) + " on disk").foregroundStyle(FloppyStyle.muted).fixedSize()
       }
       Spacer()
       if m.scan.skipped > 0 {
@@ -254,7 +250,7 @@ struct FileBrowser: View {
       }.fixedSize().tint(nil as Color?)
         .labelStyle(CompactLabel(iconOnly: compact && !organize))
     }.disabled(m.busy != nil).padding(.horizontal, 20).padding(.vertical, 10)
-    if !organize && !m.scan.files.isEmpty {
+    if !m.ideas.categories.isEmpty && (!organize || !compact) {
       CategoryBar(groups: m.ideas.categories, filter: $m.fileFilter)
     }
   }
@@ -340,11 +336,13 @@ struct FileBrowser: View {
 
   private func fileTable(compact: Bool) -> some View {
     Table(of: Item.self, selection: $m.selected, sortOrder: $sort) {
-      TableColumn("Name", value: \.name) { f in
+      TableColumn("Name and location", value: \.name) { f in
         Label {
           VStack(alignment: .leading) {
-            MatchHighlight(f.name, query: m.query).lineLimit(1).truncationMode(.middle)
-            if compact {
+            MatchHighlight(f.name, query: m.query).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+            if !compact && !f.parentName.isEmpty {
+              Text(f.parentName).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
+            } else if compact {
               let date = f.used?.formatted(date: .numeric, time: .omitted) ?? "unknown"
               Text("\(f.category) · \(date)").help("Accessed \(date)")
                 .lineLimit(1).font(.caption).foregroundStyle(.secondary)
@@ -361,7 +359,12 @@ struct FileBrowser: View {
         }.width(min: 70, ideal: 108)
       }
       TableColumn("On disk", value: \.allocated) { f in
-        Text(bytes(f.allocated)).monospacedDigit()
+        VStack(alignment: .trailing, spacing: 3) {
+          Text(bytes(f.allocated)).monospacedDigit().fontWeight(.medium)
+          if let largest = results.largest, largest > 0 {
+            UsageBar(fraction: Double(f.allocated) / Double(largest), color: FileGlyph.style(f.category).color)
+          }
+        }
       }.width(min: 75, ideal: 85, max: 104)
       TableColumn("Review", value: \.recommendation) { f in
         if let group = m.duplicates[f.url] {
@@ -458,10 +461,7 @@ struct FileBrowser: View {
       VStack(alignment: .leading) {
         if picked.isEmpty {
           let visible = results.rows.count
-          let count = visible == m.scan.files.count
-            ? "\(visible) \(visible == 1 ? "file" : "files")"
-            : "\(visible) of \(m.scan.files.count) files"
-          Text(count + (m.scan.skipped == 0 ? "" : " · \(m.scan.skipped) skipped"))
+          Text(visible == m.scan.files.count ? "All files" : "\(visible.formatted()) matching files")
             .font(.headline).monospacedDigit()
           Text(
             reviewPair == nil
@@ -569,10 +569,12 @@ struct CategoryBar: View {
           ForEach(names.indices, id: \.self) { i in
             let name = names[i]
             FileGlyph.style(name).color.frame(width: geo.size.width * Double(groups[name]!) / sum)
-              .onTapGesture { filter = name }.help(name + " · " + bytes(groups[name]!))
+              .clipShape(RoundedRectangle(cornerRadius: 3))
+              .overlay(alignment: .trailing) { Rectangle().fill(FloppyStyle.surface).frame(width: 2) }
+              .onTapGesture { filter = filter == name ? "All" : name }.help(name + " · " + bytes(groups[name]!))
           }
-        }.clipShape(Capsule())
-      }.frame(height: 7)
+        }.clipShape(RoundedRectangle(cornerRadius: 5))
+      }.frame(height: 14)
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 16) {
           ForEach(names.indices, id: \.self) { i in

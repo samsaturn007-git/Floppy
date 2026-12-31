@@ -90,6 +90,9 @@ async function launch() {
 async function close() {
   if (!app) return
   await call('settings', { tray: false, edge: false }).catch(() => {})
+  // Allow the launch scan to finish before quitting so the interruption
+  // confirmation does not block this unattended relaunch check.
+  await page?.waitForFunction(() => !scanning, null, { timeout: 12000 }).catch(() => {})
   await app.close({ timeout: 12000 }).catch(() => app.process().kill())
   app = null
 }

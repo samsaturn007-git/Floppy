@@ -1,99 +1,39 @@
 import SwiftUI
 
-struct Landscape: View {
-  let scene: Scenery
-  var textWidth: CGFloat? = nil
-  @Environment(\.colorSchemeContrast) private var contrast
-
-  var body: some View {
-    GeometryReader { geometry in
-      let size = geometry.size
-      let width = max(1, size.width)
-      let end = min(0.84, (textWidth ?? (width * 0.55 + 22)) / width)
-      let shade = scene.palette.shadow
-      ZStack(alignment: .trailing) {
-        shade
-        switch scene {
-        case .landscape(let art):
-          if let image = art.image {
-            // Limit the crop on shallow tables and blend the left edge into the text field.
-            let artWidth = min(width, max(width * 0.55, size.height * 5.1))
-            let scaledHeight = artWidth * image.size.height / max(1, image.size.width)
-            Image(nsImage: image).resizable().interpolation(.high).scaledToFill()
-              .frame(width: artWidth, height: size.height, alignment: .topTrailing)
-              .offset(y: -max(0, scaledHeight - size.height) * art.horizon)
-              .mask(
-                LinearGradient(
-                  colors: [.clear, .black], startPoint: .leading,
-                  endPoint: UnitPoint(x: 0.26, y: 0.5)))
-          }
-        default:
-          CanvasArtwork(scene: scene)
-        }
-        LinearGradient(
-          stops: [
-            .init(color: shade.opacity(0.75), location: 0),
-            .init(color: shade.opacity(contrast == .increased ? 0.97 : 0.74), location: end),
-            .init(color: shade.opacity(0), location: min(1, end + 0.18)),
-          ], startPoint: .leading, endPoint: .trailing)
-      }.clipped()
-    }.accessibilityHidden(true).allowsHitTesting(false)
-  }
-}
-
-/// Use a short strip above tables and a taller illustration when introducing a task.
+/// The same typographic title and short context line on every workspace.
 struct WorkspaceBanner: View {
   @Environment(\.smallWorkspace) private var small
-  @Environment(\.colorSchemeContrast) private var contrast
   let identity: BannerIdentity
   let title: String
   var detail = ""
   var roomy = false
-  var joined = false
 
   var body: some View {
-    let large = roomy && !small
-    let shape = UnevenRoundedRectangle(
-      topLeadingRadius: 18, bottomLeadingRadius: joined ? 0 : 18,
-      bottomTrailingRadius: joined ? 0 : 18, topTrailingRadius: 18)
-    GeometryReader { geometry in
-      VStack(alignment: .leading, spacing: large ? 10 : 5) {
-        Label(identity.label, systemImage: identity.icon)
-          .font(.system(size: 13, weight: .semibold))
-          .foregroundStyle(contrast == .increased ? Color.white : identity.scene.palette.highlight)
-        Text(title).font(.system(size: large ? 30 : 24, weight: .semibold))
-          .tracking(-0.55).lineLimit(roomy ? 2 : 1).truncationMode(.middle)
-          .minimumScaleFactor(0.78).accessibilityAddTraits(.isHeader)
-        if !detail.isEmpty {
-          Text(detail).font(.body.weight(.medium)).lineLimit(2)
-            .foregroundStyle(.white.opacity(0.94))
-        }
+    VStack(alignment: .leading, spacing: 4) {
+      Text(title).font(FloppyStyle.display(small ? 25 : roomy ? 32 : 29))
+        .tracking(-0.55).lineLimit(roomy ? 2 : 1).truncationMode(.middle)
+        .minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+        .accessibilityLabel(identity.label + ", " + title)
+      if !detail.isEmpty {
+        Text(detail).font(.body).foregroundStyle(FloppyStyle.muted)
+          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
       }
-      .foregroundStyle(.white)
-      .shadow(color: .black.opacity(0.26), radius: 2, y: 1)
-      .frame(width: min(550, max(240, geometry.size.width * 0.55)), alignment: .leading)
-      .padding(.horizontal, roomy ? 26 : 20)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
     }
-    .frame(height: large ? (joined ? 202 : 182) : detail.isEmpty ? 86 : 108)
-    .background(Landscape(scene: identity.scene))
-    .clipShape(shape)
-    .overlay(shape.strokeBorder(.white.opacity(0.12)))
+    .foregroundStyle(FloppyStyle.ink)
+    .frame(maxWidth: .infinity, alignment: .leading)
   }
 }
 
-/// The scene stays local to the detail pane. Sheets and menus keep Floppy's default tint.
 struct WorkspaceBackground: View {
-  let scene: Scenery
+  @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.accessibilityReduceTransparency) private var opaque
 
   var body: some View {
     FloppyStyle.canvas.overlay {
-      if contrast != .increased && !opaque {
-        EllipticalGradient(
-          colors: [scene.palette.accent.opacity(0.105), .clear],
-          center: UnitPoint(x: 0.76, y: 0), endRadiusFraction: 0.8)
+      if scheme == .light && contrast != .increased && !opaque {
+        LinearGradient(colors: [Color(rgb: 0xEAF4F0), Color(rgb: 0xF6F8F7), Color(rgb: 0xF3F6F5)],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
       }
     }.allowsHitTesting(false).accessibilityHidden(true)
   }
@@ -103,16 +43,7 @@ private struct SmallWorkspace: EnvironmentKey {
   static let defaultValue = false
 }
 
-private struct WorkspaceScene: EnvironmentKey {
-  static let defaultValue: Scenery? = nil
-}
-
 extension EnvironmentValues {
-  var workspaceScene: Scenery? {
-    get { self[WorkspaceScene.self] }
-    set { self[WorkspaceScene.self] = newValue }
-  }
-
   var smallWorkspace: Bool {
     get { self[SmallWorkspace.self] }
     set { self[SmallWorkspace.self] = newValue }
@@ -126,10 +57,10 @@ struct WorkspacePage<Content: View>: View {
     GeometryReader { proxy in
       let compact = proxy.size.width < 710
       ScrollView {
-        VStack(alignment: .leading, spacing: compact ? 12 : 16) { content }
+        VStack(alignment: .leading, spacing: compact ? 10 : 14) { content }
           .environment(\.smallWorkspace, compact)
           .frame(maxWidth: 1020, alignment: .leading)
-          .padding(.horizontal, compact ? 16 : 28)
+          .padding(.horizontal, compact ? 16 : 22)
           .padding(.vertical, compact ? 14 : 20)
           .frame(maxWidth: .infinity)
       }.scrollBounceBehavior(.basedOnSize)
@@ -153,27 +84,40 @@ struct ResponsiveColumns<Content: View>: View {
 
 struct WorkspaceAction: ButtonStyle {
   var primary = true
-  var jade = false
-  @Environment(\.workspaceScene) private var scene
+  @Environment(\.colorScheme) private var scheme
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.controlSize) private var size
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.accessibilityReduceTransparency) private var opaque
   @ReducedMotion private var reduce: Bool
 
   func makeBody(configuration: Configuration) -> some View {
-    let palette = scene?.palette
-    let fill = jade ? FloppyStyle.accent : (palette?.action ?? FloppyStyle.accent)
-    let tint = palette?.accent ?? FloppyStyle.link
-    let secondary = palette == nil ? FloppyStyle.selected : tint.opacity(0.12)
+    let fill = configuration.role == .destructive ? Color.red : FloppyStyle.accent
+    let solid = opaque || contrast == .increased
+    let glass = Glass.regular
+    let plate = reduce || !enabled ? glass : glass.interactive()
     return configuration.label
       .font(.system(size: 13, weight: .semibold))
       .foregroundStyle(primary ? Color.white : FloppyStyle.ink)
       .padding(.horizontal, size == .large ? 16 : 12)
-      .frame(minHeight: size == .large ? 34 : 28)
-      .background(primary ? fill : secondary, in: Capsule())
+      .frame(minHeight: size == .large ? 36 : 29)
+      .background {
+        if solid {
+          Capsule().fill(primary ? fill : FloppyStyle.surface)
+        } else {
+          Capsule().fill(primary ? fill : FloppyStyle.surface.opacity(0.64))
+            .overlay(Capsule().fill(LinearGradient(
+              colors: [Color.white.opacity(primary ? 0.105 : 0.06), .clear],
+              startPoint: .top, endPoint: .bottom)))
+            .glassEffect(plate, in: Capsule())
+        }
+      }
       .overlay {
-        Capsule().strokeBorder(
-          contrast == .increased ? FloppyStyle.ink : (primary ? Color.white : tint).opacity(0.24))
+        if solid {
+          Capsule().strokeBorder(contrast == .increased ? FloppyStyle.ink : FloppyStyle.hairline)
+        } else {
+          Capsule().strokeBorder(FloppyStyle.rim(scheme, primary: primary))
+        }
       }
       .contentShape(Capsule())
       .opacity(!enabled ? 0.48 : configuration.isPressed ? 0.76 : 1)
@@ -241,5 +185,20 @@ struct WorkspacePath: View {
     }
     .font(.callout).padding(.leading, 8).padding(.trailing, 4).padding(.vertical, 3)
     .background(FloppyStyle.ink.opacity(0.045), in: RoundedRectangle(cornerRadius: 7))
+  }
+}
+
+struct UsageBar: View {
+  @ReducedMotion private var reduce: Bool
+  let fraction: Double
+  let color: Color
+  var body: some View {
+    GeometryReader { size in
+      Capsule().fill(FloppyStyle.ink.opacity(0.09))
+        .overlay(alignment: .leading) {
+          Capsule().fill(color).frame(width: max(0, min(1, fraction)) * size.size.width)
+            .animation(reduce ? nil : FloppyStyle.response, value: fraction)
+        }
+    }.frame(height: 4)
   }
 }

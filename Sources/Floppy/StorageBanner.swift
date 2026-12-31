@@ -1,128 +1,155 @@
 import Core
 import SwiftUI
 
+/// Physical capacity stays independent of scan estimates. APFS blocks can be
+/// shared, and a chosen folder may even live on a different disk.
 struct StorageBanner: View {
-  @EnvironmentObject var m: Model
+  @EnvironmentObject private var m: Model
   @ReducedMotion private var reduce: Bool
   let compact: Bool
-  var short = false
+  var cleanup = false
+  @Local private var sample = false
+  @Local private var options = false
 
   private var used: Int64 { max(0, m.capacity - m.free) }
   private var fraction: Double { min(1, Double(used) / Double(max(1, m.capacity))) }
-  @Local private var sample = false
-  @Local private var scope = false
-  private var scanned: Bool { m.selectionRoot != nil && !m.folderLoading }
-
-  var body: some View {
-    let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-    VStack(spacing: 0) {
-      VStack(alignment: .leading, spacing: 0) {
-        Label(fm.displayName(atPath: "/"), systemImage: "internaldrive.fill")
-          .font(.system(size: 14, weight: .semibold)).lineLimit(1)
-        if m.capacity > 0 {
-          capacity
-        } else {
-          Text("Storage unavailable").font(.title2.weight(.semibold)).padding(.top, 12)
-        }
-      }
-      .frame(width: compact ? 252 : 320, alignment: .leading)
-      .padding(.horizontal, compact ? 20 : 28).padding(.vertical, short ? 11 : scanned ? 16 : 24)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .foregroundStyle(.white)
-      .background(Landscape(scene: Page.overview.scenery, textWidth: compact ? 274 : 352))
-      .overlay(alignment: .trailing) { RoomEntryPoint(banner: true).padding(.trailing, compact ? 14 : 22) }
-      actions
-      if !short && !scanned {
-        Divider().padding(.horizontal, 18)
-        SystemInfo(compact: compact)
-      }
-    }
-    .clipShape(shape).card(20)
-    .sheet(isPresented: $sample) { CleanupWalkthrough().sheetStyle() }
-    .confirmationDialog("Scan your personal folders?", isPresented: $scope) {
-      Button("Scan My Files") { m.scanPersonalFiles() }
-      Button("Cancel", role: .cancel) {}
-    } message: {
-      Text(LaunchScan.personal.detail + " Floppy skips excluded folders. Scanning leaves your files in place.")
-    }
-    .onAppear { m.refreshCapacity() }
-    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification))
-    {
-      _ in m.refreshCapacity()
-    }
+  // The overview uses the same colors as the chart. If APFS estimates
+  // exceed physical usage, show only the actual used/free split.
+  private var breakdown: [DiskSlice] {
+    guard !cleanup, m.diskUsage.measured > 0, m.diskUsage.measured <= used else { return [] }
+    return m.diskUsage.slices(used: used).filter { $0.size > 0 }
   }
 
-  private var capacity: some View {
-    VStack(alignment: .leading, spacing: 0) {
-      HStack(alignment: .firstTextBaseline, spacing: 8) {
-        Text(bytes(m.free)).font(.system(size: compact ? 36 : 46, weight: .semibold))
-          .tracking(-1.2)
+  var body: some View {
+    VStack(alignment: .leading, spacing: compact ? 10 : 14) {
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 12) {
+          capacity.fixedSize()
+          Spacer(minLength: 0)
+          actions.fixedSize()
+        }
+        VStack(alignment: .leading, spacing: 10) {
+          capacity
+          actions
+        }
+      }
+      if m.capacity > 0 {
+        let slices = breakdown
+        GeometryReader { proxy in
+          let width = proxy.size.width
+          HStack(spacing: 0) {
+            if slices.isEmpty {
+              segment(used, width: width, color: DiskGroup.developer.tint, title: "In use")
+            } else {
+              ForEach(slices) { slice in
+                segment(slice.size, width: width, color: slice.id.tint, title: slice.label(m.diskUsage.current != nil))
+                  .onTapGesture {
+                    m.initialMapGroup = slice.id == .remainder ? nil : slice.id
+                    m.route = .page(.spaceMap)
+                  }
+              }
+            }
+            FloppyStyle.ink.opacity(0.115).frame(width: max(0, width * (1 - fraction)))
+              .help(bytes(m.free) + " free")
+          }
+          .clipShape(RoundedRectangle(cornerRadius: 7))
+          .animation(reduce ? nil : .easeOut(duration: 0.22), value: slices.map(\.size))
+        }.frame(height: compact ? 18 : 24).accessibilityHidden(true)
+        HStack(spacing: compact ? 12 : 18) {
+          if slices.isEmpty {
+            key("In use", used, DiskGroup.developer.tint)
+          } else {
+            Text(bytes(used) + " in use").fontWeight(.medium)
+            if let missing = slices.first(where: { $0.id == .remainder }) {
+              key(missing.label(m.diskUsage.current != nil), missing.size, missing.id.tint)
+            }
+          }
+          key("Free", m.free, FloppyStyle.ink.opacity(0.15))
+          Spacer(minLength: 0)
+          if cleanup && !compact {
+            Text("Quick Scan checks six personal folders.").foregroundStyle(FloppyStyle.muted)
+          } else if !cleanup {
+            Button("Try Sample", systemImage: "play.circle") { sample = true }
+              .buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
+              .labelStyle(CompactLabel(iconOnly: compact)).help("Try Sample")
+          }
+        }.font(.callout).lineLimit(1).minimumScaleFactor(0.83)
+      }
+      if !cleanup && m.selectionRoot != nil && !m.folderLoading {
+        Divider()
+        HStack {
+          Image(systemName: "folder").foregroundStyle(FloppyStyle.link)
+          Text(m.scanTitle).font(.headline).lineLimit(1).truncationMode(.middle)
+          if m.ideas.reviewBytes > 0 {
+            Text(bytes(m.ideas.reviewBytes) + " to review").foregroundStyle(FloppyStyle.muted)
+          }
+          Spacer()
+          Button("Free Up Space", systemImage: "chevron.forward") { m.route = .page(.clean) }
+            .buttonStyle(.plain).foregroundStyle(FloppyStyle.link).fixedSize()
+        }
+      }
+    }.padding(compact ? 14 : 18).card(17)
+      .sheet(isPresented: $sample) { CleanupWalkthrough().sheetStyle() }
+      .sheet(isPresented: $options) { ScanOptionsView().sheetStyle() }
+      .onAppear { m.refreshCapacity() }
+      .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) {
+        _ in m.refreshCapacity()
+      }
+  }
+
+  private func segment(_ amount: Int64, width: CGFloat, color: Color, title: String) -> some View {
+    let size = width * Double(amount) / Double(max(1, m.capacity))
+    return color.clipShape(RoundedRectangle(cornerRadius: 3))
+      .padding(.trailing, min(2, size * 0.1)).frame(width: max(0, size))
+      .help(title + " · " + bytes(amount))
+  }
+
+  private func key(_ title: String, _ size: Int64, _ color: Color) -> some View {
+    HStack(spacing: 5) {
+      RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
+      Text(title).foregroundStyle(FloppyStyle.muted)
+      Text(bytes(size)).fontWeight(.semibold).monospacedDigit()
+    }.accessibilityElement(children: .combine)
+  }
+
+  @ViewBuilder private var capacity: some View {
+    if m.capacity > 0 {
+      HStack(alignment: .firstTextBaseline, spacing: 6) {
+        Text(bytes(m.free)).font(FloppyStyle.amount(compact ? 26 : 31)).tracking(-0.65)
           .contentTransition(reduce ? .opacity : .numericText(value: Double(m.free)))
-          .animation(reduce ? nil : FloppyStyle.response, value: m.free)
-        Text("free").font(.title2.weight(.medium)).foregroundStyle(.white.opacity(0.85))
-      }.lineLimit(1).minimumScaleFactor(0.65).padding(.top, 3)
-        .accessibilityElement(children: .combine)
-      GeometryReader { bar in
-        Capsule().fill(.white.opacity(0.22))
-          .overlay(alignment: .leading) {
-            Capsule().fill(
-              .linearGradient(
-                colors: [
-                  Color(red: 0.31, green: 0.83, blue: 0.67), Color(red: 0.78, green: 1, blue: 0.66),
-                ],
-                startPoint: .leading, endPoint: .trailing)
-            )
-            .frame(width: bar.size.width * fraction)
-            .animation(reduce ? nil : FloppyStyle.response, value: fraction)
-          }.clipShape(Capsule())
-      }.frame(height: 7).padding(.top, compact ? 10 : 14)
-      HStack {
-        Text("\(bytes(used)) of \(bytes(m.capacity)) used")
-        Spacer(minLength: 5)
-        Text(fraction, format: .percent.precision(.fractionLength(0))).bold()
-      }.font(.system(size: compact ? 12 : 13)).lineLimit(1).minimumScaleFactor(0.8)
-        .padding(.top, 7).accessibilityElement(children: .combine)
+        Text("free of " + bytes(m.capacity)).foregroundStyle(FloppyStyle.muted)
+        Text("·")
+        Text(fraction.formatted(.percent.precision(.fractionLength(0))) + " used")
+          .foregroundStyle(fraction > 0.9 ? FloppyStyle.amber : FloppyStyle.muted)
+      }.lineLimit(1).accessibilityElement(children: .combine)
+    } else {
+      Text("Storage unavailable").font(.title2.weight(.medium))
     }
   }
 
   @ViewBuilder private var actions: some View {
-    HStack(spacing: compact ? 10 : 16) {
-      if scanned {
-        let count = m.ideas.reviewPlan?.items.count ?? 0
-        let top = m.ideas.rankedGroups.first.flatMap { m.ideas.review[$0] == nil ? nil : $0 }
-        if !compact { Tile(icon: "checklist", color: FloppyStyle.jade, size: 36) }
-        VStack(alignment: .leading, spacing: 4) {
-          Text(count > 0 ? bytes(m.ideas.reviewBytes) + " to review" : m.scanTitle)
-            .font(.title3.weight(.semibold)).monospacedDigit()
-          let scope = m.scan.files.count.formatted() + " files · " + m.scan.skipped.formatted() + " skipped"
-          Text(top.map { $0.title + " · " + scope } ?? scope)
-            .font(.callout).foregroundStyle(FloppyStyle.muted)
-        }.lineLimit(1).truncationMode(.middle).accessibilityElement(children: .combine)
-        Spacer(minLength: 0)
-        Button("Choose Folder…", systemImage: "folder.badge.plus") { m.chooseScan() }
-          .labelStyle(CompactLabel(iconOnly: compact)).help("Choose Folder")
-        Button("Free Up Space", systemImage: "checklist") { m.route = .page(.clean) }
-          .buttonStyle(WorkspaceAction())
-      } else if m.folderLoading {
+    HStack(spacing: compact ? 11 : 16) {
+      if m.folderLoading {
         ScanIndicator()
-        Text(m.folderPhase?.label ?? "Checking folders…").lineLimit(1)
-        Spacer()
-        Button("Stop") { if m.busy == nil { m.stopStartupFolder() } else { m.cancel() } }
+        Text(m.folderPhase?.label ?? "Scanning…").foregroundStyle(FloppyStyle.muted)
+        Button("Stop") { if m.selectionRoot == nil { m.stopStartupFolder() } else { m.cancel() } }
       } else {
-        Button("Scan My Files", systemImage: "doc.text.magnifyingglass") { scope = true }
-          .buttonStyle(WorkspaceAction())
-          .help(LaunchScan.personal.detail)
-        Button("Choose Folder…", systemImage: "folder") { m.chooseScan() }
-        Spacer(minLength: 0)
-        Button("Try Sample", systemImage: "play.circle") { sample = true }
-          .buttonStyle(.link).foregroundStyle(FloppyStyle.link)
+        Button("Choose Folder…") { m.chooseScan() }.buttonStyle(.plain)
+        Button("Scan This Mac") { m.scanThisMac() }.buttonStyle(.plain)
+          .help("Measure storage and review " + LaunchScan.mac.detail.lowercased())
+        Button("Quick Scan", systemImage: "viewfinder") { m.scanPersonalFiles() }
+          .buttonStyle(WorkspaceAction()).controlSize(.large)
+          .help("Quick Scan · " + LaunchScan.personal.detail)
+          .accessibilityHint(LaunchScan.personal.detail)
+        Button("Scan Options", systemImage: "slider.horizontal.3") { options = true }
+          .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(FloppyStyle.muted)
+          .help("Scan options and exclusions")
       }
-    }.controlSize(short ? .regular : .large).disabled(m.busy != nil && !m.folderLoading)
-      .padding(.horizontal, compact ? 15 : 22).padding(.vertical, short ? 10 : 15)
+    }.font(.system(size: 13, weight: .medium)).disabled(m.busy != nil && !m.folderLoading)
   }
 }
 
-private struct SystemInfo: View {
+struct SystemInfo: View {
   let compact: Bool
 
   private static let chip: String? = {

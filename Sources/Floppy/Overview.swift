@@ -33,13 +33,9 @@ private struct FileAction: View {
       }.padding(.horizontal, compact ? 8 : 14).padding(.vertical, compact ? 5 : 12)
         .frame(maxWidth: .infinity)
     }
-    .buttonStyle(RowButton(radius: 16))
-    .background(
-      LinearGradient(colors: [art.tint.opacity(0.13), .clear],
-                     startPoint: .topLeading, endPoint: .bottomTrailing),
-      in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-    .card()
-    .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(art.tint.opacity(hovered ? 0.6 : 0)))
+    .buttonStyle(RowButton(radius: 14))
+    .glassPlate(14, interactive: true)
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(art.tint.opacity(hovered ? 0.45 : 0)))
     .onHover { hovered = $0 }
     .help(detail + " (" + shortcut + ")").accessibilityHint(detail)
   }
@@ -53,7 +49,6 @@ private func overviewHeading(_ title: String) -> some View {
 struct Overview: View {
   @EnvironmentObject var m: Model
   @ObservedObject private var cloud = CloudHub.shared
-  @Local private var fits = false
   @Local private var section = 0
   @AppStorage("showStorageBars") private var bars = false
   @Local private var showingCoverage = false
@@ -63,8 +58,8 @@ struct Overview: View {
     GeometryReader { frame in
       let compact = frame.size.width < 710
       let short = frame.size.height < 638
-      let inset = max(10, min(compact ? 16 : 22, (frame.size.height - 600) / 5))
-      let spacing: CGFloat = min(compact ? 16 : 18, inset + 2)
+      let inset: CGFloat = short ? 11 : compact ? 14 : 20
+      let spacing: CGFloat = short ? 10 : 14
       ScrollView {
         VStack(alignment: .leading, spacing: spacing) {
           if cloud.pending > 0 || cloud.needsAttention {
@@ -94,8 +89,14 @@ struct Overview: View {
               }.padding(14)
             }.buttonStyle(RowButton()).card()
           }
-          StorageBanner(compact: compact || short, short: short)
-          let height = min(232, max(166, (frame.size.height - 632) * 0.36 + 176))
+          HStack {
+            Text(fm.displayName(atPath: "/")).font(FloppyStyle.display(short ? 25 : 30))
+              .tracking(-0.45).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+            Spacer()
+            RoomEntryPoint()
+          }
+          StorageBanner(compact: compact || short)
+          let height = min(300, max(183, frame.size.height - (short ? 335 : 416)))
           VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
               Picker("Overview section", selection: $section) {
@@ -110,6 +111,8 @@ struct Overview: View {
                 .help("Free space history, widget and alerts")
               if section == 0 {
                 storageStatus(compact: compact)
+                Button("Space Map", systemImage: "circle.hexagongrid") { m.route = .page(.spaceMap) }
+                  .labelStyle(CompactLabel(iconOnly: compact)).buttonStyle(.plain).foregroundStyle(FloppyStyle.link).help("Space Map")
                 Button(bars ? "Show ring chart" : "Compare sizes as bars",
                        systemImage: bars ? "chart.pie" : "chart.bar.xaxis") { bars.toggle() }
                   .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
@@ -123,25 +126,20 @@ struct Overview: View {
             }
           }
           quickActions(
-            compact: frame.size.width < 810 || short, showHeading: frame.size.height >= 736)
+            compact: frame.size.width < 810 || short, showHeading: frame.size.height >= 800)
+          if !compact && frame.size.height >= (m.selectionRoot == nil ? 695 : 790) { SystemInfo(compact: false) }
           if !m.receipts.isEmpty { activity }
           if !m.drives.isEmpty { locations }
           if !m.pins.isEmpty { OfflineList() }
         }
         .frame(maxWidth: 1020)
-        .padding(.horizontal, compact ? 16 : 28)
+        .padding(.horizontal, compact ? 16 : 22)
         .padding(.vertical, inset)
         .frame(maxWidth: .infinity)
       }
       .sheet(isPresented: $showingCoverage) { StorageCoverage().environmentObject(m) }
       .sheet(isPresented: $m.showingSpaceHistory) { SpaceHistoryView(monitor: m.space).sheetStyle() }
       .scrollBounceBehavior(.basedOnSize)
-      .scrollDisabled(fits)
-      .onScrollGeometryChange(for: Bool.self) { geometry in
-        geometry.contentSize.height <= geometry.containerSize.height
-      } action: { _, newValue in
-        fits = newValue
-      }
     }
   }
 
@@ -171,7 +169,8 @@ struct Overview: View {
           Button {
             showingCoverage = true
           } label: {
-            Label(compact ? "Coverage" : "Scan coverage", systemImage: "chart.pie")
+            Label("Scan coverage", systemImage: "chart.pie")
+              .labelStyle(CompactLabel(iconOnly: compact))
               .foregroundStyle(FloppyStyle.link).padding(.horizontal, 4).frame(height: 24)
           }.buttonStyle(RowButton()).help("Check measured space, access limits and APFS volumes")
           if !compact {
@@ -315,10 +314,10 @@ private struct StorageDetails: View {
     let count = m.scan.files.count
     let total = m.ideas.categories.values.reduce(0, +)
     let skipped = m.scan.skipped == 0 ? "" : " · \(m.scan.skipped) skipped"
-    let summary = "\(count.formatted()) \(count == 1 ? "file" : "files") scanned" + skipped
+    let measuring = count > 0 && m.ideas.categories.isEmpty
+    let summary = (measuring ? "Grouping files…" : "Scan complete") + skipped
     let waiting = m.folderPhase == .waiting
     let retry = m.folderIssue != nil || waiting
-    let measuring = count > 0 && m.ideas.categories.isEmpty
     let detail =
       m.folderPhase?.label ?? m.folderIssue
       ?? (m.selectionRoot != nil ? summary : "Choose a folder to scan")

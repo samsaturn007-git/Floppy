@@ -136,7 +136,7 @@ struct ScanOptionsView: View {
   @Local private var problem = ""
   var body: some View {
     VStack(alignment: .leading, spacing: 13) {
-      Text("Scan options").font(.title2.bold())
+      Text("Scan options").font(FloppyStyle.display())
       Toggle("Compare local files in the background", isOn: $options.compareLocal)
       Text("After a folder scan, read matching-size files to verify exact copies. Skip online placeholders, network volumes and known sync folders. Nothing moves automatically.")
         .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
@@ -188,24 +188,31 @@ struct ScanWelcome: View {
   @Local private var failed = false
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
-      WorkspaceBanner(identity: .page(.clean), title: "Start with your Mac",
-                      detail: "Choose what Floppy checks when it opens.")
-      Toggle("Measure storage across this Mac", isOn: $whole)
-      Text("Restricted folders stay unmeasured. Full Disk Access is optional and gives Floppy broad file access. Reopen Floppy after a change.")
-        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      Toggle("Scan files at launch", isOn: $launch)
-      if launch {
-        Picker("Files to review", selection: $scope) {
-          ForEach(LaunchScan.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.pickerStyle(.segmented)
-        Text(scope.detail).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-      }
-      Toggle("Compare local files for duplicates after folder scans", isOn: $compare)
-      Text("Comparison reads matching-size files on this Mac. You review every move to Trash.")
-        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 13) {
+        ActionArtwork(kind: .copy, raised: true)
+        WorkspaceBanner(identity: .page(.clean), title: "Welcome to Floppy",
+                        detail: "Choose what to check when Floppy opens.")
+      }.padding(.bottom, 4)
+      VStack(alignment: .leading, spacing: 10) {
+        Toggle("Measure disk usage", isOn: $whole)
+        Text("Restricted folders stay unmeasured. Full Disk Access is optional and grants broad access to your Mac.")
+          .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+        Divider()
+        Toggle("Scan files at launch", isOn: $launch)
+        if launch {
+          Picker("Files to review", selection: $scope) {
+            ForEach(LaunchScan.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+          }.pickerStyle(.segmented).labelsHidden()
+          Text(scope.detail).font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        Divider()
+        Toggle("Check for exact duplicates after a scan", isOn: $compare)
+        Text("Floppy compares local files of the same size. You review every move to Trash.")
+          .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+      }.fontWeight(.medium).toggleStyle(.switch).padding(16).card()
       if failed { Text("Couldn’t save the scan options. Check local storage.").foregroundStyle(.red) }
       HStack {
-        Text("Change these choices in Settings → Files.").font(.callout)
+        Text("Change later in Settings → Files.").font(.callout).foregroundStyle(FloppyStyle.muted)
         Spacer()
         Button(whole || launch ? "Start" : "Choose folders manually") {
           if compare != m.scanOptions.compareLocal {

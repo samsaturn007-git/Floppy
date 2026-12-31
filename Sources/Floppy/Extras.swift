@@ -20,7 +20,7 @@ struct Sharing: View {
 
   var body: some View {
     WorkspacePage {
-      SharingBanner(roomy: files.isEmpty)
+      WorkspaceBanner(identity: .page(.shared), title: "Send or receive files", roomy: files.isEmpty)
       ResponsiveColumns {
         VStack(alignment: .leading, spacing: 10) {
           PanelHeading(
@@ -35,7 +35,7 @@ struct Sharing: View {
             title: "Readable copy",
             detail:
               "Share with a Mac app. Recipients can keep the files. You can’t revoke access.",
-            icon: "square.and.arrow.up", color: Page.shared.scenery.palette.accent)
+            icon: "square.and.arrow.up", color: FloppyStyle.jade)
           Button("Choose Files…", systemImage: "doc.on.doc") { chooseFiles() }
             .buttonStyle(WorkspaceAction(primary: false)).controlSize(.large).padding(.leading, 58)
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading).card()
@@ -86,14 +86,6 @@ struct Sharing: View {
     .sheet(isPresented: $encrypted) { SharePanel().sheetStyle() }
   }
 }
-private struct SharingBanner: View {
-  @Environment(\.smallWorkspace) private var compact
-  let roomy: Bool
-  var body: some View {
-    if !compact { WorkspaceBanner(identity: .page(.shared), title: "Send or receive files", roomy: roomy) }
-    else { Text("Send or receive files").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader) }
-  }
-}
 private struct ReaderButton: View {
   @Environment(\.smallWorkspace) private var small
   let url: URL
@@ -131,7 +123,7 @@ struct Preferences: View {
         .padding(.horizontal, 20).padding(.top, 18)
       Picker("Settings", selection: $tab) {
         ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented).labelsHidden().padding(.horizontal, 20)
+      }.utilitySelector().padding(.horizontal, 20)
       Form {
         switch tab {
         case .desktop:
@@ -241,7 +233,7 @@ struct Preferences: View {
         }
       }.formStyle(.grouped).scrollBounceBehavior(.basedOnSize).toggleStyle(.switch)
         .scrollContentBackground(.hidden).id(tab)
-    }.background(WorkspaceBackground(scene: .ribbons)).frame(width: 520, height: 520)
+    }.background(WorkspaceBackground()).frame(width: 520, height: 520)
       .onChange(of: appearance) { appearance.apply() }
       .onChange(of: autoMeasureStorage) {
         if autoMeasureStorage { m.measureStorage() }
@@ -263,12 +255,13 @@ struct Help: View {
   @Environment(\.dismiss) var dismiss
   @Local var query = ""
   let sections = [
-    "Cleanup review — Open Free Up Space and choose a category or All Files. Review Trash shows the paths and protects a matching copy after comparison. Try Sample Cleanup to practice without affecting your files.",
+    "Quick Scan — In Overview or Free Up Space, choose Quick Scan to check six personal folders. You can pause or cancel while scanning. Use Scan Options to exclude folders.",
+    "Cleanup review — In Free Up Space, choose a category or All Files. Review Trash shows the paths and protects a matching copy after comparison. Choose Try Sample to practice without affecting your files.",
     "Cache review — Open Caches & System Data. Conservative requires 30 days of inactivity and Standard needs seven days. Advanced allows recent caches for manual review. Inspect each path and close the tool first.",
     "Storage history — Choose the line chart on Overview. View hourly readings, enable a floating widget or choose an alert threshold. Turning history off clears saved readings.",
     "Getting started — Drop files on the window for Quick Actions, or choose Copy Files (⌘U). Choose where to save them, review the list, then select Copy & Verify. Floppy keeps the originals.",
     "Navigation — Use View to open any page or connected location. Press ⌃⌘S to show or hide the sidebar. In Edit, use ⌥⌘Z to undo the last file move. Use ⌘Z to undo typing.",
-    "Find a file — Choose Scan Folder in Overview. Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
+    "Find a file — Select Choose Folder in Overview (⌘O). Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
     "Cloud Drive — Choose Add Account to mount Google Drive or another provider in Finder. Save inside an account folder. Apps running as you can access mounted files. Edits and deletions affect your provider.",
     "Menu bar — Right-click the Dock icon and choose Move to Menu Bar. Click the bird to reopen Floppy, restore the Dock icon or quit.",
     "Finder drive — Choose Cloud Drive → Rename to name the volume. Drag its name under Finder & Spotlight to Finder Favorites. Choose an account to open by default.",

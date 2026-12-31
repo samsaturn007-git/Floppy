@@ -77,7 +77,7 @@ struct Tray: View {
     HStack(spacing: 10) {
       let page = Page.allCases.first { $0.icon == icon }
       Image(systemName: icon).symbolRenderingMode(.monochrome).frame(width: 20)
-        .foregroundStyle(page?.scenery.palette.accent ?? FloppyStyle.ink)
+        .foregroundStyle(page != nil ? FloppyStyle.link : FloppyStyle.ink)
       Text(title).lineLimit(1).truncationMode(.middle)
       Spacer(minLength: 5)
       if submenu {
@@ -339,8 +339,8 @@ struct Tray: View {
         do { try await Task.sleep(for: .seconds(5)) } catch { break }
       }
     }
-    .background(FloppyStyle.sidebar)
-    .tint(.primary)
+    .glassPlate(17, tint: FloppyStyle.sidebar)
+    .tint(FloppyStyle.link)
     .overlay {
       if targeted {
         Label("Drop for Quick Actions", systemImage: "doc.on.doc")

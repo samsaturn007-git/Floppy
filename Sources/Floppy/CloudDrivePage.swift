@@ -19,7 +19,7 @@ struct CloudDrivePage: View {
       WorkspaceBanner(
         identity: .page(.cloudDrive),
         title: hub.accounts.isEmpty
-          ? "Your files in Finder" : hub.volume.name,
+          ? "Cloud Drive" : hub.volume.name,
         detail: hub.accounts.isEmpty ? "" : hub.connected ? "Mounted in Finder" : "Drive not mounted",
         roomy: hub.accounts.isEmpty)
       if !hub.accounts.isEmpty {
@@ -202,7 +202,7 @@ struct CloudDrivePage: View {
         }
         Spacer()
         Button("Workspaces", systemImage: "square.grid.2x2") { hub.showingWorkspaces = true }
-          .buttonStyle(WorkspaceAction())
+          .buttonStyle(WorkspaceAction(primary: false))
       }.padding(.horizontal, 16).padding(.vertical, 11).card()
   }
 
@@ -225,11 +225,11 @@ struct CloudDrivePage: View {
           title: "Connect a cloud account",
           detail:
             "Open files on demand without syncing an entire drive. Floppy uploads changes as you save.",
-          icon: "externaldrive.badge.icloud", color: Page.cloudDrive.scenery.palette.accent)
+          icon: "externaldrive.badge.icloud", color: FloppyStyle.jade)
         Divider().padding(.vertical, 4)
         ResponsiveColumns {
           sourceGroup("Cloud services", "Google Drive, Dropbox, OneDrive and Box",
-                      icon: "cloud.fill", color: Page.shared.scenery.palette.accent)
+                      icon: "cloud.fill", color: FloppyStyle.jade)
           sourceGroup("Servers and folders", "Nextcloud, WebDAV and local sync folders",
                       icon: "server.rack", color: FloppyStyle.jade)
         }
@@ -885,7 +885,7 @@ struct FolderSpeedPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 16) {
       PanelHeading(title: "Folder speed", detail: account.name + " · Current Finder mount",
-                   icon: "speedometer", color: Page.cloudDrive.scenery.palette.accent)
+                   icon: "speedometer", color: FloppyStyle.jade)
       if let sample {
         VStack(alignment: .leading, spacing: 12) {
           if sample.nested.isEmpty {

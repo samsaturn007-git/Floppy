@@ -143,7 +143,7 @@ struct QuickActions: View {
         Image(systemName: symbol).font(.title3.weight(.medium)).foregroundStyle(FloppyStyle.link)
         Text(name).font(.caption.weight(.medium)).lineLimit(1)
       }.frame(width: 84, height: 54)
-    }.buttonStyle(RowButton(radius: 15)).card(15)
+    }.buttonStyle(RowButton(radius: 15)).glassPlate(15, interactive: true)
       .offset(x: 104 * sin(angle), y: -101 * cos(angle))
   }
 
@@ -160,7 +160,7 @@ struct QuickActions: View {
         Image(systemName: FileGlyph.style(file.category).symbol).font(.title)
         Text(bytes(file.size)).font(.callout.weight(.semibold)).monospacedDigit()
       }.frame(width: 93, height: 93)
-        .background(FloppyStyle.selected, in: Circle()).foregroundStyle(FloppyStyle.link)
+        .glassDisc(tint: FloppyStyle.selected, interactive: true).foregroundStyle(FloppyStyle.link)
       }.buttonStyle(.plain).help("Close Quick Actions").accessibilityLabel("Close Quick Actions")
       button("Quick Look", "eye", 0) { Preview.shared.show(file.url) }
       button("Finder", "folder", 1) { reveal(file.url) }
@@ -219,7 +219,8 @@ struct QuickActions: View {
           }
         }.padding(2)
       }.scrollBounceBehavior(.basedOnSize)
-      Button("Manage Cloud Drive…") { perform(.cloud) }.buttonStyle(.link)
+      Button("Manage Cloud Drive…") { perform(.cloud) }
+        .buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
     }.frame(maxWidth: .infinity, alignment: .leading)
   }
 

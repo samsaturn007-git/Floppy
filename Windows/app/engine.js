@@ -268,20 +268,27 @@ const operations = {
     const care = require('./care')
     return { ...care.project(path, processes), storage: care.projectStorage(path, db, progress) }
   },
-  scan({ path, drive, key }) {
-    const result = snapshot(path, {
-      includeSync: drive,
-      first: (items) => parentPort.postMessage({ progress: { label: 'First files', path, items } }),
-    })
+  scan({ path, drive, key, signal }) {
+    const checkpoint = () => {
+      if (signal) {
+        while (Atomics.load(signal, 0) === 1 && !Atomics.load(stop, 0)) Atomics.wait(signal, 0, 1, 120)
+        if (Atomics.load(signal, 0) === 2) throw Error('Scan cancelled')
+      }
+      if (Atomics.load(stop, 0)) throw Error('Stopped.')
+    }
+    checkpoint()
+    const result = snapshot(path, { includeSync: drive, progress: checkpoint })
+    checkpoint()
     if (drive) return result
     const id = native.volume(path) + '|' + path
     const { changes, current } = library.compare(db.get('history', id)?.entries, result.items)
     result.changes = changes
     db.put('history', { id, path, schema: 1, time: Date.now(), entries: current })
-    require('./search-index').reconcile(db, root, result.items, progress)
+    require('./search-index').reconcile(db, root, result.items, checkpoint)
     if (key) savedText.attach(result.items, key)
     const selected = new Set(db.get('selection', path)?.ids)
     const keepers = new Set(db.list('keepers').map((k) => k.path))
+    checkpoint()
     for (const item of result.items) {
       item.selected = selected.has(item.identity)
       item.keeper = keepers.has(item.path)

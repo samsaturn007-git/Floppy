@@ -265,7 +265,7 @@ struct AutomationsPage: View {
           VStack(alignment: .leading, spacing: 8) {
             HStack {
               Tile(icon: job.pin ? "arrow.down.circle" : "folder.badge.gearshape",
-                   color: Page.automations.scenery.palette.accent, size: 30)
+                   color: FloppyStyle.jade, size: 30)
               Text(job.location.title).font(.headline).lineLimit(1).truncationMode(.middle)
                 .help(job.location.title)
               Spacer()

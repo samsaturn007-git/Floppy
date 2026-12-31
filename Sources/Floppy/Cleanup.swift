@@ -6,7 +6,6 @@ struct CleanupHome: View {
   @EnvironmentObject private var m: Model
   @Local private var similar = false
   @Local private var changes = false
-  @Local private var options = false
   @Local private var sample = false
   @Local private var combined = false
   @Local private var review: CleanupSelection?
@@ -19,38 +18,27 @@ struct CleanupHome: View {
   @Local private var pendingTrash = 0
 
   private var loading: Bool { m.folderLoading || m.busy != nil }
-  private var subtitle: String {
-    if let phase = m.folderPhase { return phase.label }
-    guard m.selectionRoot != nil else { return "Scan this Mac, six personal folders or one folder." }
-    if !m.scan.files.isEmpty && m.ideas.categories.isEmpty { return "Grouping files by size and type…" }
-    return "\(m.scan.files.count.formatted()) files  ·  \(bytes(m.ideas.categories.values.reduce(0, +))) on disk"
-      + (m.scan.skipped > 0 ? "  ·  \(m.scan.skipped) skipped" : "")
+  @Local private var highlight: String?
+  @Local private var expandedTools = false
+  private var grouping: Bool {
+    !m.scan.files.isEmpty && m.ideas.categories.isEmpty
   }
 
   var body: some View {
     GeometryReader { frame in
       let compact = frame.size.width < 670
       ScrollView {
-        VStack(alignment: .leading, spacing: 18) {
-          scanControls(compact: frame.size.width < 846)
-          RoomEntryPoint()
-          HStack(spacing: 14) {
-            Button("Space Map", systemImage: "rectangle.split.2x2") { m.route = .page(.spaceMap) }
-            if m.selectionRoot != nil {
-              Button("Similar Media", systemImage: "square.on.square") { similar = true }
-                .disabled(loading || m.scan.files.isEmpty)
-            }
-            if let comparison = m.scanChange {
-              Button(ScanHistory.Comparison.signed(comparison.delta) + (compact ? "" : " since last scan"),
-                     systemImage: "chart.xyaxis.line") { changes = true }
-                .help("Compare measured categories with the previous scan of this scope")
-            }
+        VStack(alignment: .leading, spacing: compact ? 11 : 14) {
+          HStack {
+            Text("Free Up Space").font(FloppyStyle.display()).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("Try Sample", systemImage: "play.circle") { sample = true }
-          }.buttonStyle(.link).foregroundStyle(FloppyStyle.link)
-          if m.folderPhase == .waiting {
-            Label("Check for a macOS permission request. You can stop and choose another folder.",
-                  systemImage: "lock.shield").foregroundStyle(FloppyStyle.muted)
+            RoomEntryPoint()
+          }
+          StorageBanner(compact: compact, cleanup: true)
+          if m.selectionRoot == nil {
+            start(compact: compact)
+          } else {
+            scanControls(compact: compact)
           }
           if let issue = m.folderIssue {
             Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(FloppyStyle.amber)
@@ -66,33 +54,35 @@ struct CleanupHome: View {
             }.font(.callout.weight(.medium)).padding(12).card(12)
           }
           if m.selectionRoot != nil && !m.folderLoading {
+            if grouping {
+              HStack(spacing: 10) {
+                ScanIndicator()
+                Text("Grouping files by size and type…").foregroundStyle(FloppyStyle.muted)
+              }.frame(maxWidth: .infinity, minHeight: 160).card()
+            } else {
+              results(compact: compact)
+            }
             if let file = m.ideas.cloudCandidate, let disk = m.ideas.candidateDisk, !m.comparingLocal,
                !m.roomPins.contains(file.url), !m.roomPolicy.ignored.contains(RoomPolicy.token(file.url)) {
               CloudSuggestion(file: file, disk: disk) { quickActions(file) }.disabled(loading)
             }
-            results(compact: compact)
           }
-          systemTools(compact: compact)
-          if m.selectionRoot == nil && !m.folderLoading {
-            VStack(alignment: .leading, spacing: 10) {
-              Text("Start with one folder").font(.title3.weight(.semibold))
-              HStack {
-                ForEach(["Downloads", "Desktop", "Documents"], id: \.self) { name in
-                  Button(name, systemImage: name == "Downloads" ? "arrow.down.circle" : "folder") {
-                    scan(name)
-                  }.buttonStyle(WorkspaceAction(primary: false))
-                }
-              }.disabled(loading)
-            }
+          if m.selectionRoot == nil {
+            systemTools(compact: compact)
+          } else {
+            DisclosureGroup("Caches & System Data", isExpanded: $expandedTools) {
+              systemTools(compact: compact).padding(.top, 8)
+            }.font(.headline).padding(14).card()
           }
           HStack {
-            Label("Reviewed files stay in Trash until you empty it.", systemImage: "checkmark.shield")
-              .foregroundStyle(FloppyStyle.muted).font(.callout)
+            Label("You choose what moves to Trash.", systemImage: "checkmark.shield")
+              .foregroundStyle(FloppyStyle.muted)
             Spacer()
-
-          }
+            Button("Space Map", systemImage: "circle.hexagongrid") { m.route = .page(.spaceMap) }
+            Button("Try Sample", systemImage: "play.circle") { sample = true }
+          }.font(.callout).buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
         }
-        .frame(maxWidth: 980, alignment: .leading).padding(compact ? 16 : 24)
+        .frame(maxWidth: 1020, alignment: .leading).padding(compact ? 16 : 22)
         .frame(maxWidth: .infinity)
       }.scrollBounceBehavior(.basedOnSize)
         .sheet(isPresented: $similar) { SimilarityReview().sheetStyle() }
@@ -104,7 +94,6 @@ struct CleanupHome: View {
         .sheet(isPresented: $schedule) { CacheScheduleView().sheetStyle() }
         .sheet(isPresented: $combined) { CombinedReview().sheetStyle() }
         .sheet(item: $review) { TrashReview(review: $0, preselect: false).sheetStyle() }
-        .sheet(isPresented: $options) { ScanOptionsView().sheetStyle() }
         .sheet(isPresented: $sample) { CleanupWalkthrough().sheetStyle() }
         .task(id: m.trashRevision) {
           let records = m.trashRecords
@@ -116,84 +105,81 @@ struct CleanupHome: View {
     }
   }
 
-  private func scanControls(compact: Bool) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
-      WorkspaceBanner(identity: .page(.clean), title: m.scanTitle, detail: subtitle, joined: true)
-        .help(m.selectionRoot?.path ?? subtitle)
-      VStack(alignment: .leading, spacing: 10) {
-        if m.macScan {
-          Text(LaunchScan.mac.detail).font(.callout).foregroundStyle(FloppyStyle.muted)
-            .fixedSize(horizontal: false, vertical: true)
-        } else if m.selectionRoot == nil || m.personalScan {
-          Text("Local files in Downloads, Desktop, Documents, Movies, Pictures and Music.")
-            .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+  private func start(compact: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 12) {
+        ActionArtwork(kind: .copy, raised: true)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("Quick Scan").font(.headline)
+          Text("Find large files, old downloads and screenshots in " + LaunchScan.personal.detail)
+            .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
         }
-        HStack(spacing: 10) {
-          if m.folderLoading {
-            ScanIndicator()
-            Text("Checking files…").font(.headline)
-            Spacer()
-            Button("Stop") { if m.busy != nil { m.cancel() } else { m.stopStartupFolder() } }
-          } else {
-            Button(m.macScan ? "Rescan This Mac" : "Scan This Mac", systemImage: "internaldrive") {
-              m.scanThisMac()
-            }.labelStyle(CompactLabel(iconOnly: compact && m.selectionRoot != nil && !m.macScan)).fixedSize()
-              .help("Measure disk usage and review " + LaunchScan.mac.detail.lowercased())
-            Button(m.personalScan ? "Rescan My Files" : "Scan My Files", systemImage: "person.crop.circle") {
-              m.scanPersonalFiles()
-            }.labelStyle(CompactLabel(iconOnly: compact && m.selectionRoot != nil && !m.personalScan))
-              .buttonStyle(WorkspaceAction(primary: m.selectionRoot == nil)).fixedSize()
-              .help("Scan six local personal folders together. Review each file before moving it.")
-            Button(m.selectionRoot == nil ? "Choose Folder…" : "Folder…", systemImage: "folder.badge.plus") { m.chooseScan() }
-              .labelStyle(CompactLabel(iconOnly: compact)).fixedSize()
-              .accessibilityLabel("Choose Folder").help("Choose folder")
-            if let root = m.selectionRoot, !m.personalScan && !m.macScan {
-              Button("Rescan", systemImage: "arrow.clockwise") { m.startScan(root) }
-                .labelStyle(.iconOnly).help("Rescan this folder")
-            }
-            Spacer(minLength: 0)
-            if m.selectionRoot != nil {
-              Button("Largest Folders", systemImage: "folder.fill") { folders() }
-                .labelStyle(CompactLabel(iconOnly: compact)).help("Largest Folders")
-                .disabled(m.scan.files.isEmpty)
-              Button("All Files", systemImage: "list.bullet") { browse("All") }
-                .buttonStyle(WorkspaceAction(primary: false))
-            }
-            Button("Scan Options", systemImage: "slider.horizontal.3") { options = true }
-              .labelStyle(.iconOnly).help("Scan options and exclusions")
-          }
-        }.disabled(m.busy != nil && !m.folderLoading)
-      }.padding(.horizontal, 16).padding(.vertical, 12)
-    }.card(18)
+      }
+      Divider()
+      ActionRows(spacing: 10) {
+        if !compact { Text("Scan just one folder").font(.callout).foregroundStyle(FloppyStyle.muted) }
+        ForEach(["Downloads", "Desktop", "Documents"], id: \.self) { name in
+          Button(name, systemImage: name == "Downloads" ? "arrow.down.circle" : "folder") { scan(name) }
+            .buttonStyle(WorkspaceAction(primary: false))
+        }
+      }.disabled(loading)
+    }.padding(compact ? 13 : 18).card()
+  }
+
+  private func scanControls(compact: Bool) -> some View {
+    HStack(spacing: 10) {
+      Text(m.scanTitle).font(.system(size: 16, weight: .semibold))
+        .lineLimit(1).truncationMode(.middle).help(m.selectionRoot?.path ?? m.scanTitle)
+      if let root = m.selectionRoot {
+        Button("Rescan", systemImage: "arrow.clockwise") { m.startScan(root) }
+          .labelStyle(.iconOnly).buttonStyle(.plain).help("Rescan " + m.scanTitle)
+      }
+      Spacer(minLength: 0)
+      if let comparison = m.scanChange {
+        Button(ScanHistory.Comparison.signed(comparison.delta), systemImage: "chart.xyaxis.line") {
+          changes = true
+        }.help("Compare with the previous scan").labelStyle(CompactLabel(iconOnly: compact))
+      }
+      Button("Similar Media", systemImage: "square.on.square") { similar = true }
+        .labelStyle(CompactLabel(iconOnly: compact)).help("Similar Media").disabled(m.scan.files.isEmpty)
+      Button("Largest Folders", systemImage: "folder") { folders() }
+        .labelStyle(CompactLabel(iconOnly: compact)).help("Largest Folders").disabled(m.scan.files.isEmpty)
+      Button("All Files", systemImage: "list.bullet") { browse("All") }
+        .buttonStyle(WorkspaceAction(primary: false))
+    }.disabled(loading)
   }
 
   private func results(compact: Bool) -> some View {
     let groups = m.ideas.rankedGroups
     let largest = max(1, groups.compactMap { m.ideas.review[$0]?.allocated }.max() ?? 0)
     let total = m.ideas.reviewPlan?.items.count ?? 0
+    let categories = m.ideas.categories
+    let wedges = categories.keys.sorted().compactMap { name -> SizeWedge? in
+      guard let size = categories[name], size > 0 else { return nil }
+      return SizeWedge(id: name, title: name, size: size, color: FileGlyph.style(name).color)
+    }.sorted { $0.size > $1.size }
+
     return VStack(alignment: .leading, spacing: 12) {
-      HStack(spacing: 10) {
-        VStack(alignment: .leading, spacing: 3) {
-          Text(total == 0 ? "Review by category" : bytes(m.ideas.reviewBytes) + " to review")
-            .font(.title2.weight(.semibold)).monospacedDigit()
-          Text(total > 0 ? "\(total.formatted()) unique \(total == 1 ? "file" : "files") · overlaps counted once"
-               : "Choose a category or check caches below.")
-            .font(.callout).foregroundStyle(FloppyStyle.muted)
+      if compact {
+        reviewActions(compact: true, total: total)
+        Divider()
+      }
+      HStack(spacing: 12) {
+        if !wedges.isEmpty {
+          SizeRing(wedges: wedges, value: bytes(categories.values.reduce(0, +)),
+                   caption: "By file type", highlight: $highlight, select: browse)
+            .frame(maxWidth: compact ? 188 : 330).frame(height: compact ? 174 : 229)
         }
-        Spacer(minLength: 0)
-        Button("Review Together…", systemImage: "square.stack.3d.up") { combined = true }
-          .labelStyle(CompactLabel(iconOnly: compact)).help("Choose categories and which duplicate to keep")
-          .disabled(loading || m.ideas.review.isEmpty || m.comparingLocal)
-        if total > 0 {
-          Button("Review Files", systemImage: "checklist") { review = m.ideas.reviewPlan }
-            .buttonStyle(WorkspaceAction(jade: true)).disabled(loading || m.comparingLocal)
-        }
+        VStack(spacing: 0) {
+          ForEach(groups) { group in
+            category(group, largest: largest, compact: compact)
+          }
+        }.frame(maxWidth: .infinity)
       }
       if m.comparingLocal {
         HStack {
           ScanIndicator()
-          Text(m.comparisonBytes > 0 ? "Comparing · \(bytes(m.comparisonBytes)) read" : "Finding matching sizes…")
-            .font(.callout).monospacedDigit()
+          Text("Checking local files for duplicates…").font(.callout)
           Spacer()
           Button("Stop") { m.cancelLocalComparison() }
         }
@@ -201,58 +187,76 @@ struct CleanupHome: View {
         Text(m.scanOptions.minimumBytes == 0 ? "Duplicate results cover local files only."
           : "Local duplicates · files of at least " + bytes(m.scanOptions.minimumBytes)).font(.callout).foregroundStyle(.secondary)
       }
-      LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: compact ? 1 : 2), spacing: 9) {
-        ForEach(groups) { group in
-          let target = suggestedFolder(group)
-          let value = m.ideas.review[group]
-          let compare = group == .copies && !m.compared && !m.scan.files.isEmpty
-          let enabled = target != nil || value != nil || compare
-          Button {
-            if let target { scan(target, focus: group) }
-            else if compare { m.requestComparison() }
-            else { browse(group.rawValue) }
-          } label: {
-            HStack(spacing: 10) {
-              Tile(icon: group.icon, color: group.color, size: 30)
-              VStack(alignment: .leading, spacing: 5) {
-                HStack {
-                  Text(group.title).font(.headline)
-                  Spacer(minLength: 3)
-                  if let value {
-                    Text(bytes(value.allocated) + (group == .copies ? " extra" : "")).monospacedDigit()
-                      .font(.callout.weight(.semibold)).foregroundStyle(group.color)
-                  }
-                }
-                if let value {
-                  HStack(spacing: 10) {
-                    UsageBar(fraction: Double(value.allocated) / Double(largest), color: group.color)
-                    Text("\(value.count.formatted()) \(value.count == 1 ? "file" : "files")").fixedSize()
-                  }.font(.caption).foregroundStyle(FloppyStyle.muted)
-                } else {
-                  Text(target.map { "Scan " + $0 } ?? (compare ? "Compare contents" : "No matches"))
-                    .font(.callout).foregroundStyle(FloppyStyle.muted)
-                }
-              }
-              Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).opacity(enabled ? 1 : 0)
-            }.padding(.horizontal, 12).padding(.vertical, 10).contentShape(Rectangle())
-          }.buttonStyle(RowButton(radius: 13)).card(13).help(group.description)
-            .disabled(loading || !enabled || (group == .copies && m.comparingLocal))
-        }
+      if !compact {
+        Divider()
+        reviewActions(compact: false, total: total)
+      }
+    }.padding(compact ? 12 : 16).card()
+  }
+
+  private func reviewActions(compact: Bool, total: Int) -> some View {
+    HStack(spacing: 10) {
+      VStack(alignment: .leading, spacing: 3) {
+        Text(total == 0 ? "No files to review" : bytes(m.ideas.reviewBytes) + " to review")
+          .font(FloppyStyle.display(compact ? 20 : 24)).lineLimit(1).minimumScaleFactor(0.78)
+        Text(total > 0 ? "Overlapping files are counted once." : "Try a different folder or check app caches.")
+          .font(.callout).foregroundStyle(FloppyStyle.muted)
+      }
+      Spacer(minLength: 0)
+      Button("Review Together…", systemImage: "square.stack.3d.up") { combined = true }
+        .labelStyle(CompactLabel(iconOnly: compact)).help("Choose categories and which duplicate to keep")
+        .disabled(loading || m.ideas.review.isEmpty || m.comparingLocal)
+      if total > 0 {
+        Button("Review Files", systemImage: "checklist") { review = m.ideas.reviewPlan }
+          .buttonStyle(WorkspaceAction()).disabled(loading || m.comparingLocal)
       }
     }
+  }
+
+  private func category(_ group: CleanupGroup, largest: Int64, compact: Bool) -> some View {
+    let target = suggestedFolder(group)
+    let value = m.ideas.review[group]
+    let compare = group == .copies && !m.compared && !m.scan.files.isEmpty
+    let enabled = target != nil || value != nil || compare
+    return Button {
+      if let target { scan(target, focus: group) }
+      else if compare { m.requestComparison() }
+      else { browse(group.rawValue) }
+    } label: {
+      HStack(spacing: 9) {
+        Image(systemName: group.icon).foregroundStyle(group.color).frame(width: 18)
+        Text(group.title).fontWeight(.medium)
+        Spacer(minLength: 2)
+        if let value {
+          if !compact {
+            UsageBar(fraction: Double(value.allocated) / Double(largest), color: group.color)
+              .frame(maxWidth: 95)
+          }
+          Text(bytes(value.allocated)).monospacedDigit().fontWeight(.semibold)
+            .frame(minWidth: compact ? 0 : 76, alignment: .trailing)
+        } else {
+          Text(target.map { "Scan " + $0 } ?? (compare ? "Compare" : "No matches"))
+            .font(.callout).foregroundStyle(FloppyStyle.muted)
+        }
+        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary).opacity(enabled ? 1 : 0)
+      }
+      .lineLimit(1).minimumScaleFactor(0.82).padding(.horizontal, 7)
+      .frame(height: compact ? 33 : 39).contentShape(Rectangle())
+    }.buttonStyle(RowButton()).help(group.description)
+      .disabled(loading || !enabled || (group == .copies && m.comparingLocal))
   }
 
   private func systemTools(compact: Bool) -> some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Text("Caches & System Data").font(.title3.weight(.semibold))
+        Text(m.selectionRoot == nil ? "Caches & System Data" : "Storage tools").font(.headline)
         Spacer()
         Button(m.cacheSchedule.enabled ? "Manage Schedule…" : "Schedule Cleanup…",
                systemImage: "calendar.badge.clock") { schedule = true }
           .disabled(m.busy != nil)
           .help("Review automatic cache cleanup and recent runs")
       }
-      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
+      LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 2) {
         tool("System Tools", compact ? "Docker, AI and care" : "Docker, AI, app care and updates",
              "wrench.and.screwdriver.fill", FloppyStyle.jade) { systemPanel = .storage }
         tool("Explain", compact ? "File or folder" : "Check owner and recovery options",
@@ -265,7 +269,7 @@ struct CleanupHome: View {
              "internaldrive.fill", FloppyStyle.amber) { maintenance = .system }
         tool("Applications", compact ? "Apps and their data" : "Inspect apps and their related data",
              "square.grid.2x2.fill", CleanupGroup.copies.color) { m.route = .page(.apps) }
-      }
+      }.padding(4).card()
     }
   }
 
@@ -294,7 +298,7 @@ struct CleanupHome: View {
         Spacer(minLength: 0)
         Image(systemName: "chevron.right").font(.callout).foregroundStyle(.secondary)
       }.padding(.vertical, 11).padding(.horizontal, 13).contentShape(Rectangle())
-    }.buttonStyle(RowButton(radius: 14)).card(14)
+    }.buttonStyle(RowButton(radius: 10))
   }
 }
 
@@ -429,7 +433,7 @@ struct CombinedReview: View {
   private var chooser: some View {
     VStack(alignment: .leading, spacing: 14) {
       PanelHeading(title: "Review together", detail: "Choose categories from this scan. Each file counts once.",
-                   icon: "square.stack.3d.up.fill", color: Page.clean.scenery.palette.accent)
+                   icon: "square.stack.3d.up.fill", color: FloppyStyle.jade)
       LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
         ForEach(CleanupGroup.allCases) { group in
           let value = m.ideas.review[group]
@@ -516,7 +520,10 @@ struct TrashReview: View {
       PanelHeading(title: "Review for Trash", detail: preselect ? "Check the paths and deselect anything you want to keep." : "Largest first. Select only the files you want to move.",
                    icon: "trash", color: FloppyStyle.amber)
       if inspecting {
-        ProgressView("Checking files…").frame(maxWidth: .infinity, minHeight: 265)
+        VStack(spacing: 10) {
+          ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.72).frame(height: 168)
+          Text("Checking which files can move to Trash…").foregroundStyle(FloppyStyle.muted)
+        }.frame(maxWidth: .infinity, minHeight: 265)
       } else {
         HStack(spacing: 12) {
           PanelSearch(prompt: "Name, path or >100 for MB", query: $search)

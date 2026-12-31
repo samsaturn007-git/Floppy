@@ -3,6 +3,7 @@ const $ = (s) => document.querySelector(s),
   main = $('main'),
   modal = $('dialog'),
   api = window.floppy
+document.documentElement.classList.toggle('windows', !!api.windows)
 const esc = (x) =>
   String(x ?? '').replace(
     /[&<>"']/g,
@@ -20,23 +21,23 @@ const dir = (x) => x.slice(0, x.lastIndexOf(base(x)))
 const icon = (name) => (name ? '<i data-lucide="' + name + '"></i>' : '')
 const icons = () => lucide.createIcons()
 const scenes = {
-  Overview: ['house', 'Lake', '006551', '85e699', '04241f'],
-  'Space Map': ['grip', 'Lake', '5545ad', 'b9adff', '111735'],
-  'Free Up Space': ['file-search', 'Dunes', '94451c', 'ffb37e', '371d30'],
-  Organize: ['folder-cog', 'Grove', '456720', 'b6db78', '102d22'],
-  Sharing: ['share', 'Coast', '076582', '7ddaf3', '07263a'],
-  'Cloud Drive': ['hard-drive', 'Peaks', '4654ad', 'aabeff', '192446'],
-  Activity: ['list-checks', 'Rail', 'a13828', 'ff9b85', '351b24'],
-  'Recently Deleted': ['trash-2', 'Blossom', '963866', 'ffacce', '301c38'],
-  Applications: ['layout-grid', 'City', '764199', 'd6a6ff', '2b1c3e'],
-  Automations: ['activity', 'Wind', '805509', 'ffd16f', '162d26'],
-  Agents: ['workflow', 'Aurora', '036969', '69e4cc', '071b39'],
-  Settings: ['settings', 'Grove', '146455', '8cebd2', '102f36'],
-  Files: ['files', 'Lake', '006551', '85e699', '04241f'],
-  Studio: ['wand-sparkles', 'Coast', '076582', '7ddaf3', '07263a'],
-  'PC care': ['heart-pulse', 'Grove', '146455', '8cebd2', '102f36'],
-  Starter: ['panels-top-left', 'Aurora', '036969', '69e4cc', '071b39'],
-  Location: ['hard-drive', 'Harbor', '126185', '7bceff', '09263c'],
+  Overview: 'house',
+  'Space Map': 'grip',
+  'Free Up Space': 'file-search',
+  Organize: 'folder-cog',
+  Sharing: 'share',
+  'Cloud Drive': 'hard-drive',
+  Activity: 'list-checks',
+  'Recently Deleted': 'trash-2',
+  Applications: 'layout-grid',
+  Automations: 'activity',
+  Agents: 'workflow',
+  Settings: 'settings',
+  Files: 'files',
+  Studio: 'wand-sparkles',
+  'PC care': 'heart-pulse',
+  Starter: 'panels-top-left',
+  Location: 'hard-drive',
 }
 let state,
   sys,
@@ -120,6 +121,7 @@ const val = (id) => $('#' + id)?.value.trim()
 const line = (body, actions = '') =>
   '<div class="row line"><div class="grow">' + body + '</div>' + actions + '</div>'
 const badge = (i) => '<span class="badge">' + icon(i) + '</span>'
+const utilityHeading = (symbol, title) => '<h2 class="utilityHeading">' + icon(symbol) + esc(title) + '</h2>'
 const feature = (i, title, body, actions = '') =>
   '<section class="card feature">' +
   badge(i) +
@@ -128,28 +130,23 @@ const feature = (i, title, body, actions = '') =>
   '</h2><p>' +
   esc(body) +
   '</p>' +
-  actions +
+  (actions ? '<div class="row wrap featureActions">' + actions + '</div>' : '') +
   '</div></section>'
 const pathText = (path) => '<div class="path">' + esc(path) + '</div>'
 function hero(title, sub = '', compact = false) {
-  const [ic, img, , , shade] = scenes[page]
+  const name = locationItem?.type || page
   return (
-    '<div class="hero ' +
-    (compact ? 'compact' : '') +
-    '" style="--shade:#' +
-    shade +
-    ';--art:url(assets/' +
-    img +
-    '.jpg);--horizon:' +
-    ({ Peaks: 30, City: 36, Dunes: 36, Wind: 22, Aurora: 52 }[img] || 48) +
-    '%"><div class="row">' +
-    icon(ic) +
-    esc(locationItem?.type || page) +
-    '</div><h1 class="clip">' +
+    '<div class="hero' +
+    (compact ? ' compact' : '') +
+    '">' +
+    (name === title
+      ? ''
+      : '<div class="crumb">' + icon(scenes[page]) + esc(name) + icon('chevron-right') + '</div>') +
+    '<div class="row wrap"><h1 class="clip">' +
     esc(title) +
     '</h1>' +
-    sub +
-    '</div>'
+    (sub ? '<span class="subtitle">' + sub + '</span>' : '') +
+    '</div></div>'
   )
 }
 const bar = (pct, color) =>
@@ -165,6 +162,7 @@ const tabs = (names, current, fn) =>
 function toast(text, err = false, persistent = false) {
   const f = $('footer')
   clearTimeout(toastTimer)
+  delete f.dataset.scanNotice
   f.hidden = false
   f.innerHTML =
     '<div class="row"><div class="grow ' +
@@ -308,33 +306,27 @@ api.on((m) => {
     refresh().then(() => {
       if (!modal.open && ['Cloud Drive', 'Activity', 'Automations', 'Agents'].includes(page)) render()
     })
-  if (m.progress?.label === 'First files' && scanning && m.progress.path === pendingScan && $('#scanning')) {
-    $('#scanning').innerHTML =
-      '<p>Scanning…</p>' +
-      m.progress.items
-        .slice(0, 6)
-        .map((x) => line(esc(x.name), bytes(x.size)))
-        .join('')
-  }
   if (m.progress && busy && m.progress.label !== 'Measuring') {
     const { done, total, label } = m.progress
     toast(label + '  ' + bytes(done) + ' of ' + bytes(total), false, true)
   }
 })
 function sidebar() {
+  const top = $('aside nav')?.scrollTop || 0
+  const expanded = $('aside details')?.open ?? true
   const item = (name, label = name, loc) =>
     '<button class="' +
     (page === name && (!loc || loc.path === locationItem?.path) ? 'selected' : '') +
     '" data-do="' +
     bind(() => navigate(name, loc)) +
     '">' +
-    icon(loc?.type === 'Vault' ? 'lock' : scenes[name][0]) +
+    icon(loc?.type === 'Vault' ? 'lock' : scenes[name]) +
     '<span class="clip">' +
     esc(label) +
     '</span></button>'
   const group = (heading, ...names) => '<h4>' + heading + '</h4>' + names.map((n) => item(n)).join('')
   $('aside').innerHTML =
-    '<h1>Floppy</h1>' +
+    '<h1><span class="bird" aria-hidden="true"></span>Floppy</h1>' +
     btn(
       'Menu',
       () =>
@@ -342,7 +334,7 @@ function sidebar() {
           'Go to',
           Object.keys(scenes)
             .filter((x) => x !== 'Location')
-            .map((x) => btn(x, () => navigate(x), scenes[x][0]))
+            .map((x) => btn(x, () => navigate(x), scenes[x]))
             .join('') +
             disks
               .map((v) => btn(v.name + ' · ' + bytes(v.free) + ' free', () => selectDisk(v), 'hard-drive'))
@@ -357,8 +349,8 @@ function sidebar() {
     esc(page) +
     '</span><nav aria-label="Workspaces">' +
     item('Overview') +
-    item('Files') +
     item('Free Up Space') +
+    item('Files') +
     item('Cloud Drive') +
     item('Activity') +
     '<details open><summary>This PC</summary>' +
@@ -375,6 +367,8 @@ function sidebar() {
     '</div>' +
     btn('', help, 'circle-help', 'flat', false, 'Help').replace('class="flat"', 'style="width:28px"') +
     '</div>'
+  $('aside details').open = expanded
+  $('aside nav').scrollTop = top
 }
 async function navigate(name, loc) {
   closeDialog()
@@ -386,18 +380,21 @@ async function navigate(name, loc) {
     selected = new Set(scanData.items.filter((x) => x.selected))
   main.scrollTop = 0
   await refresh()
+  if (
+    page === 'Location' &&
+    locationItem === loc &&
+    loc.type !== 'Vault' &&
+    !(activeScan?.drive && activeScan.path === loc.path)
+  ) {
+    return scanFolder(loc.path, true)
+  }
   render()
 }
 function render() {
   document.documentElement.dataset.theme = state.settings.theme || 'system'
   bubbleObserver?.disconnect()
-  const [, img, light, dark] = scenes[page]
-  document.body.style.cssText =
-    '--accent:light-dark(#' +
-    light +
-    ',#' +
-    dark +
-    ');--selection:color-mix(in srgb,var(--nav),var(--accent) 16%)'
+  const changed = main.dataset.page !== page
+  main.dataset.page = page
   sidebar()
   main.innerHTML = {
     Overview: overview,
@@ -421,9 +418,37 @@ function render() {
   icons()
   sweep()
   if (page === 'Space Map') drawBubbles()
+  if (page === 'Overview') {
+    const hole = $('.hole')
+    if (hole) {
+      const original = hole.innerHTML
+      for (const button of main.querySelectorAll('[data-slice]')) {
+        const slice = chart[Number(button.dataset.slice)]
+        const show = () => {
+          hole.innerHTML = '<b>' + bytes(slice.size) + '</b><small>' + esc(slice.name) + '</small>'
+        }
+        const restore = () => {
+          hole.innerHTML = original
+        }
+        button.onmouseenter = button.onfocus = show
+        button.onmouseleave = button.onblur = restore
+      }
+    }
+  }
   if ($('#rows')) filterRows()
   $('aside button.selected')?.setAttribute('aria-current', 'page')
   main.setAttribute('aria-label', page)
+  if (changed) {
+    $('aside nav .selected')?.scrollIntoView({ block: 'nearest' })
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+      main.firstElementChild?.animate(
+        [
+          { opacity: 0.82, transform: 'translateY(4px)' },
+          { opacity: 1, transform: 'translateY(0)' },
+        ],
+        { duration: 155, easing: 'cubic-bezier(.16,1,.3,1)' }
+      )
+  }
 }
 async function measure() {
   if (measuring) return
@@ -443,16 +468,16 @@ async function measure() {
   }
 }
 const colors = {
-  Developer: '#098968',
-  'Home files': '#0087a6',
-  'System & Library': '#4271d6',
-  Applications: '#cb496e',
-  'App data': '#9561d2',
-  'Recycle Bin': '#c6542c',
-  'App containers': '#ab4798',
-  Media: '#849a09',
-  'Caches & temp': '#c27b1b',
-  Unmeasured: '#77818e',
+  Developer: '#00896e',
+  'Home files': '#4c97bb',
+  'System & Library': '#a183e3',
+  Applications: '#d46784',
+  'App data': '#eb9359',
+  'Recycle Bin': '#7e75bb',
+  'App containers': '#6dac63',
+  Media: '#d8ab47',
+  'Caches & temp': '#bf5c58',
+  Unmeasured: '#979eac',
   Other: '#587f8d',
 }
 const glyphs = {
@@ -488,7 +513,7 @@ function coverage() {
 }
 function overview() {
   const used = sys.total - sys.free,
-    pct = (100 * used) / sys.total
+    pct = sys.total ? (100 * used) / sys.total : 0
   let angle = 0
   const pieces = chart.filter((x) => x.size),
     total = pieces.reduce((s, x) => s + x.size, 0)
@@ -508,27 +533,59 @@ function overview() {
       )
     })
     .join(',')
+  // Folder allocation may exceed physical usage. Keep the free-space meter honest.
+  const segments = total && total === used ? pieces : [{ name: 'In use', size: used }]
+  const allocation = segments
+    .map(
+      (x, i) =>
+        '<i title="' +
+        esc(x.name) +
+        ' · ' +
+        bytes(x.size) +
+        '" style="width:' +
+        (100 * x.size) / (sys.total || 1) +
+        '%;background:' +
+        color(x, i) +
+        '"></i>'
+    )
+    .join('')
   const disk =
-    '<section class="card"><div class="hero disk"><div class="row">' +
-    icon('hard-drive') +
+    '<div class="row wrap spaced diskTitle"><h1 class="clip">' +
     esc(sys.name) +
-    '</div><div><span class="capacity">' +
-    bytes(sys.free) +
-    '</span> &nbsp;<b style="font-size:17px">free</b></div><div style="width:min(320px,65%)">' +
-    bar(pct, '') +
-    '<div class="row spaced" style="font-size:13px;font-weight:500"><span>' +
-    bytes(used) +
-    ' of ' +
-    bytes(sys.total) +
-    ' used</span><b>' +
-    Math.round(pct) +
-    '%</b></div></div>' +
-    '<div class="row wrap">' +
-    btn('Scan Folder…', chooseScan, 'file-search') +
+    '</h1>' +
+    '<div class="row gap">' +
     btn('Review plan', showPlan, 'list-checks') +
-    btn('Commands', palette, 'command') +
-    '</div>' +
-    '</div><div class="row specs small"><span class="row cpu clip" title="' +
+    btn('Commands', palette, 'search', '', false, 'Commands · Ctrl+Shift+P') +
+    '</div></div><section class="card driveOverview"><div class="row wrap spaced">' +
+    '<div class="row freeSpace"><span class="capacity">' +
+    bytes(sys.free) +
+    '</span>free of ' +
+    bytes(sys.total) +
+    '</div><div class="row wrap gap">' +
+    btn('Choose Folder…', chooseScan, 'folder-open') +
+    (activeScan && !activeScan.drive
+      ? btn(activeScan.paused ? 'Scan paused' : 'Scanning…', () => navigate('Free Up Space'), 'scan', 'tint')
+      : btn(
+          'Quick Scan',
+          quickScan,
+          'scan',
+          'primary',
+          false,
+          'Scan accessible personal folders on this PC'
+        )) +
+    '</div></div><div class="allocation" role="img" aria-label="' +
+    esc(bytes(used) + ' used, ' + bytes(sys.free) + ' free') +
+    '">' +
+    allocation +
+    '</div><div class="row wrap spaced diskKey"><span>' +
+    bytes(used) +
+    ' in use · ' +
+    Math.round(pct) +
+    '% used</span>' +
+    btn('Storage Settings', () => call('storage'), 'external-link', 'link') +
+    '</div></section>'
+  const specs =
+    '<div class="row specs small"><span class="row cpu clip" title="' +
     esc(sys.cpu) +
     '">' +
     icon('cpu') +
@@ -540,11 +597,9 @@ function overview() {
     ' GB memory</span><span class="row">' +
     icon('monitor') +
     esc(sys.os) +
-    '</span><div class="grow"></div>' +
-    btn('Storage Settings ↗', () => call('storage'), '', 'link') +
-    '</div></section>'
+    '</span></div>'
   const head =
-    '<div class="row spaced" style="margin-top:5px">' +
+    '<div class="row wrap spaced chartHead">' +
     tabs(['Disk usage', 'Scan details', 'Suggestions'], tab, (i) => {
       tab = i
       render()
@@ -554,11 +609,14 @@ function overview() {
     esc(measuring ? 'Measuring…' : measurement?.time) +
     btn('', measure, 'rotate-cw', 'flat', measuring, 'Rescan') +
     '</div></div>'
+  const diskFill = 'var(--main) ' + Math.max(0, Math.min(100, pct)) + '%,var(--edge) 0'
   const usage =
     '<div class="card usage"><button class="donut" data-do="' +
     bind(() => navigate('Space Map')) +
     '" style="background:' +
-    (gradient ? 'conic-gradient(' + gradient + ')' : 'var(--edge)') +
+    'conic-gradient(' +
+    (gradient || diskFill) +
+    ')' +
     '"><span class="hole">' +
     icon('hard-drive') +
     '<b>' +
@@ -569,8 +627,10 @@ function overview() {
     (chart
       .map(
         (x, i) =>
-          '<button title="' +
-          ((100 * x.size) / total).toFixed(2) +
+          '<button data-slice="' +
+          i +
+          '" title="' +
+          ((100 * x.size) / (total || 1)).toFixed(2) +
           '%" data-do="' +
           bind(() => explore(x)) +
           '"><span class="row"><i class="dot" style="background:' +
@@ -580,7 +640,7 @@ function overview() {
           '</span>' +
           bytes(x.size) +
           '</span>' +
-          bar((100 * x.size) / total, color(x, i)) +
+          bar((100 * x.size) / (total || 1), color(x, i)) +
           '</button>'
       )
       .join('') ||
@@ -593,9 +653,10 @@ function overview() {
   const details =
     '<div class="card indent">' +
     line(
-      '<h3>Local folder</h3>' +
-        pathText(scanData?.root || sys.downloads) +
-        (scanData ? scanData.items.length + ' files · ' + bytes(scanData.total) : 'Ready to scan'),
+      (scanData?.profile
+        ? '<h3>Personal folders</h3>' + pathText(scanData.roots.map(base).join(' · '))
+        : '<h3>Local folder</h3>' + pathText(scanData?.root || sys.downloads)) +
+        (scanData ? bytes(scanData.total) + ' on disk' : 'Ready to scan'),
       btn('Choose…', chooseScan)
     ) +
     line(
@@ -614,9 +675,9 @@ function overview() {
     icon(ic) +
     '</span><div class="grow"><h3>' +
     title +
-    '</h3><small>' +
+    '</h3><kbd>' +
     key +
-    '</small></div>' +
+    '</kbd></div>' +
     icon('chevron-right') +
     '</button>'
   return (
@@ -625,11 +686,13 @@ function overview() {
     '<div class="stack" style="gap:9px">' +
     head +
     [usage, details, suggestions()][tab] +
-    '</div><div class="stack" style="gap:10px;margin-top:5px"><h2>Quick actions</h2><div class="quick">' +
+    '</div><div class="stack" style="gap:10px"><div class="quick">' +
     quick('Copy files', 'folders', 'Ctrl U', chooseCopy) +
     quick('Connect a drive', 'plus', 'Ctrl K', connect) +
     quick('Restore files', 'history', 'Ctrl Shift R', restoreFiles) +
-    '</div></div></div>'
+    '</div></div>' +
+    specs +
+    '</div>'
   )
 }
 function suggestions() {

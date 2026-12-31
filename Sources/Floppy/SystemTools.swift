@@ -33,14 +33,14 @@ struct SystemTools: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 13) {
       HStack {
-        Text("System Tools").font(.title2.bold())
+        UtilityTitle(title: "System Tools", icon: "slider.horizontal.3")
         Spacer()
-        Button("Live status", systemImage: "waveform.path.ecg") { showLive = true }
+        Button("Live status", systemImage: "waveform.path.ecg") { showLive = true }.glassAction()
           .disabled(changing)
       }
       Picker("System Tools", selection: $tab) {
         ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented).labelsHidden().disabled(loading)
+      }.utilitySelector().disabled(loading)
       Group {
         switch tab {
         case .explain: explain
@@ -54,13 +54,13 @@ struct SystemTools: View {
       }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(loading)
       HStack {
-        if loading { ProgressView().controlSize(.small) }
+        if loading { ScanIndicator() }
         Text(status).font(.callout).foregroundStyle(.secondary).lineLimit(3).help(status).textSelection(.enabled)
         Spacer()
         if loading && !changing {
           Button("Stop") { task?.cancel(); loading = false; status = "Stopped." }
         }
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).disabled(changing)
+        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).glassAction(primary: true).disabled(changing)
       }.frame(minHeight: 36)
     }.padding(20).frame(width: 674, height: 504).interactiveDismissDisabled(changing)
       .sheet(isPresented: $showLive) { SpaceHistoryView(monitor: m.space, tab: 3).sheetStyle() }

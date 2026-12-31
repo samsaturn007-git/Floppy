@@ -37,39 +37,8 @@ async function profileScan() {
 }
 // A refresh must stay inside the set of known folders accepted by the user.
 // The common home path is a display label, never a recursive scan target.
-async function scanProfileRoots(roots) {
-  const request = ++scanRequest
-  const list = [],
-    seen = new Set()
-  let skipped = 0
-  for (const path of roots) {
-    if (request !== scanRequest) return
-    try {
-      const data = await call('scan', { path })
-      skipped += data.skipped
-      for (const x of data.items)
-        if (!seen.has(x.identity)) {
-          seen.add(x.identity)
-          list.push(x)
-        }
-    } catch (e) {
-      if (/Stopped|Cancelled/.test(e.message)) throw e
-      skipped++
-    }
-  }
-  if (request !== scanRequest) return
-  scanData = {
-    profile: true,
-    roots,
-    root: sys.home,
-    items: list,
-    skipped,
-    total: list.reduce((n, x) => n + x.allocated, 0),
-  }
-  selected = new Set(list.filter((x) => x.selected))
-  subset = null
-  if (!state.settings.id) await setting('measure', false)
-  render()
+async function scanProfileRoots(roots, skipped = 0, background = false) {
+  return readFolders(roots, { profile: true, skipped, background })
 }
 function getStarted() {
   panel(

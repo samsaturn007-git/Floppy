@@ -55,12 +55,7 @@ import SwiftUI
     let token = generation
     task = Task.detached(priority: .background) { [weak self] in
       do {
-        let result = try SearchLibrary.load(url, contents: read, excluded: excluded) { [weak self] count in
-          Task { @MainActor in
-            guard let self, self.generation == token, self.busy else { return }
-            self.status = "Read text in \(count) files…"
-          }
-        }
+        let result = try SearchLibrary.load(url, contents: read, excluded: excluded)
         await self?.finish(result, token: token, status: "\(result.skipped) skipped"
           + (read ? " · \(result.read) with text · \(result.unreadable) unreadable or over limit" : " · Names and source only"))
       } catch {
@@ -245,7 +240,8 @@ struct SearchPane: View {
       }
       filters
       if session.busy {
-        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.68).frame(height: 158)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if session.folder == nil && !session.remote && !session.sample {
         ContentUnavailableView("Find files on this Mac", systemImage: "text.viewfinder",
           description: Text("Choose a folder to browse recent files and download sources. Turn on text recognition to search inside screenshots, text and PDFs. Closing these tools clears your search."))
@@ -261,7 +257,7 @@ struct SearchPane: View {
         }
       }
       HStack {
-        Text("\(hits.count) files" + (session.status.isEmpty ? "" : " · " + session.status)).font(.caption).foregroundStyle(FloppyStyle.muted)
+        Text(session.busy ? session.status : "\(hits.count) files" + (session.status.isEmpty ? "" : " · " + session.status)).font(.caption).foregroundStyle(FloppyStyle.muted)
           .lineLimit(2).help(session.status)
         Spacer()
         if session.sample {

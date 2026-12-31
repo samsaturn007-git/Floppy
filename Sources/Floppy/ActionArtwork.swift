@@ -8,7 +8,7 @@ struct ActionArtwork: View {
     var tint: Color {
       switch self {
       case .copy: FloppyStyle.jade
-      case .drive: Color(light: 0x2F64AF, dark: 0x78B8FF)
+      case .drive: FloppyStyle.greenMidtone
       case .restore: FloppyStyle.amber
       }
     }
@@ -84,15 +84,15 @@ struct ActionArtwork: View {
         .fill(
           .linearGradient(
             colors: [
-              Color(rgb: 0x73ABEE), Color(rgb: 0xDAF2FF),
-              Color(rgb: 0x4A89DC),
+              Color(rgb: 0x69C7AB), Color(rgb: 0xD5FFF0),
+              Color(rgb: 0x12967A),
             ],
             startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.8)))
         .overlay(
           Image(systemName: "plus").font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Color(rgb: 0x225592))
+            .foregroundStyle(Color(rgb: 0x004934))
         )
         .frame(width: 39, height: 31).offset(y: lifted ? -12 : -8)
       HStack(spacing: 10) {
@@ -133,7 +133,7 @@ struct FileGlyph: View {
     case "Videos": ("film.fill", Color(light: 0x7957AF, dark: 0xC3A0FB))
     case "Audio": ("music.note", Color(light: 0xB34D68, dark: 0xF399B2))
     case "Archives": ("doc.zipper", FloppyStyle.amber)
-    case "Installers": ("shippingbox.fill", FloppyStyle.slate)
+    case "Installers": ("shippingbox.fill", Color(light: 0x489E94, dark: 0x63CEC1))
     case "Developer":
       ("chevron.left.forwardslash.chevron.right", Color(light: 0x2E76B0, dark: 0x87C4F2))
     case "Caches & logs": ("clock.fill", FloppyStyle.muted)

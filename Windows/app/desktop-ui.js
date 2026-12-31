@@ -21,10 +21,10 @@ function carePage() {
     feature(
       'activity',
       'System status',
-      'Read a current snapshot of hardware, memory, processes, startup and Windows Security.',
+      'Check memory, running apps, startup times and Windows Security.',
       primary('Inspect status', () => healthPanel(), 'activity') +
-        btn('Status widget', () => call('widget'), 'activity') +
-        btn('Startup shortcuts', startupPanel) +
+        btn('Status widget', () => call('widget'), 'panels-top-left') +
+        btn('Startup shortcuts', startupPanel, 'power') +
         btn('Startup impact', async () => {
           const { rows, summary } = await call('startupImpact')
           panel(
@@ -58,7 +58,7 @@ function carePage() {
     ) +
     '<section class="card indent stack">' +
     line(
-      '<h2>Storage review</h2>',
+      utilityHeading('hard-drive', 'Storage review'),
       select(['Narrow', 'Standard', 'Advanced'], careLevel, (v) => {
         careLevel = v
         render()
@@ -147,7 +147,9 @@ function carePage() {
       'Inspect local Docker objects or check a single history file for sensitive patterns. No content is uploaded.',
       btn('Docker usage', dockerPanel) + btn('Review a history file…', historyAudit)
     ) +
-    '<section class="card indent stack"><h2>Windows maintenance</h2><div class="row wrap">' +
+    '<section class="card indent stack">' +
+    utilityHeading('wrench', 'Windows maintenance') +
+    '<div class="row wrap">' +
     btn('Installed apps', () => navigate('Applications'), 'layout-grid') +
     handoff('Store updates', 'updates') +
     btn('WinGet updates…', reviewUpdates, 'package-search') +
@@ -388,10 +390,10 @@ function starterPage() {
     '<div class="stack">' +
     hero('Starter') +
     feature(
-      'command',
+      'zap',
       'Quick Actions',
       'Search with Ctrl+Shift+P or choose a file for contextual commands.',
-      primary('Commands', palette, 'command') +
+      primary('Commands', palette, 'search') +
         btn('Action wheel', starterWheel, 'circle-dot') +
         btn(
           'Choose file…',
@@ -403,7 +405,9 @@ function starterPage() {
         ) +
         btn('Shelf', shelfPanel, 'layers')
     ) +
-    '<section class="card indent stack"><h2>Clipboard</h2><p>Optional local text history expires after 15 minutes. Sensitive text detection is imperfect. Locking or sleeping clears the list. Windows clipboard settings are separate.</p>' +
+    '<section class="card indent stack">' +
+    utilityHeading('clipboard', 'Clipboard') +
+    '<p>Text stays in memory for 15 minutes or until you lock or sleep your PC. Sensitive text detection can miss items. Windows clipboard settings are separate.</p>' +
     line(
       toggle('Remember copied text in memory', state.settings.clips, async (v) => {
         await setting('clips', v)
@@ -430,9 +434,11 @@ function starterPage() {
         )
       : '') +
     '</section>' +
-    '<section class="card indent stack"><h2>Desktop</h2><div class="row wrap">' +
+    '<section class="card indent stack">' +
+    utilityHeading('monitor', 'Desktop') +
+    '<div class="toolGroup"><h3>Capture</h3><div class="row wrap">' +
     handoff('Snipping Tool', 'snip', 'scissors') +
-    btn('Window or display…', capturePanel) +
+    btn('Window or display…', capturePanel, 'monitor') +
     btn(
       'Pick color',
       async () => {
@@ -446,19 +452,22 @@ function starterPage() {
       },
       'pipette'
     ) +
-    btn('Focus', () => overlay(false)) +
-    btn('Cleaning screen', () => overlay(true)) +
+    '</div></div><div class="toolGroup"><h3>Display</h3><div class="row wrap">' +
+    btn('Focus', () => overlay(false), 'moon') +
+    btn('Cleaning screen', () => overlay(true), 'sparkles') +
     handoff('Stay awake 15 min', 'awake', 'sun') +
     handoff('End awake', 'sleep', 'moon') +
-    handoff('Theme', 'theme') +
+    '</div></div><div class="toolGroup"><h3>Windows</h3><div class="row wrap">' +
+    handoff('Theme', 'theme', 'sun-moon') +
     handoff('Task view', 'overview', 'panels-top-left') +
     handoff('Emoji', 'emoji', 'smile') +
     handoff('Lock', 'lock', 'lock') +
+    '</div></div><div class="toolGroup"><h3>Playback</h3><div class="row wrap">' +
     handoff('Mute', 'mute', 'volume-x') +
     handoff('Previous', 'previous', 'skip-back') +
     handoff('Play or pause', 'play', 'play') +
     handoff('Next', 'next', 'skip-forward') +
-    '</div></section>' +
+    '</div></div></section>' +
     feature(
       'shield',
       'Private integrations',

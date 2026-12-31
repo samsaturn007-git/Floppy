@@ -9,9 +9,16 @@ keep independent backups. Billing and online activation are disabled in this bui
 
 ## First steps
 
-- Try the sample files or press Ctrl+O to scan a folder. Review the folders
-  before scanning a profile. Search with Ctrl+F and open commands with
-  Ctrl+Shift+P. Use Ctrl+K to connect a folder or vault.
+- Choose **Quick Scan** to review local files in Desktop, Documents, Downloads,
+  Pictures, Videos and Music. Excluded and known cloud folders are skipped.
+  Pause or resume from the scan view, or press Esc to cancel. Use **Scan profile**
+  to pick a subset or Ctrl+O to choose one folder.
+- In **Settings → Desktop**, choose System, Light Mode or Dark Mode. Dark Mode
+  uses a black canvas. On supported Windows 11 PCs, the window uses Mica
+  when transparency is enabled. Floppy follows Windows motion and contrast settings.
+- Open **Starter** for clipboard, capture, focus and playback controls, **Studio**
+  for documents and media, or **PC care** for system status and storage review.
+  Search with Ctrl+F, open commands with Ctrl+Shift+P or connect a folder or vault with Ctrl+K.
 - In Files, open Library and review to index selected documents and images.
   English OCR runs locally. Source labels are hints from download metadata.
   By default the text lasts for the scan. To search across scans, enable

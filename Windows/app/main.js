@@ -19,6 +19,25 @@ const { Worker } = require('worker_threads'),
 const { uid, ordinary, check, stamp, reviewedFile, free, safe } = require('./files')
 const win = process.platform === 'win32',
   test = !app.isPackaged && process.env.FLOPPY_TEST
+// Let Windows provide caption buttons, hit testing and Snap Layouts.
+const canUseMica = win && Number(os.release().split('.')[2]) >= 22621
+function captionStyle() {
+  const dark = nativeTheme.shouldUseDarkColors
+  return {
+    color: nativeTheme.shouldUseHighContrastColors ? (dark ? '#000000' : '#ffffff') : '#00000000',
+    symbolColor: dark ? '#edf6f1' : '#182923',
+    height: 36,
+  }
+}
+function applyWindowTheme() {
+  if (!window || window.isDestroyed()) return
+  const dark = nativeTheme.shouldUseDarkColors
+  const mica =
+    canUseMica && !nativeTheme.shouldUseHighContrastColors && !nativeTheme.prefersReducedTransparency
+  window.setBackgroundColor(mica ? '#00000000' : dark ? '#000000' : '#f7f8f7')
+  if (win) window.setTitleBarOverlay(captionStyle())
+  if (canUseMica) window.setBackgroundMaterial(mica ? 'mica' : 'none')
+}
 const root = test || p.join(win ? process.env.LOCALAPPDATA : app.getPath('userData'), 'Floppy')
 if (test) app.setPath('userData', root)
 const db = require('./state')(root),
@@ -67,8 +86,8 @@ const drive = require('./cloud').drive({
 const access = require('./access')({ db, drive, notify })
 const stop = new Int32Array(new SharedArrayBuffer(4)),
   pending = new Map()
-function worker() {
-  const w = new Worker(p.join(__dirname, 'engine.js'), { workerData: { root, stop } })
+function worker(stopFlag = stop) {
+  const w = new Worker(p.join(__dirname, 'engine.js'), { workerData: { root, stop: stopFlag } })
   w.on('message', (m) => {
     if (m.progress) return notify(m)
     const task = pending.get(m.id)
@@ -78,19 +97,32 @@ function worker() {
     else task.resolve(m.result)
   })
   w.on('error', (e) => {
-    for (const t of pending.values()) t.reject(e)
-    pending.clear()
+    if (scanEngine === w) scanEngine = null
+    for (const [id, t] of pending) {
+      if (t.worker !== w) continue
+      pending.delete(id)
+      t.reject(e)
+    }
     notify({ error: e.message })
   })
   return w
 }
 const engine = worker(),
   meter = worker()
+// Pausing a scan must never block navigation, copy verification or a disk measurement.
+let scanEngine
+const scanSignals = new Map()
 function run(action, args = {}) {
   return new Promise((resolve, reject) => {
     const id = ++seq
-    pending.set(id, { resolve, reject })
-    ;(action === 'disk' ? meter : engine).postMessage({ id, action, args })
+    const workerForTask =
+      action === 'disk'
+        ? meter
+        : action === 'scan' && args.signal
+          ? (scanEngine ??= worker(new Int32Array(new SharedArrayBuffer(4))))
+          : engine
+    pending.set(id, { resolve, reject, worker: workerForTask })
+    workerForTask.postMessage({ id, action, args })
   })
 }
 function ps(action, args = {}) {
@@ -544,12 +576,6 @@ const actions = {
         ),
     }))
   },
-  async scan(args) {
-    if (!args.drive) check(!scope.inside(args.path, root) || !!test, 'Choose a folder outside Floppy data.')
-    const data = await run('scan', args)
-    if (!args.drive) data.volume = await localVolume(args.path).catch(() => null)
-    return data
-  },
   async copySelection({ files }) {
     check(files.length > 0 && files.length <= 20, 'Choose up to 20 files for the clipboard.')
     const paths = files.map((x) => x.path)
@@ -576,13 +602,29 @@ const actions = {
     const quick = explorerQuick
     return paths.length ? { ...(await run('selection', { paths, quick })), quick } : null
   },
-  scan({ path, drive }) {
+  scanControl({ request, operation }) {
+    const signal = scanSignals.get(request)
+    if (!signal || Atomics.load(signal, 0) === 2) return
+    check(['pause', 'resume', 'cancel'].includes(operation))
+    Atomics.store(signal, 0, { pause: 1, resume: 0, cancel: 2 }[operation])
+    Atomics.notify(signal, 0)
+  },
+  async scan({ path, drive, request }) {
+    if (!drive) check(!scope.inside(path, root) || !!test, 'Choose a folder outside Floppy data.')
     let key
     if (!drive)
       try {
         key = searchKey()
       } catch {}
-    return run('scan', { path, drive, key })
+    if (request == null) return run('scan', { path, drive, key })
+    check(Number.isSafeInteger(request) && request > 0 && !scanSignals.has(request))
+    const signal = new Int32Array(new SharedArrayBuffer(4))
+    scanSignals.set(request, signal)
+    try {
+      return await run('scan', { path, drive, key, signal })
+    } finally {
+      scanSignals.delete(request)
+    }
   },
   searchText({ query }) {
     return run('searchText', { query, key: searchKey() })
@@ -1004,7 +1046,8 @@ const actions = {
 ipcMain.handle('call', async (event, action, args) => {
   check(event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame)
   if (action === 'cancel') return actions.cancel()
-  if (!pending.size && !studioWorker) Atomics.store(stop, 0, 0)
+  if (!studioWorker && ![...pending.values()].some((task) => task.worker !== scanEngine))
+    Atomics.store(stop, 0, 0)
   if (Object.hasOwn(actions, action)) return actions[action](args)
   check(
     ![
@@ -1136,7 +1179,8 @@ else {
       height: 810,
       minWidth: 480,
       minHeight: 410,
-      backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#f7f9f8',
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#000000' : '#f7f8f7',
+      ...(win ? { titleBarStyle: 'hidden', titleBarOverlay: captionStyle() } : {}),
       icon: p.join(assets, 'icon.png'),
       webPreferences: {
         preload: p.join(__dirname, 'preload.js'),
@@ -1144,6 +1188,12 @@ else {
         contextIsolation: true,
         nodeIntegration: false,
       },
+    })
+    applyWindowTheme()
+    nativeTheme.on('updated', applyWindowTheme)
+    window.once('closed', () => nativeTheme.off('updated', applyWindowTheme))
+    window.webContents.on('did-start-loading', () => {
+      for (const request of scanSignals.keys()) actions.scanControl({ request, operation: 'cancel' })
     })
     window.webContents.on('will-navigate', (e) => e.preventDefault())
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))

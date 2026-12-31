@@ -103,6 +103,7 @@ enum FileOrder: String, CaseIterable {
 struct FileResults {
   var rows = [Item]()
   var sections = [ResultSection<Item>]()
+  var largest: Int64?
   static let filters = [
     "All", "100 MB or More", "1 GB or More", "Modified This Week",
     "Not Accessed in 90 Days", "Hard Links", "Sync Folders",
@@ -148,7 +149,7 @@ struct FileResults {
         : {
           grouping.label($0, matches: matches)
         })
-    return Self(rows: rows, sections: sections)
+    return Self(rows: rows, sections: sections, largest: rows.lazy.map(\.allocated).max())
   }
 }
 

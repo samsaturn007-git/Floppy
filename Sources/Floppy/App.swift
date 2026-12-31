@@ -393,31 +393,28 @@ private struct FloppySidebar: View {
   let compact: Bool
   @EnvironmentObject var m: Model
   @ReducedMotion var reduce: Bool
-  @Environment(\.accessibilityReduceTransparency) var opaque
   @Environment(\.colorSchemeContrast) var contrast
   @Namespace private var selection
   @AppStorage("pinSpaceMap") private var pinMap = false
-  @Local private var toolsOpen = false
+  @AppStorage("showSidebarTools") private var toolsOpen = true
   private var activeRoute: Route? {
     if case .page(let page) = m.route { return .page(page.sidebarPage(pinMap: pinMap)) }
     return m.route
   }
 
-  private func sidebarItem(_ target: Route, title: String, icon: String, scene: Scenery, badge: Int = 0)
+  private func sidebarItem(_ target: Route, title: String, icon: String, badge: Int = 0)
     -> some View
   {
     let active = activeRoute == target
-    let palette = scene.palette
     return Button {
       if m.route != target { m.route = target }
     } label: {
       HStack(spacing: 10) {
         Image(systemName: icon)
-          .font(.system(size: 15, weight: .medium)).frame(width: 20)
-          .symbolVariant(active ? .fill : .none)
-          .foregroundStyle(contrast == .increased ? FloppyStyle.ink : palette.accent)
+          .font(.system(size: 15, weight: .regular)).frame(width: 19)
+          .foregroundStyle(active ? FloppyStyle.link : FloppyStyle.muted)
         Text(title).lineLimit(1).truncationMode(.middle)
-          .font(.system(size: 14, weight: active ? .semibold : .regular))
+          .font(.system(size: 13, weight: active ? .semibold : .regular))
         Spacer(minLength: 0)
         if badge > 0 {
           Text("\(badge)").font(.caption.bold().monospacedDigit())
@@ -425,15 +422,14 @@ private struct FloppySidebar: View {
             .background(FloppyStyle.amber.opacity(0.22), in: Capsule())
         }
       }.foregroundStyle(FloppyStyle.ink)
-        .padding(.horizontal, 11).frame(height: compact ? 30 : 36)
+        .padding(.horizontal, 11).frame(height: compact ? 30 : 34)
         .background {
           if active {
-            RoundedRectangle(cornerRadius: 10).fill(palette.selection)
-              .overlay {
-                if contrast == .increased {
-                  RoundedRectangle(cornerRadius: 10).strokeBorder(FloppyStyle.ink)
-                }
-              }.matchedGeometryEffect(id: "selection", in: selection)
+            RoundedRectangle(cornerRadius: 10).fill(FloppyStyle.selected)
+              .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(
+                contrast == .increased ? FloppyStyle.ink : FloppyStyle.link.opacity(0.10)))
+              .shadow(color: .black.opacity(0.04), radius: 2, y: 1)
+              .matchedGeometryEffect(id: "selection", in: selection)
           }
         }.animation(reduce ? nil : FloppyStyle.response, value: active)
     }.buttonStyle(RowButton(selected: active))
@@ -446,10 +442,22 @@ private struct FloppySidebar: View {
       .accessibilityAddTraits(.isHeader)
   }
 
+  private func utility(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 10) {
+        Image(systemName: icon).font(.system(size: 15)).frame(width: 19)
+          .foregroundStyle(FloppyStyle.muted)
+        Text(title).font(.system(size: 13)).lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(.horizontal, 11).frame(height: compact ? 30 : 34)
+    }.buttonStyle(RowButton()).disabled(m.busy != nil || m.emptyingTrash)
+  }
+
   private func pages(_ items: [Page]) -> some View {
     ForEach(items) { page in
       sidebarItem(
-        .page(page), title: page.rawValue, icon: page.icon, scene: page.scenery,
+        .page(page), title: page.rawValue, icon: page.icon,
         badge: page == .activity ? m.interrupted.count + m.pending.count + m.outstandingPlacements : 0)
     }
   }
@@ -458,10 +466,10 @@ private struct FloppySidebar: View {
     VStack(spacing: 0) {
       ScrollViewReader { proxy in
         ScrollView {
-          VStack(alignment: .leading, spacing: compact ? 1 : 3) {
+          VStack(alignment: .leading, spacing: compact ? 0 : 1) {
             HStack(spacing: 7) {
-              Mascot(size: 28).foregroundStyle(FloppyStyle.link)
-              Text("Floppy").font(.system(size: 22, weight: .semibold)).tracking(-0.7)
+              Mascot(size: 29).foregroundStyle(FloppyStyle.link)
+              Text("Floppy").font(.system(size: 21, weight: .semibold)).tracking(-0.7)
                 .foregroundStyle(FloppyStyle.ink)
             }.padding(.leading, 7)
               .padding(.top, compact ? 10 : 19).padding(.bottom, compact ? 10 : 18)
@@ -471,7 +479,7 @@ private struct FloppySidebar: View {
             ForEach(m.drives) { d in
               sidebarItem(
                 .drive(d.id), title: d.title,
-                icon: d.symbol, scene: d.scenery
+                icon: d.symbol
               )
               .contextMenu {
                 Button("Disconnect", systemImage: "eject") { m.disconnect(d) }
@@ -484,17 +492,21 @@ private struct FloppySidebar: View {
               HStack(spacing: 10) {
                 Image(systemName: "plus.circle").font(.system(size: 15, weight: .medium)).frame(
                   width: 20)
-                Text("Connect a Drive…").font(.system(size: 14)).lineLimit(1)
+                Text("Connect Drive…").font(.system(size: 13)).lineLimit(1)
                 Spacer(minLength: 0)
               }.foregroundStyle(FloppyStyle.link)
-                .padding(.horizontal, 11).frame(height: compact ? 30 : 36)
+                .padding(.horizontal, 11).frame(height: compact ? 30 : 34)
             }.buttonStyle(RowButton()).disabled(m.busy != nil).help("Connect a drive (⌘K)")
             DisclosureGroup(isExpanded: $toolsOpen) {
+              utility("Quick Actions", icon: "circle.hexagongrid") {
+                m.openTools(m.picked.map(\.url))
+              }
+              utility("Desktop Utilities", icon: "switch.2") { m.panel = .utilities }
               pages(Page.tools)
             } label: {
               Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(FloppyStyle.muted)
             }.padding(.top, compact ? 6 : 14)
-          }.padding(.horizontal, 11).padding(.bottom, compact ? 6 : 14)
+          }.padding(.horizontal, 9).padding(.bottom, compact ? 6 : 14)
         }.scrollBounceBehavior(.basedOnSize).clipped()
           .onChange(of: activeRoute, initial: true) {
             if case .page(let page) = activeRoute, Page.tools.contains(page) { toolsOpen = true }
@@ -506,31 +518,27 @@ private struct FloppySidebar: View {
             if let target = activeRoute { proxy.scrollTo(target) }
           }
       }
-      Divider().padding(.horizontal, 18)
-      HStack(spacing: 4) {
-        SettingsLink {
-          HStack(spacing: 10) {
-            Image(systemName: "gearshape").font(.system(size: 15)).frame(width: 20)
-            Text("Settings")
-            Spacer(minLength: 0)
-          }.padding(.horizontal, 11).frame(height: 32)
-        }
-        Button {
-          m.panel = .help
-        } label: {
-          Image(systemName: "questionmark.circle").font(.system(size: 16)).frame(
-            width: 32, height: 32)
+      Divider().padding(.horizontal, 14)
+      HStack(spacing: 2) {
+        Button { m.route = .page(.deleted) } label: {
+          shortcut("Trash", icon: "trash")
+        }.help("Recently Deleted")
+        SettingsLink { shortcut("Settings", icon: "gearshape") }
+        Button { m.panel = .help } label: {
+          shortcut("Help", icon: "questionmark.circle")
         }.help("Floppy Help").accessibilityLabel("Floppy Help")
       }.buttonStyle(RowButton()).foregroundStyle(FloppyStyle.muted)
-        .padding(.horizontal, 11).padding(.vertical, compact ? 5 : 11)
+        .padding(.horizontal, 7).padding(.vertical, compact ? 5 : 10)
     }
-    .background {
-      if opaque || contrast == .increased {
-        FloppyStyle.sidebar
-      } else {
-        Rectangle().fill(.regularMaterial).overlay(FloppyStyle.sidebar.opacity(0.94))
-      }
-    }
+    .glassPlate(19, tint: FloppyStyle.sidebar)
+    .padding(.vertical, 8).padding(.leading, 9).padding(.trailing, 6)
+  }
+
+  private func shortcut(_ label: String, icon: String) -> some View {
+    VStack(spacing: 4) {
+      Image(systemName: icon).font(.system(size: 15))
+      Text(label).font(.system(size: 11, weight: .medium))
+    }.frame(maxWidth: .infinity, minHeight: 43)
   }
 }
 
@@ -542,9 +550,13 @@ struct Shell: View {
   @ReducedMotion private var reduceMotion: Bool
   @Local private var pageSearch: String?
 
-  private var workspaceScene: Scenery {
-    if case .page(let page) = m.route { return page.scenery }
-    return m.current?.scenery ?? Page.overview.scenery
+  private var showingScan: Bool {
+    guard m.folderLoading else { return false }
+    switch m.route {
+    case .page(.clean), .page(.organize): return true
+    case .page(.overview): return m.selectionRoot != nil
+    default: return false
+    }
   }
 
   private var searchLabel: String? {
@@ -573,14 +585,36 @@ struct Shell: View {
       if showSidebar {
         GeometryReader { size in
           // Leave space for the first few locations before the list needs to scroll.
-          let regularHeight = 604 + 40 * min(3, m.drives.count)
+          let regularHeight = 680 + 36 * min(3, m.drives.count)
           FloppySidebar(compact: size.size.height < CGFloat(regularHeight))
-        }.frame(minWidth: 196, idealWidth: 208, maxWidth: 216, maxHeight: .infinity)
+        }.frame(minWidth: 201, idealWidth: 211, maxWidth: 230, maxHeight: .infinity)
       }
       detail
+        .opacity(showingScan ? 0 : 1)
+        .allowsHitTesting(!showingScan)
+        .accessibilityHidden(showingScan)
+        .overlay {
+          // Animate only the scanner. The underlying page must switch and
+          // resize immediately, even if a scan closes during navigation.
+          ZStack {
+            if showingScan {
+              FolderScanView()
+                .background(WorkspaceBackground())
+                .transition(.asymmetric(insertion: .identity, removal: .opacity))
+            }
+          }
+          .animation(reduceMotion || showingScan ? nil : .easeOut(duration: 0.18), value: showingScan)
+          .id(m.route)
+        }
     }
+    .background(WorkspaceBackground())
     .onChange(of: m.busy) {
       if let phase = m.busy ?? m.notice { AccessibilityNotification.Announcement(phase).post() }
+    }
+    .task(id: m.notice) {
+      guard let message = m.notice, message == "Scan complete" || message == "Scan cancelled" else { return }
+      do { try await Task.sleep(for: .seconds(2)) } catch { return }
+      if !Task.isCancelled && m.notice == message { m.notice = nil }
     }
     .onPreferenceChange(SearchScope.self) { pageSearch = $0 }
     .onChange(of: searchLabel) { if searchLabel == nil { m.query = "" } }
@@ -616,16 +650,14 @@ struct Shell: View {
           if m.route == .page(.cloudDrive) {
             CloudHub.shared.refreshDrive()
           }
-        }.help(
-          "Refresh this page and storage usage")
+        }.disabled(showingScan).help("Refresh this page and storage usage")
       }
       ToolbarItem {
         Button {
           m.prepare(choose("Review Copy", files: true, multiple: true))
         } label: {
-          Label("Copy Files", systemImage: "doc.on.doc").labelStyle(.titleAndIcon)
-        }.glassAction(primary: m.route != .page(.overview))
-          .disabled(m.busy != nil).help("Choose files to copy (⌘U)")
+          Label("Copy Files", systemImage: "doc.on.doc")
+        }.disabled(m.busy != nil).help("Choose files to copy (⌘U)")
       }
     }
     .tint(FloppyStyle.link)
@@ -724,9 +756,6 @@ struct Shell: View {
       } else {
         Button("Tools…", systemImage: "circle.hexagongrid") { m.openTools(m.picked.map(\.url)) }
           .disabled(m.busy != nil).help("Quick Actions, Find and Shelf")
-        Button("Copy Files…", systemImage: "doc.on.doc") {
-          m.prepare(choose("Review Copy", files: true, multiple: true))
-        }.disabled(m.busy != nil)
       }
     }.padding(.horizontal, 20).padding(.top, 12)
   }
@@ -769,17 +798,15 @@ struct Shell: View {
     }
     .frame(minWidth: 490, maxWidth: .infinity, maxHeight: .infinity)
     .clipped()
-    .environment(\.workspaceScene, workspaceScene)
-    .background(WorkspaceBackground(scene: workspaceScene))
     .overlay {
       if hovering {
         ZStack {
-          RoundedRectangle(cornerRadius: 22).fill(.regularMaterial)
+          Color.clear.glassPlate(22)
             .overlay(
               RoundedRectangle(cornerRadius: 22).strokeBorder(
                 FloppyStyle.link, style: StrokeStyle(lineWidth: 2, dash: [8, 5])))
           VStack(spacing: 12) {
-            Mascot(size: 110)
+            Mascot(size: 110).foregroundStyle(FloppyStyle.link)
             Text("Drop for Quick Actions").font(.title2.bold())
             Text("Review files, add to the shelf or choose an action.").foregroundStyle(.secondary)
           }

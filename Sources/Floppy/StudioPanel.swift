@@ -110,11 +110,8 @@ struct StudioPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Label(
-          saved.isEmpty ? review == nil ? "Local tools" : "Review copies" : "Saved copies",
-          systemImage: saved.isEmpty ? "slider.horizontal.3" : "checkmark.circle"
-        )
-        .font(.title2.weight(.semibold))
+        UtilityTitle(title: saved.isEmpty ? review == nil ? "Studio" : "Review copies" : "Saved copies",
+                     icon: saved.isEmpty ? "wand.and.stars" : "checkmark.circle")
         Spacer()
         Picker(
           "Tool",
@@ -139,7 +136,7 @@ struct StudioPanel: View {
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity).disabled(busy)
       Divider()
-      footer
+      footer.glassAction()
     }
     .padding(18).frame(width: 724, height: 510)
     .interactiveDismissDisabled(busy)
@@ -155,10 +152,14 @@ struct StudioPanel: View {
   }
   private var inputs: some View {
     VStack(alignment: .leading, spacing: 8) {
-      Text("Input order").font(.headline)
+      Text(files.count == 1 ? "Source file" : "Input order").font(.headline)
       ForEach(Array(files.enumerated()), id: \.element.id) { i, f in
         HStack {
-          Text("\(i+1)").monospacedDigit().foregroundStyle(.secondary)
+          if files.count > 1 {
+            Text("\(i+1)").monospacedDigit().foregroundStyle(.secondary)
+          } else {
+            Tile(icon: "doc", color: FloppyStyle.jade, size: 26)
+          }
           Text(f.name).lineLimit(1).truncationMode(.middle).help(f.url.path)
           Spacer()
           if files.count > 1 {
@@ -182,10 +183,13 @@ struct StudioPanel: View {
             options.masks = []
             notice = ""
           }
-        }
+        }.glassAction()
       }
-      Text(destination?.path ?? "Choose a local folder").lineLimit(3).truncationMode(.middle)
-        .textSelection(.enabled).font(.callout)
+      HStack(alignment: .center, spacing: 9) {
+        Tile(icon: "folder", color: FloppyStyle.jade, size: 26)
+        Text(destination?.path ?? "Choose a local folder").lineLimit(2).truncationMode(.middle)
+          .textSelection(.enabled).font(.callout).help(destination?.path ?? "Choose a local folder")
+      }
       if let destination,
         let plan = try? StudioPlan(
           options, files: files, destination: destination, excluded: m.storageExclusions)
@@ -198,16 +202,15 @@ struct StudioPanel: View {
   private var editor: some View {
     HStack(alignment: .top, spacing: 18) {
       ScrollView {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
           if !files.isEmpty {
-            inputs
-            Divider()
+            inputs.padding(12).card(12)
           }
-          location
-          Divider()
-          Label("Offline", systemImage: "network.slash").font(.headline).foregroundStyle(
+          location.padding(12).card(12)
+          Label("Processed on this Mac", systemImage: "lock.shield").font(.headline).foregroundStyle(
             FloppyStyle.link)
-          Text(recipe.warning).font(.callout).fixedSize(horizontal: false, vertical: true)
+          Text(recipe.warning).font(.callout).foregroundStyle(FloppyStyle.muted)
+            .fixedSize(horizontal: false, vertical: true)
           if let missing { Text(missing).foregroundStyle(.red) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
       }.frame(width: 304)
@@ -326,7 +329,7 @@ struct StudioPanel: View {
   private var footer: some View {
     HStack {
       if busy {
-        ProgressView().controlSize(.small)
+        ScanIndicator()
         Text(
           cancelled
             ? "Stopping…" : review == nil ? "Checking local outputs…" : "Saving verified files…")
@@ -356,16 +359,16 @@ struct StudioPanel: View {
           Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         } else if review != nil {
           Button("Back") { reset() }.keyboardShortcut(.cancelAction)
-          Button("Save copies") { save() }.disabled(!approved || !notice.isEmpty)
+          Button("Save copies") { save() }.glassAction(primary: true).disabled(!approved || !notice.isEmpty)
         } else {
           Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
           if (recipe == .redact || recipe == .inspect) && reading == nil {
-            Button("Scan locally") { prepare(read: true) }.keyboardShortcut(.defaultAction)
+            Button("Scan locally") { prepare(read: true) }.keyboardShortcut(.defaultAction).glassAction(primary: true)
           } else if recipe != .inspect {
             Button("Preview") { prepare() }.disabled(
               destination == nil || missing != nil || (recipe == .redact && options.masks.isEmpty)
             )
-            .keyboardShortcut(.defaultAction)
+            .keyboardShortcut(.defaultAction).glassAction(primary: true)
           }
         }
       }

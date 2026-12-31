@@ -74,7 +74,7 @@ struct AgentAccess: View {
         ForEach(grants) { g in
           VStack(alignment: .leading, spacing: 8) {
             HStack {
-              Tile(icon: "checkmark.shield.fill", color: Page.agents.scenery.palette.accent, size: 30)
+              Tile(icon: "checkmark.shield.fill", color: FloppyStyle.jade, size: 30)
               Text(g.name).font(.headline).lineLimit(1).truncationMode(.middle)
               Spacer()
               Button("Revoke Access", systemImage: "hand.raised") {

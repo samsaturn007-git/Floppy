@@ -128,7 +128,7 @@ struct ScanSummary: Codable, Identifiable {
   var count: Int
   var skipped: Int
   var milliseconds: Int
-  var report: String { "Last scan · \(count) files · \(skipped) skipped · \(milliseconds) ms" }
+  var report: String { "Last scan · \(milliseconds) ms · \(skipped) skipped" }
 }
 final class Control: @unchecked Sendable {
   private let lock = NSLock()
@@ -548,7 +548,8 @@ final class Control: @unchecked Sendable {
     if roomPins != previousPins || pinnedFolders != previousFolders { refreshIdeas() }
   }
   func run(
-    _ label: String, _ body: @escaping (Control, Journal) throws -> String,
+    _ label: String, cancellationNotice: String = "Cancelled · completed items are in Activity.",
+    _ body: @escaping (Control, Journal) throws -> String,
     done: (() -> Void)? = nil
   ) {
     guard idle else { return }
@@ -577,7 +578,7 @@ final class Control: @unchecked Sendable {
           }
           done?()
         } catch is CancellationError {
-          self.notice = "Cancelled · completed items are in Activity."
+          self.notice = cancellationNotice
         } catch let failure as ProviderFailure where failure.reason?.temporary == true {
           self.notice = failure.localizedDescription
         } catch { self.alert = error.localizedDescription }
@@ -788,23 +789,24 @@ final class Control: @unchecked Sendable {
     personalScan = combined
     macScan = wide
     scanChange = nil
+    query = ""
     selectionRoot = folder
     scan = Scan()
     duplicates = [:]
     selected = []
     if !stay && route != .page(.organize) { route = .page(.clean) }
-    run(wide ? "Scanning this Mac" : combined ? "Scanning personal folders" : "Scanning \(folder.name)") { c, db in
+    run(wide ? "Scanning this Mac" : combined ? "Scanning personal folders" : "Scanning \(folder.name)",
+        cancellationNotice: "Scan cancelled") { c, db in
       var completed = false
       defer {
         let interrupted = !completed
         DispatchQueue.main.async {
-          self.endFolderAccess()
           if interrupted {
+            self.endFolderAccess()
             self.scan = Scan()
             self.selectionRoot = nil
             self.personalScan = false
             self.macScan = false
-            self.folderIssue = self.folderIssue ?? "Scan incomplete. Choose the folder to retry."
           }
         }
       }
@@ -813,32 +815,20 @@ final class Control: @unchecked Sendable {
         try Self.checkFolderAccess(folder)
         scope = combined ? try PersonalFolders(home: folder, excluded: exclusions) : nil
       }
+      catch is CancellationError { throw CancellationError() }
       catch {
         let issue = error.localizedDescription
         DispatchQueue.main.async { self.folderIssue = issue }
         throw error
       }
-      DispatchQueue.main.async { self.folderPhase = .scanning(0) }
+      DispatchQueue.main.async { self.folderPhase = .scanning }
       let rootStamp = try Stamp(folder, directory: true)
       let started = Date()
-      var last = Date.distantPast
-      var buffer = [Item]()
-      var allocated: Int64 = 0
+      // Publish only the completed inventory. Partial arrays repeatedly invalidated
+      // the table, search index and suggestion tasks on the main actor.
       let result = try Scan.run(scope?.roots ?? [folder], inside: !combined, localOnly: combined || wide,
-                                excludedFolders: exclusions, skipDependencies: wide) { batch in
+                                excludedFolders: exclusions, skipDependencies: wide) { _ in
         try c.checkpoint()
-        buffer += batch
-        if Date().timeIntervalSince(last) > 0.25 {
-          let group = buffer
-          allocated += group.reduce(0) { $0 + ($1.linked ? 0 : $1.allocated) }
-          let size = allocated
-          buffer = []
-          last = Date()
-          DispatchQueue.main.async {
-            self.scan.files += group
-            self.folderPhase = .scanning(self.scan.files.count, allocated: size)
-          }
-        }
       }
       try Task.checkCancellation()
       let snapshot = try ScanHistory.Snapshot(root: rootStamp, mode: wide ? "mac" : combined ? "personal" : "folder",
@@ -869,7 +859,8 @@ final class Control: @unchecked Sendable {
         } else if !wide { self.rememberFolder(folder) }
         self.summary = metrics
       }
-      return "\(result.files.count) files found · \(snapshot.skipped) skipped" + (historyFailed ? " · History unavailable" : "")
+      let skipped = snapshot.skipped > 0 ? " · \(snapshot.skipped) skipped" : ""
+      return "Scan complete" + skipped + (historyFailed ? " · History unavailable" : "")
     } done: {
       if focus != .copies { self.compareLocalIfRequested() }
       guard let focus, self.route == .page(.clean), self.selectionRoot == folder,

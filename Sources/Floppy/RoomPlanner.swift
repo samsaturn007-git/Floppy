@@ -4,42 +4,18 @@ import SwiftUI
 struct RoomEntryPoint: View {
   @EnvironmentObject private var m: Model
   @ObservedObject private var hub = CloudHub.shared
-  var banner = false
   @Local private var showPlan = false
   @Local private var showCloud = false
 
   var body: some View {
-    Group {
-      if banner {
-        VStack(spacing: 5) {
-          Button("Make room…") { showPlan = true }
-            .buttonStyle(WorkspaceAction(primary: true)).disabled(m.busy != nil || m.folderLoading)
-          Button("Cloud space") { showCloud = true }
-            .buttonStyle(.plain).font(.callout.weight(.medium)).foregroundStyle(.white)
-            .padding(.horizontal, 8).padding(.vertical, 4).background(.black.opacity(0.62), in: Capsule())
-        }.fixedSize()
-      } else {
-        card
-      }
-    }
-    .sheet(isPresented: $showPlan) { RoomPlanner(hub: hub).sheetStyle() }
-    .sheet(isPresented: $showCloud) { CloudSpace(hub: hub).sheetStyle() }
-  }
-
-  private var card: some View {
-    HStack(spacing: 12) {
-      Tile(icon: "internaldrive", color: FloppyStyle.jade, size: 34)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(m.ideas.candidateDisk?.name ?? "This Mac").font(.headline).lineLimit(1)
-        Text(m.ideas.candidateDisk.map { bytes($0.free) + " free" }
-          ?? (m.capacity > 0 ? bytes(m.free) + " free" : "Set a free space target"))
-          .font(.callout).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
-      }
-      Spacer(minLength: 0)
-      Button("Cloud space") { showCloud = true }.buttonStyle(.link)
-      Button("Make room…") { showPlan = true }.buttonStyle(WorkspaceAction(primary: true))
-        .disabled(m.busy != nil || m.folderLoading)
-    }.padding(12).card(14)
+    HStack(spacing: 14) {
+      Button("Cloud space", systemImage: "icloud") { showCloud = true }
+        .buttonStyle(.plain).foregroundStyle(FloppyStyle.muted)
+      Button("Make room…") { showPlan = true }
+        .buttonStyle(WorkspaceAction(primary: false)).disabled(m.busy != nil || m.folderLoading)
+    }.fixedSize()
+      .sheet(isPresented: $showPlan) { RoomPlanner(hub: hub).sheetStyle() }
+      .sheet(isPresented: $showCloud) { CloudSpace(hub: hub).sheetStyle() }
   }
 }
 
@@ -103,7 +79,7 @@ struct RoomPlanner: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Text("Make room").font(.title2.weight(.semibold))
+        UtilityTitle(title: "Make room", icon: "externaldrive.badge.icloud")
         if loading || hub.refreshing || hub.busy != nil { ProgressView().controlSize(.small) }
         Spacer()
         Button("Check again", systemImage: "arrow.clockwise") {
@@ -132,6 +108,11 @@ struct RoomPlanner: View {
         Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
       }
     }.padding(18).frame(width: 730, height: 506)
+      .overlay {
+        if m.folderLoading && m.selectionRoot != nil {
+          FolderScanView().background(WorkspaceBackground())
+        }
+      }
       .task(id: revision) { if !fixture { await refresh() } }
       .onChange(of: hub.busy) { previous, current in
         if previous != nil && current == nil { revision += 1 }
@@ -214,7 +195,7 @@ struct RoomPlanner: View {
         if let root = inventory.root, disk.device == inventory.scanDevice {
           Text(root.path).font(.callout).lineLimit(1).truncationMode(.middle).help(root.path)
           let delta = m.scanChange.map { " · " + ScanHistory.Comparison.signed($0.delta) + " since last scan" } ?? ""
-          Text("\(inventory.scanned) scanned · \(inventory.skipped) skipped · \(m.storageExclusions.count) exclusions" + delta).roomDetail()
+          Text("\(inventory.skipped) skipped · \(m.storageExclusions.count) exclusions" + delta).roomDetail()
           if inventory.eligible.isEmpty {
             Text("No eligible exports. Look for local media or archives of 100 MB or more, unchanged for 90 days.").roomDetail()
           }
@@ -558,7 +539,7 @@ struct RoomPolicyPanel: View {
   let scope: String
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Text("Account policy").font(.title2.weight(.semibold))
+      UtilityTitle(title: "Account policy", icon: "person.crop.circle.badge.checkmark")
       Text("Choose which accounts can receive files. Work access applies only to this scanned folder and its contents.").fixedSize(horizontal: false, vertical: true)
       Text(root?.path ?? "Scan a local folder before granting work access.").font(.callout).foregroundStyle(.secondary)
       ScrollView {

@@ -116,7 +116,7 @@ Cache cleanup uses Trash by default. **Skip Trash** is permanent. Automatic perm
 
 ### Personal folders and Cloud Drive
 
-Choose **Free Up Space → Scan My Files** for a single review across six personal folders. The list ranks categories by size and removes overlap from the review total. **Cloud Drive** adds automatic retries, Finder Favorites and a Desktop alias. [Feature comparison](Docs/Milestones.md#trashmac-feature-comparison) · [Drive recovery](Docs/CloudDrive.md#connection-recovery)
+Choose **Quick Scan** in **Overview** or **Free Up Space** for a single review across six personal folders. In the 1.4 release, choose **Scan My Files**. The list ranks categories by size and removes overlap from the review total. **Cloud Drive** adds automatic retries, Finder Favorites and a Desktop alias. [Feature comparison](Docs/Milestones.md#trashmac-feature-comparison) · [Drive recovery](Docs/CloudDrive.md#connection-recovery)
 
 ## From the menu bar
 

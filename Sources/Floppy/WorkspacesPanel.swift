@@ -15,7 +15,7 @@ struct WorkspacesPanel: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("Workspaces").font(.title2.bold())
+        UtilityTitle(title: "Workspaces", icon: "rectangle.3.group")
         Spacer()
         Menu {
           Button("Cloud Game…", systemImage: "gamecontroller") { addCloud(game: true) }

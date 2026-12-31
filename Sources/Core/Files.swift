@@ -85,6 +85,10 @@ public struct Stamp: Codable, Hashable, Sendable {
     try check(
       s.st_mode & S_IFMT == (symbolicLink ? S_IFLNK : directory ? S_IFDIR : S_IFREG),
       "Unsupported item or symbolic link: \(url.name)")
+    self.init(metadata: s)
+  }
+  // A scanner can build the identity and allocation from one no-follow read.
+  init(metadata s: stat) {
     device = s.st_dev
     inode = s.st_ino
     size = s.st_size

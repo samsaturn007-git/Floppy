@@ -233,12 +233,13 @@ struct AppsPage: View {
     VStack(alignment: .leading, spacing: 12) {
       let sizes = rows.compactMap(\.size)
       let count = "\(rows.count) \(rows.count == 1 ? "app" : "apps")"
+      let largest = sizes.max() ?? 0
       WorkspaceBanner(
         identity: .page(.apps),
-        title: m.checkingApps || sizes.isEmpty ? count : bytes(sizes.reduce(0, +)),
+        title: m.checkingApps || sizes.isEmpty ? "Applications" : bytes(sizes.reduce(0, +)) + " in apps",
         detail: m.checkingApps
           ? "Measuring apps…"
-          : sizes.isEmpty ? "App data excluded"
+          : sizes.isEmpty ? "App sizes exclude related data."
           : (sizes.count == rows.count ? count : "\(sizes.count) of \(count) measured")
             + " · App data excluded")
       HStack {
@@ -290,8 +291,13 @@ struct AppsPage: View {
                       .background(FloppyStyle.jade.opacity(0.11), in: Capsule())
                   }
                   Spacer()
-                  Text(a.size.map(bytes) ?? (m.checkingApps ? "Measuring…" : "Unknown"))
-                    .monospacedDigit().font(.headline).foregroundStyle(FloppyStyle.ink)
+                  VStack(alignment: .trailing, spacing: 4) {
+                    Text(a.size.map(bytes) ?? (m.checkingApps ? "Measuring…" : "Unknown"))
+                      .monospacedDigit().font(.headline).foregroundStyle(FloppyStyle.ink)
+                    if let size = a.size, largest > 0 {
+                      UsageBar(fraction: Double(size) / Double(largest), color: FloppyStyle.jade)
+                    }
+                  }.frame(width: 98, alignment: .trailing)
                   Button("Show in Finder", systemImage: "folder") { reveal(a.id) }
                     .labelStyle(.iconOnly).help("Show in Finder")
                 }.padding(.vertical, 4)
@@ -308,7 +314,7 @@ struct AppsPage: View {
               .foregroundStyle(FloppyStyle.muted)
           } else if m.apps.isEmpty {
             VStack(spacing: 10) {
-              Tile(icon: Page.apps.icon, color: Page.apps.scenery.palette.accent, size: 42)
+              Tile(icon: Page.apps.icon, color: FloppyStyle.jade, size: 42)
               Text("No readable applications found").font(.headline)
               Button("Rescan", systemImage: "arrow.clockwise") { m.loadApplications() }
                 .buttonStyle(WorkspaceAction())

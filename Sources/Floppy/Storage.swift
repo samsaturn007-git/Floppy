@@ -182,7 +182,7 @@ struct DriveView: View {
       NoMatches(items: "files", query: $m.query)
     } else {
       VStack(spacing: 8) {
-        Tile(icon: d.symbol, color: d.scenery.palette.accent, size: 36)
+        Tile(icon: d.symbol, color: FloppyStyle.jade, size: 36)
         Text(d.vault ? "No files in this vault" : "No supported files here").font(.headline)
         Text("Choose Copy Files or drop files here to add a copy.")
           .foregroundStyle(FloppyStyle.muted)
@@ -289,7 +289,7 @@ struct VaultRow: View {
   var body: some View {
     FileActions {
       HStack {
-        Tile(icon: "lock.doc.fill", color: Scenery.prism.palette.accent, size: 32)
+        Tile(icon: "lock.doc.fill", color: FloppyStyle.jade, size: 32)
         VStack(alignment: .leading, spacing: 3) {
           MatchHighlight(e.path, query: m.query).fontWeight(.medium).lineLimit(2).truncationMode(.middle).help(e.path)
           Text(bytes(e.size) + " · " + e.created.formatted()).font(.callout).foregroundStyle(FloppyStyle.muted)
@@ -432,7 +432,7 @@ struct Deleted: View {
               title: "Vault versions",
               detail:
                 "Files stay in your vault until you permanently delete them. The 30-day reminder won’t remove them.",
-              icon: "lock.shield", color: Scenery.prism.palette.accent)
+              icon: "lock.shield", color: FloppyStyle.jade)
             if m.session == nil {
               Text("Unlock a vault in Locations to review deleted versions.").foregroundStyle(
                 FloppyStyle.muted)

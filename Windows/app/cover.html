@@ -1,15 +1,53 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; base-uri 'none'">
-<title>Floppy display cover</title>
-<style>
-body { display:grid; height:100vh; margin:0; background:#101215c0; place-items:end center; }
-body.clean { background:black; }
-button { margin-bottom:32px; font:15px "Segoe UI",sans-serif; color:white; background:#333; border:1px solid #888; padding:12px 20px; border-radius:8px; }
-</style>
-<script defer src="cover.js"></script>
-</head>
-<body><button autofocus>Exit all displays · Esc</button></body>
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; script-src 'self'; base-uri 'none'"
+    />
+    <title>Floppy display cover</title>
+    <style>
+      body {
+        display: grid;
+        height: 100vh;
+        margin: 0;
+        background: #020805ce;
+        place-items: end center;
+      }
+      body.clean {
+        background: black;
+      }
+      button {
+        margin-bottom: 32px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font:
+          600 14px 'Segoe UI Variable',
+          'Segoe UI',
+          sans-serif;
+        color: white;
+        background: #075740eb;
+        box-shadow: inset 0 1px #ffffff40;
+        border: 1px solid #86d3b1;
+        padding: 12px 20px;
+        border-radius: 8px;
+      }
+      button::before {
+        content: '';
+        width: 22px;
+        height: 22px;
+        mask: url(assets/FloppyBird.png) center / contain no-repeat;
+        background: white;
+      }
+      button:hover {
+        background: #00745e;
+      }
+    </style>
+    <script defer src="cover.js"></script>
+  </head>
+  <body>
+    <button autofocus>Exit all displays · Esc</button>
+  </body>
 </html>

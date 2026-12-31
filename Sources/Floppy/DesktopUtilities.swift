@@ -20,9 +20,9 @@ struct DesktopUtilities: View {
   @AppStorage("appearance") private var appearance = FloppyAppearance.system.rawValue
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 14) {
+    VStack(alignment: .leading, spacing: 11) {
       HStack {
-        Text("Desktop Utilities").font(.title2.bold())
+        UtilityTitle(title: "Desktop Utilities", icon: "macwindow.on.rectangle")
         Spacer()
         if session.history.state == .collecting {
           Button("Pause history", systemImage: "pause.circle") { session.history.pause() }
@@ -33,7 +33,7 @@ struct DesktopUtilities: View {
       }
       Picker("Desktop Utilities", selection: $tab) {
         ForEach(Tab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-      }.pickerStyle(.segmented).labelsHidden().disabled(session.busy)
+      }.utilitySelector().disabled(session.busy)
       Group {
         switch tab {
         case .desktop: desktop
@@ -44,12 +44,12 @@ struct DesktopUtilities: View {
       }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .disabled(session.busy)
       HStack {
-        if session.busy { ProgressView().controlSize(.small) }
+        if session.busy { ScanIndicator() }
         Text(session.note.isEmpty ? footer : session.note).font(.callout).foregroundStyle(FloppyStyle.muted)
           .lineLimit(3).privacySensitive()
         Spacer()
         if session.busy { Button("Stop") { session.clearPanel() }.keyboardShortcut(.cancelAction) }
-        else { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }
+        else { Button("Done") { dismiss() }.keyboardShortcut(.cancelAction).glassAction(primary: true) }
       }.frame(minHeight: 40)
     }.padding(20).frame(width: 680, height: 502)
       .onAppear { session.appear() }
@@ -68,14 +68,14 @@ struct DesktopUtilities: View {
   private func row<Content: View>(_ title: String, _ symbol: String, _ hint: String,
                                   @ViewBuilder controls: () -> Content) -> some View {
     HStack(alignment: .center, spacing: 12) {
-      Image(systemName: symbol).font(.title3).foregroundStyle(FloppyStyle.link).frame(width: 26)
+      Tile(icon: symbol, color: FloppyStyle.jade, size: 32)
       VStack(alignment: .leading, spacing: 4) {
         Text(title).font(.headline)
         Text(hint).font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
       }
       Spacer(minLength: 2)
-      HStack(spacing: 8) { controls() }.fixedSize()
-    }.padding(.horizontal, 14).padding(.vertical, tab == .desktop ? 7 : 12).card(13)
+      HStack(spacing: 8) { controls() }.glassAction().fixedSize()
+    }.padding(.horizontal, 14).padding(.vertical, tab == .desktop ? 6 : 12).card(13)
   }
   private var desktop: some View {
     ScrollView {
@@ -94,7 +94,7 @@ struct DesktopUtilities: View {
         row("Screen cleaning", "sparkles", "Darken displays and block ordinary typing in Floppy for 60 seconds. System shortcuts still work.") {
           Button("Clean screen") { session.start(.cleaning, minutes: 1) }
         }
-        row("Workspace", "macwindow.on.rectangle", "Show all windows or lock with the Mac shortcut ⌃⌘Q.") {
+        row("Workspace", "macwindow.on.rectangle", "Show windows or lock your Mac with ⌃⌘Q.") {
           Button("Mission Control") {
             if !NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Mission Control.app")) {
               session.note = "Use the Mission Control key."
@@ -111,7 +111,7 @@ struct DesktopUtilities: View {
           }.labelsHidden().frame(width: 122).onChange(of: appearance) { FloppyAppearance.load().apply() }
           Button("Emoji & Symbols") { NSApp.orderFrontCharacterPalette(nil) }
         }
-        row("Music", "music.note", "Control Music via Automation. Mute affects all Mac audio.") {
+        row("Music", "music.note", "Mute affects all Mac audio.") {
           ForEach([DesktopRequest.previous, .play, .next], id: \.self) { command in
             Button { request(command) } label: {
               Image(systemName: command == .previous ? "backward.fill" : command == .next ? "forward.fill" : "playpause.fill")
@@ -142,7 +142,7 @@ struct DesktopUtilities: View {
             Button("Excluded apps…") { editing = true }
             Button(session.history.state == .off ? "Enable history" : "Retry access") {
               session.startHistory()
-            }.buttonStyle(.borderedProminent)
+            }.glassAction(primary: true)
           }
         }.multilineTextAlignment(.center).frame(maxWidth: 460)
           .frame(maxWidth: .infinity, maxHeight: .infinity).card()
@@ -196,7 +196,7 @@ struct DesktopUtilities: View {
           }
           Spacer()
           Button("Clear queue") { session.history.clearQueue() }
-          Button("Copy Next") { session.copy() }.buttonStyle(.borderedProminent)
+          Button("Copy Next") { session.copy() }.glassAction(primary: true)
         }.disabled(session.history.queue.isEmpty)
       }
     }
@@ -236,7 +236,7 @@ struct DesktopUtilities: View {
         }
         Spacer()
         Button("Discard") { session.clearPanel() }.disabled(session.shot == nil && session.color.isEmpty)
-        Button("Save PNG…") { save() }.buttonStyle(.borderedProminent).disabled(session.shot == nil)
+        Button("Save PNG…") { save() }.glassAction(primary: true).disabled(session.shot == nil)
       }
       Group {
         if let image = session.shot {

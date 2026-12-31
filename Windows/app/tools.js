@@ -1015,7 +1015,9 @@ function cloudPage() {
           : '') +
         '</section>') +
     (a.length || offline.length || cloud?.items?.length || cloud?.pending || cloud?.unavailable
-      ? '<section class="card indent"><h2>Local cache</h2>' +
+      ? '<section class="card indent">' +
+        utilityHeading('database', 'Local cache') +
+        '' +
         line(
           bytes(cloud?.bytes) + ' cached · Limit in GiB',
           m ? String(s.cache || 8) : capacity('cache', s.cache)
@@ -1056,7 +1058,9 @@ function cloudPage() {
             )
           )
           .join('') +
-        '</section><section class="card indent"><h2>Offline copies</h2><p>Read-only snapshots remain available after ejecting.</p>' +
+        '</section><section class="card indent">' +
+        utilityHeading('cloud-off', 'Offline copies') +
+        '<p>Read-only snapshots remain available after ejecting.</p>' +
         line(
           'Limit in GiB',
           capacity('budget', s.budget) +
@@ -1423,7 +1427,8 @@ function settingsPage() {
   return (
     '<div class="stack">' +
     hero('Settings', '', true) +
-    '<section class="card indent stack"><h2>Desktop</h2>' +
+    '<section class="card indent stack">' +
+    utilityHeading('monitor', 'Desktop') +
     line(
       'Appearance',
       select(
@@ -1465,13 +1470,16 @@ function settingsPage() {
     t('Show Floppy in the system tray and keep running when closed', 'tray', true) +
     t('Show a drop tray at the top edge of the screen', 'edge') +
     t('Launch at login', 'login') +
+    '</section><section class="card indent stack">' +
+    utilityHeading('folders', 'File Explorer') +
     (sys.modernExplorer || s.modernExplorer
       ? t('Register signed Quick Actions for files and folders in Windows 11 Explorer', 'modernExplorer')
       : '') +
     t('Add Floppy Quick Actions for one file in Explorer’s classic right-click menu', 'explorerCommand') +
     t('Add Quick Actions to Explorer’s Send to menu', 'quickSend') +
     t('Add Organize with Floppy to Explorer’s Send to menu', 'sendTo') +
-    '</section><section class="card indent stack"><h2>Files</h2>' +
+    '</section><section class="card indent stack">' +
+    utilityHeading('files', 'Files') +
     t('Measure disk usage at launch', 'measure', false) +
     t('Scan a local folder at launch', 'scan', true) +
     t('Auto-rescan while organizing', 'auto') +
@@ -1482,7 +1490,9 @@ function settingsPage() {
       )
     ) +
     t('Pause new cloud transfers on metered networks', 'metered') +
-    '</section><section class="card indent stack"><h2>Privacy & recovery</h2><small>Activity stores paths, file hashes and job metadata locally. Vault keys stay in memory until you lock the vault or quit.</small>' +
+    '</section><section class="card indent stack">' +
+    utilityHeading('shield-check', 'Privacy & recovery') +
+    '<small>Activity stores paths, file hashes and job metadata locally. Vault keys stay in memory until you lock the vault or quit.</small>' +
     line(
       'Vault preview limit · MiB',
       select(['1', '4', '8', '16', '32'], String(s.preview || 8), (v) => setting('preview', +v))
@@ -1556,6 +1566,11 @@ function help() {
   )
 }
 document.addEventListener('keydown', async (e) => {
+  if (e.key === 'Escape' && !modal.open && $('#scanning')) {
+    e.preventDefault()
+    await controlScan('cancel')
+    return
+  }
   if (modal.open) return
   const key = e.key.toLowerCase()
   if (['escape', 'backspace', 'c', 'v', 'n'].includes(key)) return fileShortcut(e, key)
@@ -1638,7 +1653,7 @@ async function start() {
     window.addEventListener(name, () => call('network', { online: navigator.onLine }))
   if (!fresh && state.settings.measure === true) measure().catch(fail)
   if (!fresh && state.settings.scan !== false && state.settings.last)
-    scanFolder(state.settings.last || sys.downloads).catch(fail)
+    scanFolder(state.settings.last || sys.downloads, false, true).catch(fail)
   setInterval(async () => {
     if (modal.open || busy) return
     if (page === 'Cloud Drive' && cloud?.letter) {
@@ -1652,7 +1667,7 @@ async function start() {
   }, 5000)
   setInterval(() => {
     if (page === 'Organize' && state.settings.auto && scanData && !selected.size && !modal.open && !busy)
-      scanFolder(scanData.root)
+      scanFolder(scanData.root, false, true).catch(fail)
   }, 60000)
 }
 start().catch(fail)

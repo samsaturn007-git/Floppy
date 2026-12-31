@@ -11,31 +11,41 @@ public struct Item: Identifiable, Hashable {
   public private(set) var category = ""
   public private(set) var screenCapture = false
   fileprivate var searchText = ""
-  private var classified: String {
-    let path = url.path
-    if [
+  // Path rules always take priority. Only the extension lookup is shared
+  // across a scan, so a file in Caches cannot reclassify other files.
+  fileprivate struct Classifier {
+    private var types: [String: String] = [:]
+    private static let developmentPaths = [
       "node_modules", "DerivedData", "CoreSimulator", "Android/sdk", ".gradle", "DeviceSupport",
-      "xcarchive", "Docker.raw", "avd/", "DeviceSupport", "CoreSimulator", "android/avd",
-      "AndroidStudio", "DerivedData", "Gradle", "SwiftPM", "PackageCache", "Caches/pip",
-      "Virtual Machines", "OrbStack",
-    ].contains(where: path.contains) {
-      return "Developer"
+      "xcarchive", "Docker.raw", "avd/", "android/avd", "AndroidStudio", "Gradle", "SwiftPM",
+      "PackageCache", "Caches/pip", "Virtual Machines", "OrbStack",
+    ]
+
+    mutating func category(path: String, ext: String) -> String {
+      // These markers are fixed ASCII substrings. Avoid a Unicode search
+      // and normalization pass for every marker on every file.
+      let developer = path.withCString { value in
+        Self.developmentPaths.contains { strstr(value, $0) != nil }
+      }
+      if developer { return "Developer" }
+      if path.contains("/Caches/") || path.contains("/Logs/") || ext == "log" { return "Caches & logs" }
+      if let category = types[ext] { return category }
+      let category = Self.type(ext)
+      types[ext] = category
+      return category
     }
-    if path.contains("/Caches/") || path.contains("/Logs/") || url.pathExtension == "log" {
-      return "Caches & logs"
+
+    private static func type(_ ext: String) -> String {
+      if ["dmg", "pkg", "iso"].contains(ext.lowercased()) { return "Installers" }
+      guard let t = UTType(filenameExtension: ext) else { return "Other" }
+      if t.conforms(to: .image) { return "Images" }
+      if t.conforms(to: .movie) { return "Videos" }
+      if t.conforms(to: .audio) { return "Audio" }
+      if t.conforms(to: .archive) { return "Archives" }
+      if t.conforms(to: .text) || t.conforms(to: .pdf)
+        || ["docx", "pptx", "xlsx"].contains(ext) { return "Documents" }
+      return "Other"
     }
-    if ["dmg", "pkg", "iso"].contains(url.pathExtension.lowercased()) { return "Installers" }
-    guard let t = UTType(filenameExtension: url.pathExtension) else { return "Other" }
-    if t.conforms(to: .image) { return "Images" }
-    if t.conforms(to: .movie) { return "Videos" }
-    if t.conforms(to: .audio) { return "Audio" }
-    if t.conforms(to: .archive) { return "Archives" }
-    if t.conforms(to: .text) || t.conforms(to: .pdf)
-      || ["docx", "pptx", "xlsx"].contains(url.pathExtension)
-    {
-      return "Documents"
-    }
-    return "Other"
   }
   public var recommendation: String {
     if linked { return "Hard link · keep" }
@@ -48,15 +58,23 @@ public struct Item: Identifiable, Hashable {
     return "Keep original"
   }
   public init(_ file: URL, relative: String? = nil) throws {
-    stamp = try Stamp(file)
+    var classifier = Classifier()
+    try self.init(file, relative: relative, metadata: nil, classifier: &classifier)
+  }
+
+  fileprivate init(_ file: URL, relative: String?, metadata: stat?, classifier: inout Classifier) throws {
+    let path = file.path
+    var s = metadata ?? stat()
+    guard (metadata != nil || lstat(path, &s) == 0), s.st_mode & S_IFMT == S_IFREG else {
+      throw Problem("Not an accessible regular file: \(file.name)")
+    }
+    stamp = Stamp(metadata: s)
     url = file
     self.relative = relative ?? file.name
-    var s = stat()
-    try check(lstat(file.path, &s) == 0, "File unavailable.")
     linked = s.st_nlink > 1
     allocated = Int64(s.st_blocks) * 512
     used = try? file.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate
-    category = classified
+    category = classifier.category(path: path, ext: file.pathExtension)
     // Finder preserves the system capture tag when a screenshot is renamed.
     if (category == "Images" || category == "Videos") && !file.isSync
       && s.st_flags & UInt32(SF_DATALESS) == 0 {
@@ -132,11 +150,12 @@ public struct Scan {
     excludedFolders: Set<String> = [], skipDependencies: Bool = false, progress: ([Item]) throws -> Void = { _ in }
   ) throws -> Scan {
     var result = Scan()
+    var classifier = Item.Classifier()
     var batch = [Item]()
     var seen = Set<URL>()
     let keys: [URLResourceKey] = [
       .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .isPackageKey,
-      .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
+      .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .contentAccessDateKey,
     ]
     let exclusions = ScanExclusions(excludedFolders)
     let resourceKeys = Set(keys)
@@ -199,8 +218,8 @@ public struct Scan {
         if Task.isCancelled { throw CancellationError() }
         do {
           let v = try url.resourceValues(forKeys: resourceKeys)
+          var info = stat()
           if localOnly {
-            var info = stat()
             if lstat(url.path, &info) != 0 || info.st_dev != device
               || info.st_flags & UInt32(SF_DATALESS) != 0 || url.isSync
               || (skipDependencies && url.name == "node_modules") {
@@ -235,7 +254,8 @@ public struct Scan {
           }
           guard v.isRegularFile == true, seen.insert(url).inserted else { continue }
           let relative = url.pathComponents.suffix(enumerator.level).joined(separator: "/")
-          let item = try Item(url, relative: inside ? relative : root.name + "/" + relative)
+          let item = try Item(url, relative: inside ? relative : root.name + "/" + relative,
+                              metadata: localOnly ? info : nil, classifier: &classifier)
           result.files.append(item)
           batch.append(item)
         } catch {
@@ -245,7 +265,7 @@ public struct Scan {
         }
         if batch.count >= 128 {
           try progress(batch)
-          batch = []
+          batch.removeAll(keepingCapacity: true)
         }
       }
     }

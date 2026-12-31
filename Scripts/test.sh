@@ -20,7 +20,7 @@ swift build -j "${FLOPPY_BUILD_JOBS:-3}"
 bin=$(swift build --show-bin-path)
 if [[ ${1:-} != --m7 ]]; then "$bin/Checks" --cli "$@"; fi
 if [[ -f "$bin/Core.o" ]]; then
-    xcrun swiftc -j 2 -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" Sources/Floppy/{Model,ScanHistory,DiskUsage,LiveStatus,SpaceMonitor,CacheRules,AppCare,SystemInventory,SystemTools,SystemReport,SystemCommands,CacheSchedule,ScanOptions,Design,WorkspaceDesign,Scenery,CanvasArtwork,ActionArtwork,Naming,Organization,FinderOrganize,Discovery,Applications,Maintenance,ProjectCleanup,ReviewedTrash,ApplicationTools,SettingsBackup,Browsing,GlassTabs,SearchAndTime,Schedules,Desktop,GlobalFind,Media,Network,CloudForm,SharePanel}.swift Scripts/{FlowCheck,M7Checks}.swift -o .build/FlowCheck
+    xcrun swiftc -j 2 -swift-version 5 -parse-as-library -I "$bin" "$bin/Core.o" Sources/Floppy/{Model,ScanHistory,DiskUsage,LiveStatus,SpaceMonitor,CacheRules,AppCare,SystemInventory,SystemTools,SystemReport,SystemCommands,CacheSchedule,ScanOptions,Design,WorkspaceDesign,FolderScanView,Scenery,CanvasArtwork,ActionArtwork,Naming,Organization,FinderOrganize,Discovery,Applications,Maintenance,ProjectCleanup,ReviewedTrash,ApplicationTools,SettingsBackup,Browsing,GlassTabs,SearchAndTime,Schedules,Desktop,GlobalFind,Media,Network,CloudForm,SharePanel}.swift Scripts/{FlowCheck,M7Checks}.swift -o .build/FlowCheck
     .build/FlowCheck "$@"
 else
     echo "Missing Core.o. The model checks could not be linked." >&2

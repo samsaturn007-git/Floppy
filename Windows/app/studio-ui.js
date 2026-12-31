@@ -1,30 +1,37 @@
 function studioPage() {
   return (
     '<div class="stack">' +
-    hero('Local file studio') +
+    hero('Studio') +
     feature(
       'files',
       'Documents and images',
-      'Combine, rotate or pick pages, recognize text, prepare an ID sheet or fit a photo to an upload limit.',
+      'Merge PDFs, rotate pages, read text from images or resize a photo for upload.',
       primary('Choose files…', chooseStudio, 'folder-open')
     ) +
     feature(
       'film',
       'Audio and video',
       sys.codecs
-        ? 'Trim, resize, convert or extract audio with local codecs.'
+        ? 'Trim a clip, resize a video or extract its audio on this PC.'
         : 'Install FFmpeg and FFprobe in Program Files\\FFmpeg\\bin for conversion. WebM clipping is available here.',
       btn('Record WebM clip…', () => editMovie(''), 'scissors') +
         btn('Convert…', chooseStudio, 'film', '', !sys.codecs)
     ) +
+    '<div class="studioTools">' +
     feature(
       'qr-code',
-      'Print and forms',
-      'Create a QR image or an editable GST invoice draft. No data is sent to a website.',
-      btn('New QR', () => template('QR')) +
-        btn('Invoice templates', () => invoiceEditor()) +
-        btn('Open invoice draft…', loadInvoice)
+      'QR codes',
+      'Turn text or a link into a QR image on this PC.',
+      btn('New QR', () => template('QR'), 'plus')
     ) +
+    feature(
+      'receipt-text',
+      'GST invoices',
+      'Start with a template or continue a saved draft.',
+      btn('Invoice templates', () => invoiceEditor(), 'layout-template') +
+        btn('Open invoice draft…', loadInvoice, 'folder-open')
+    ) +
+    '</div>' +
     '</div>'
   )
 }

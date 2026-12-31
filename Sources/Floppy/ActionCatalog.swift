@@ -178,7 +178,7 @@ struct CommandWheel: View {
           Image(systemName: "xmark").font(.headline)
           Text(label).lineLimit(2).font(.callout.weight(.semibold)).multilineTextAlignment(.center)
         }.padding(6).frame(width: 102, height: 102)
-          .background(FloppyStyle.selected, in: Circle()).foregroundStyle(FloppyStyle.link)
+          .glassDisc(tint: FloppyStyle.selected, interactive: true).foregroundStyle(FloppyStyle.link)
       }.buttonStyle(.plain).accessibilityLabel("Cancel Quick Actions")
       ForEach(Array(commands.enumerated()), id: \.element) { index, action in
         let angle = Double(index) * 2 * .pi / Double(commands.count)
@@ -187,7 +187,7 @@ struct CommandWheel: View {
             Image(systemName: action.symbol).font(.title3.weight(.medium)).foregroundStyle(FloppyStyle.link)
             Text(action.rawValue).lineLimit(1).minimumScaleFactor(0.85).font(.caption.weight(.medium))
           }.frame(width: 88, height: 54)
-        }.buttonStyle(RowButton(radius: 14)).card(14).help(action.effect)
+        }.buttonStyle(RowButton(radius: 14)).glassPlate(14, interactive: true).help(action.effect)
           .offset(x: 130 * sin(angle), y: -119 * cos(angle))
       }
     }.frame(width: 352, height: 302)

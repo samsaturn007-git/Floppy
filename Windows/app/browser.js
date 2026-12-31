@@ -1,5 +1,5 @@
 let gridView = false,
-  pendingScan,
+  activeScan,
   scanRequest = 0
 let selected = new Set(),
   subset,
@@ -24,37 +24,151 @@ function resetBrowser() {
   vaultItems = null
   anchor = null
 }
-async function scanFolder(path, drive = false) {
-  if (!drive && scanData?.profile && path === scanData.root) return scanProfileRoots(scanData.roots)
+const filePages = ['Files', 'Organize', 'Free Up Space']
+function scanNotice(text) {
+  if (busy || $('footer:not([hidden]) .error')) return
+  toast(text)
+  $('footer').dataset.scanNotice = 'true'
+}
+function scanView() {
+  const paused = activeScan.paused
+  return (
+    '<section id="scanning" class="scanner' +
+    (paused ? ' paused' : '') +
+    '">' +
+    '<div class="sweep" aria-hidden="true"><div class="scanFolder"><i></i><i></i><span></span></div></div>' +
+    '<h1 role="status">' +
+    (paused ? 'Scan paused' : 'Scanning ' + esc(activeScan.label)) +
+    '</h1>' +
+    '<p>' +
+    (paused ? 'Resume when you’re ready.' : 'Looking for files to review. Nothing will be moved.') +
+    '</p>' +
+    '<div class="row">' +
+    btn(
+      paused ? 'Resume' : 'Pause',
+      () => controlScan(paused ? 'resume' : 'pause'),
+      paused ? 'play' : 'pause',
+      paused ? 'primary' : ''
+    ) +
+    btn('Cancel', () => controlScan('cancel')) +
+    '</div></section>'
+  )
+}
+async function controlScan(operation, silent = false) {
+  if (!activeScan) return
+  const { request } = activeScan
+  const signal = call('scanControl', { request, operation })
+  if (operation !== 'pause') activeScan.wake?.()
+  if (operation === 'cancel') {
+    ++scanRequest
+    activeScan = null
+    scanning = false
+    if (!silent) {
+      render()
+      scanNotice('Scan cancelled')
+    }
+  } else {
+    activeScan.paused = operation === 'pause'
+    render()
+    $('#scanning button')?.focus({ preventScroll: true })
+  }
+  await signal
+}
+async function readFolders(paths, { profile = false, drive = false, skipped = 0, background = false } = {}) {
+  if (background && activeScan) return
+  if (activeScan) controlScan('cancel', true).catch(fail)
+  if ($('footer[data-scan-notice]')) $('footer').hidden = true
   const request = ++scanRequest
+  const path = paths[0]
+  const label = profile ? 'your folders' : base(path)
+  activeScan = { request, label, paused: false, drive, path, background }
   scanning = true
-  pendingScan = path
-  if (!drive && ['Files', 'Organize', 'Free Up Space'].includes(page) && !scanData) render()
+  const seen = new Set(),
+    list = []
+  if (drive ? locationItem?.path === path : filePages.includes(page) && (!background || !scanData)) render()
+  const waitForResume = () =>
+    new Promise((resume) => {
+      activeScan.wake = resume
+    })
+  let completed = false
   try {
-    const data = await call('scan', { path, drive })
+    let data
+    for (const folder of paths) {
+      if (request !== scanRequest) return
+      try {
+        data = await call('scan', { path: folder, drive, request })
+        // A pause can cross a worker reply between two profile folders.
+        if (activeScan?.request === request && activeScan.paused) await waitForResume()
+        if (request !== scanRequest) return
+        if (profile) {
+          skipped += data.skipped
+          for (const x of data.items) {
+            if (seen.has(x.identity)) continue
+            seen.add(x.identity)
+            list.push(x)
+          }
+        }
+      } catch (e) {
+        if (!profile || /Stopped|Cancelled|Scan cancelled/i.test(e.message)) throw e
+        skipped++
+      }
+    }
     if (request !== scanRequest) return
+    if (profile) {
+      data = {
+        profile: true,
+        roots: paths,
+        root: sys.home,
+        items: list,
+        skipped,
+        total: list.reduce((n, x) => n + x.allocated, 0),
+      }
+    }
     if (drive) {
-      if (locationItem?.path === path) driveData = data
+      if (locationItem?.path !== path) return
+      driveData = data
     } else {
-      scanData = data
       if (state.keepers?.length) await refresh()
       if (!state.settings.id) await setting('measure', false)
-      if (state.settings.scan !== false && path.startsWith(sys.home)) await setting('last', path)
+      if (!profile && state.settings.scan !== false && path.startsWith(sys.home)) await setting('last', path)
+      if (activeScan?.request === request && activeScan.paused) await waitForResume()
+      if (request !== scanRequest) return
+      scanData = data
     }
-    if (
-      (drive && locationItem?.path === path) ||
-      (!drive && ['Free Up Space', 'Organize', 'Files'].includes(page))
-    ) {
+    if (drive || filePages.includes(page)) {
       selected = new Set(data.items.filter((x) => x.selected))
       subset = null
       query = ''
-      render()
-      toast(data.items.length + ' files found · ' + data.skipped + ' skipped')
-    } else if (page === 'Overview') render()
+    }
+    completed = true
+    if (!background && (drive || filePages.includes(page)))
+      scanNotice('Scan complete' + (data.skipped ? ' · ' + data.skipped + ' skipped' : ''))
+  } catch (error) {
+    if (request === scanRequest) throw error
   } finally {
-    if (request === scanRequest) scanning = false
-    if ($('#scanning')) render()
+    if (request === scanRequest) {
+      activeScan = null
+      scanning = false
+      if (
+        $('#scanning') ||
+        (completed &&
+          (filePages.includes(page) || page === 'Overview' || (drive && locationItem?.path === path)))
+      )
+        render()
+    }
   }
+}
+async function scanFolder(path, drive = false, background = false) {
+  if (!drive && scanData?.profile && path === scanData.root)
+    return scanProfileRoots(scanData.roots, 0, background)
+  return readFolders([path], { drive, background })
+}
+async function quickScan() {
+  const folders = await call('profile')
+  const paths = folders.filter((x) => x.local).map((x) => x.path)
+  if (!paths.length) throw Error('No local personal folders are available. Choose a folder to scan.')
+  await navigate('Free Up Space')
+  await scanProfileRoots(paths, folders.length - paths.length)
 }
 async function chooseScan() {
   const folder = await pick()
@@ -198,13 +312,18 @@ function locationPage() {
     'unplug'
   )
   if (x.type !== 'Vault') {
-    if (!driveData && !loading) {
-      loading = true
-      scanFolder(x.path, true).finally(() => (loading = false))
-    }
+    if (activeScan?.drive && activeScan.path === x.path) return scanView()
     return driveData
       ? fileBrowser()
-      : '<div class="stack">' + hero(x.name, pathText('')) + pathText(x.path) + disconnect + '</div>'
+      : '<div class="stack">' +
+          hero(x.name) +
+          feature(
+            'hard-drive',
+            'Scan this drive',
+            x.path,
+            primary('Scan again', () => scanFolder(x.path, true), 'scan') + disconnect
+          ) +
+          '</div>'
   }
   if (!state.unlocked.includes(x.path))
     return (
@@ -323,28 +442,31 @@ function locationPage() {
 }
 function empty(title, copy, buttons) {
   return (
-    '<div class="center"><section class="card grow">' +
-    hero(title) +
-    '<div class="stack" style="padding:22px 24px"><div class="muted">' +
+    '<div class="center"><section class="startPanel">' +
+    badge(scenes[page]) +
+    '<h1>' +
+    esc(title) +
+    '</h1><p>' +
     esc(copy) +
-    '</div><div class="row wrap">' +
+    '</p><div class="row wrap">' +
     buttons +
-    '</div></div></section></div>'
+    '</div></section></div>'
   )
 }
 const currentData = () => (locationItem ? driveData : scanData)
 function fileBrowser() {
   const data = currentData(),
     organize = page === 'Organize'
+  if (activeScan && !activeScan.drive && (!activeScan.background || !data)) return scanView()
   if (!data)
     return empty(
-      scanning ? 'Scanning folder…' : organize ? 'Organize your files' : 'Find large files',
-      'Choose a local folder. Scanning reads file metadata and keeps all originals.',
-      primary('Choose Folder…', chooseScan, 'folder', scanning) +
+      organize ? 'Organize your files' : page === 'Files' ? 'Browse your files' : 'Find large files',
+      'Quick Scan checks your local personal folders. You can also choose a single folder. Originals stay in place.',
+      primary('Quick Scan', quickScan, 'scan', scanning) +
+        btn('Choose Folder…', chooseScan, 'folder') +
         btn('Scan profile…', profileScan) +
         btn('Try samples', sampleFiles) +
-        btn('Search saved text…', () => savedSearch(), 'search') +
-        '<span id="scanning"></span>'
+        btn('Search saved text…', () => savedSearch(), 'search')
     )
   const items = subset || data.items,
     kinds = [...new Set(items.map((x) => x.kind))],
@@ -362,10 +484,8 @@ function fileBrowser() {
   return (
     '<div class="browser">' +
     hero(
-      locationItem?.name || base(data.root),
+      locationItem?.name || (data.profile ? 'Personal folders' : base(data.root)),
       '<b>' +
-        items.length +
-        ' files · ' +
         bytes(size) +
         (items.some((x) => x.allocationKnown === false)
           ? ' estimated · includes logical sizes'
@@ -603,10 +723,13 @@ function selectionActions() {
   }
   $('#fileActions').innerHTML =
     '<div class="row wrap"><div class="grow"><b>' +
-    (items.length ? items.length + ' selected' : visible.length + ' of ' + d.items.length + ' files') +
-    ' · ' +
-    d.skipped +
-    ' skipped</b><br><small>Press Space to preview a file.</small></div>' +
+    (items.length
+      ? items.length + ' selected'
+      : visible.length === d.items.length
+        ? 'All files'
+        : visible.length + ' matching files') +
+    (d.skipped ? ' · ' + d.skipped + ' skipped' : '') +
+    '</b><br><small>Press Space to preview a file.</small></div>' +
     (items.length && items.length <= 20 && !locationItem
       ? btn('Quick Actions', () => selectionWheel(items), 'circle-dot')
       : '') +
@@ -1476,7 +1599,7 @@ function starterWheel() {
     ['Screenshot', 'camera', capturePanel],
     ['Invoice', 'file-text', () => invoiceEditor()],
     ['Studio', 'wand-sparkles', go(() => navigate('Studio'))],
-    ['Commands', 'command', go(palette)],
+    ['Commands', 'search', go(palette)],
     ['Try samples', 'folder-open', go(sampleFiles)],
     ...(state.settings.clips ? [['Clipboard', 'clipboard', clipboardPanel]] : []),
   ]

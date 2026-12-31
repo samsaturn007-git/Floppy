@@ -4,16 +4,16 @@ import SwiftUI
 extension DiskGroup {
   var tint: Color {
     switch self {
-    case .developer: Color(light: 0x048161, dark: 0x58D9A3)
-    case .system: Color(light: 0x366ACB, dark: 0x77A3FF)
-    case .support: Color(light: 0x8A56CE, dark: 0xC29AF9)
-    case .home: Color(light: 0x007F9E, dark: 0x68D2EB)
-    case .apps: Color(light: 0xC34A6E, dark: 0xFC96B2)
-    case .media: Color(light: 0x779603, dark: 0xC7DE72)
-    case .caches: Color(light: 0xBA6C10, dark: 0xF9BE6E)
-    case .containers: Color(light: 0xA14494, dark: 0xEA92DC)
-    case .trash: Color(light: 0xB95132, dark: 0xFF916E)
-    case .remainder: Color(light: 0x737C87, dark: 0x929EAC)
+    case .developer: Color(light: 0x00896E, dark: 0x38C297)
+    case .system: Color(light: 0xA183E3, dark: 0xB096FA)
+    case .support: Color(light: 0xEB9359, dark: 0xFFAC76)
+    case .home: Color(light: 0x4C97BB, dark: 0x6FB7D9)
+    case .apps: Color(light: 0xD46784, dark: 0xF793A5)
+    case .media: Color(light: 0xD8AB47, dark: 0xFFD36A)
+    case .caches: Color(light: 0xBF5C58, dark: 0xFA8983)
+    case .containers: Color(light: 0x6DAC63, dark: 0x90D389)
+    case .trash: Color(light: 0x7E75BB, dark: 0xB4A8F8)
+    case .remainder: Color(light: 0x979EAC, dark: 0x939BAB)
     }
   }
 
@@ -67,34 +67,10 @@ extension DiskSlice {
   fileprivate func share(of total: Int64) -> Double { Double(size) / Double(max(1, total)) }
 }
 
-private struct RingArc: Shape {
-  var start: Double
-  var end: Double
-  var animatableData: AnimatablePair<Double, Double> {
-    get { .init(start, end) }
-    set {
-      start = newValue.first
-      end = newValue.second
-    }
-  }
-  func path(in rect: CGRect) -> Path {
-    let center = CGPoint(x: rect.midX, y: rect.midY)
-    let radius = min(rect.width, rect.height) / 2
-    let gap = end - start >= 0.99999 ? 0 : min(0.003, (end - start) * 0.12)
-    let a = Angle.degrees(360 * (start + gap) - 90)
-    let b = Angle.degrees(360 * (end - gap) - 90)
-    var path = Path()
-    path.addArc(center: center, radius: radius, startAngle: a, endAngle: b, clockwise: false)
-    path.addArc(center: center, radius: radius * 0.74, startAngle: b, endAngle: a, clockwise: true)
-    path.closeSubpath()
-    return path
-  }
-}
-
 struct StorageChart: View {
   @EnvironmentObject private var m: Model
   @ReducedMotion private var reduce: Bool
-  @Local private var hover: DiskGroup?
+  @Local private var hover: String?
   @Local private var selected: DiskGroup?
   let height: CGFloat
   var bars = false
@@ -106,8 +82,8 @@ struct StorageChart: View {
     let data = slices
     let total = data.reduce(0) { $0 + $1.size }
     GeometryReader { frame in
-      let narrow = frame.size.width < 605
-      let side = min(height - 18, frame.size.width * (narrow ? 0.37 : 0.265))
+      let narrow = frame.size.width < 705
+      let side = min(344, frame.size.width * (narrow ? 0.415 : 0.36))
       if m.capacity <= 0 || used == 0 {
         Label(
           m.capacity <= 0 ? "Storage unavailable" : "No space in use", systemImage: "internaldrive"
@@ -116,16 +92,30 @@ struct StorageChart: View {
       } else if m.diskUsage.finished == nil && m.diskUsage.current == nil
         && !m.diskUsage.interrupted
       {
-        VStack(spacing: 12) {
-          Label("See what’s using space on your Mac", systemImage: "chart.pie.fill").font(.headline)
-          Button("Measure Storage") { m.measureStorage() }.glassAction(primary: true)
-        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        HStack(spacing: narrow ? 14 : 32) {
+          SizeRing(wedges: [
+            SizeWedge(id: "used", title: "In use", size: used, color: DiskGroup.developer.tint),
+            SizeWedge(id: "free", title: "Free", size: m.free, color: DiskGroup.remainder.tint)
+          ], value: bytes(used), caption: "In use", highlight: $hover) { _ in
+            selected = .remainder
+          }.frame(width: side)
+          VStack(alignment: .leading, spacing: 10) {
+            Text("Disk breakdown").font(.headline)
+            Text("Measure storage to explore apps, media and other folders by size.")
+              .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+            Button("Measure Storage", systemImage: "chart.pie") { m.measureStorage() }
+              .buttonStyle(WorkspaceAction())
+          }.frame(maxWidth: .infinity, alignment: .leading)
+        }.padding(14)
       } else if bars {
         barChart(data, total: total, narrow: narrow)
       } else {
         HStack(spacing: narrow ? 8 : 16) {
-          ring(data, total: total, side: side)
-            .frame(width: side, height: side).padding(.leading, narrow ? 4 : 8)
+          SizeRing(wedges: data.filter { $0.size > 0 }.map { slice in
+            SizeWedge(id: slice.id.rawValue, title: slice.label(busy), size: slice.size, color: slice.id.tint)
+          }, value: bytes(used), caption: total > used ? "Used · estimates" : "In use",
+                   highlight: $hover) { selected = DiskGroup(rawValue: $0) }
+            .frame(width: side).padding(.vertical, narrow ? 6 : 12)
           if narrow {
             VStack(spacing: 0) {
               ForEach(data) { slice in
@@ -186,55 +176,8 @@ struct StorageChart: View {
     }.frame(maxWidth: .infinity)
   }
 
-  private func ring(_ data: [DiskSlice], total: Int64, side: CGFloat) -> some View {
-    let active = data.first { $0.id == hover }
-    return ZStack {
-      ForEach(data) { slice in
-        let offset = data.prefix { $0.id != slice.id }.reduce(0.0) { $0 + $1.share(of: total) }
-        let shape = RingArc(start: offset, end: offset + slice.share(of: total))
-        let focus = slice.id == hover
-        shape.fill(
-          LinearGradient(
-            colors: [slice.id.tint, slice.id.tint.opacity(0.82)],
-            startPoint: .topLeading, endPoint: .bottomTrailing)
-        )
-        .contentShape(shape)
-        .opacity(hover == nil || focus ? 1 : 0.48)
-        .scaleEffect(focus && !reduce ? 1.055 : 1)
-        .onHover { highlight($0, slice.id) }
-        .onTapGesture { selected = slice.id }
-        .accessibilityHidden(true)
-      }
-      VStack(spacing: 2) {
-        if let active {
-          Text(active.label(busy)).font(.callout.weight(.medium)).foregroundStyle(active.id.tint)
-        } else if side >= 175 {
-          Image(systemName: "internaldrive.fill").font(.system(size: side * 0.104)).foregroundStyle(
-            FloppyStyle.muted)
-        }
-        Text(bytes(active?.size ?? used)).font(.system(size: side * 0.126, weight: .semibold))
-          .tracking(-0.6).contentTransition(reduce ? .opacity : .numericText())
-        Text(
-          active.map { $0.percentage(of: total) }
-            ?? (total > used ? "Used · estimates" : "Used space")
-        )
-        .font(.callout).foregroundStyle(FloppyStyle.muted)
-        if active == nil {
-          Button { m.route = .page(.spaceMap) } label: {
-            HStack(spacing: 3) {
-              Text("Space Map")
-              Image(systemName: "arrow.up.right").font(.caption2.bold())
-            }.font(.callout.bold()).foregroundStyle(FloppyStyle.link)
-          }.buttonStyle(.plain).help("Explore storage by size")
-        }
-      }.lineLimit(1).minimumScaleFactor(0.68).frame(width: side * 0.59)
-    }.padding(5).animation(reduce ? nil : FloppyStyle.response, value: hover)
-      .animation(reduce ? nil : .easeOut(duration: 0.28), value: data.map(\.size))
-      .onChange(of: data.map(\.id)) { hover = nil }
-  }
-
   private func key(_ slice: DiskSlice, total: Int64, small: Bool) -> some View {
-    let focus = slice.id == hover
+    let focus = slice.id.rawValue == hover
     let color = slice.id.tint
     return Button {
       selected = slice.id
@@ -244,8 +187,7 @@ struct StorageChart: View {
           if small {
             Circle().fill(color).frame(width: 8, height: 8)
           } else {
-            Image(systemName: slice.id.icon).font(.system(size: 12, weight: .semibold))
-              .foregroundStyle(color).frame(width: 16).accessibilityHidden(true)
+            RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 10, height: 10)
           }
           Text(slice.label(busy)).fontWeight(.medium)
           Spacer(minLength: 1)
@@ -255,7 +197,7 @@ struct StorageChart: View {
           .contentTransition(reduce ? .opacity : .numericText())
         }.font(small ? .callout : .body).lineLimit(1).minimumScaleFactor(0.8)
         if !small {
-          UsageBar(fraction: slice.share(of: total), color: color).padding(.leading, 22)
+          UsageBar(fraction: slice.share(of: total), color: color).padding(.leading, 16)
         }
       }.padding(.horizontal, 8).frame(maxHeight: .infinity)
         .background(focus ? color.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
@@ -267,22 +209,7 @@ struct StorageChart: View {
   }
 
   private func highlight(_ inside: Bool, _ id: DiskGroup) {
-    if inside { hover = id } else if hover == id { hover = nil }
-  }
-}
-
-struct UsageBar: View {
-  @ReducedMotion private var reduce: Bool
-  let fraction: Double
-  let color: Color
-  var body: some View {
-    GeometryReader { size in
-      Capsule().fill(FloppyStyle.ink.opacity(0.09))
-        .overlay(alignment: .leading) {
-          Capsule().fill(color).frame(width: max(0, min(1, fraction)) * size.size.width)
-            .animation(reduce ? nil : FloppyStyle.response, value: fraction)
-        }
-    }.frame(height: 4)
+    if inside { hover = id.rawValue } else if hover == id.rawValue { hover = nil }
   }
 }
 

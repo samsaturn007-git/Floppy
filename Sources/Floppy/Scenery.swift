@@ -75,7 +75,6 @@ struct ScenePalette {
   let accent: Color
   let action: Color
   let highlight: Color
-  var selection: Color { FloppyStyle.sidebar.mix(with: accent, by: 0.16, in: .perceptual) }
 
   init(_ shade: Int, _ light: Int, _ dark: Int) {
     shadow = Color(rgb: shade)

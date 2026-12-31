@@ -20,7 +20,7 @@ struct ReleasePilot: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("Release Pilot").font(.title2.bold())
+        UtilityTitle(title: "Release Pilot", icon: "checkmark.shield")
         Spacer()
         if control.halted {
           Label("Placements paused", systemImage: "pause.circle.fill").foregroundStyle(.orange)

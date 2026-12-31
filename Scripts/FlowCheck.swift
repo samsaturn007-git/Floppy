@@ -450,6 +450,39 @@ typealias Local<T> = SwiftUI.State<T>
     print("PASS signed third-party app copy and isolated preferences restored from Trash. Installed bundle intact.")
   }
 
+  @MainActor static func checkScanPresentation(_ home: URL) async throws {
+    let folder = home.child("Documents")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    for i in 0..<512 { try Data("fixture".utf8).write(to: folder.child("Note-\(i).txt")) }
+    for subfolder in ["Caches", "DerivedData"] {
+      let path = folder.child(subfolder)
+      try fm.createDirectory(at: path, withIntermediateDirectories: true)
+      try Data("fixture".utf8).write(to: path.child("Note.txt"))
+    }
+    let model = Model(state: home.child(".state"))
+    model.startScan(folder)
+    model.pause()
+    try await Task.sleep(for: .milliseconds(180))
+    try check(model.paused && model.folderLoading && model.scan.files.isEmpty, "Pause exposed a partial scan")
+    model.cancel()
+    await model.work?.value
+    try check(!model.paused && !model.folderLoading && model.selectionRoot == nil && model.scan.files.isEmpty,
+              "Cancelled scan did not release the workspace")
+    try check(model.notice == "Scan cancelled" && model.folderIssue == nil && model.alert == nil,
+              "Cancelling a scan should not report a failed transfer or an access problem")
+    let revision = model.scanRevision
+    model.startScan(folder)
+    await model.work?.value
+    await model.ideasTask?.value
+    try check(model.scanRevision == revision + 2 && model.scan.files.count == 514,
+              "Publish only the initial reset and the complete inventory")
+    let counts = Dictionary(grouping: model.scan.files, by: \.category).mapValues(\.count)
+    try check(counts == ["Documents": 512, "Developer": 1, "Caches & logs": 1],
+              "Extension caching changed path-specific classifications")
+    try check(model.scan.files.allSatisfy { $0.stamp.matches($0.url) }, "Metadata changed during scan")
+    print("PASS pause, cancel, complete scan, stable metadata and path-specific categories")
+  }
+
   @MainActor static func checkPersonalScan(_ home: URL) async throws {
     for name in PersonalFolders.names + ["Library", "Other"] {
       let folder = home.child(name)
@@ -465,6 +498,8 @@ typealias Local<T> = SwiftUI.State<T>
     model.startScan(home, personal: true)
     await model.work?.value
     await model.ideasTask?.value
+    try check(model.notice == "Scan complete · 2 skipped" && !model.folderLoading,
+              "Scan feedback must report access limits without a file counter")
     let expected = Set(["Downloads", "Desktop", "Music", "Pictures"])
     try check(model.personalScan && model.scan.files.count == 4
       && Set(model.scan.files.map(\.parentName)) == expected
@@ -1137,6 +1172,7 @@ typealias Local<T> = SwiftUI.State<T>
     }
     try checkDiskUsage(root.child("DiskUsage"))
     try await checkDiscovery(root.child("Discovery"))
+    try await checkScanPresentation(root.child("ScanPresentation"))
     try checkCleanup(root.child("Cleanup"))
     try await checkReviewRecovery(root.child("ReviewRecovery"))
     try await checkPersonalScan(root.child("Personal"))

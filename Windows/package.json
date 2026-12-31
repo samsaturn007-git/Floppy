@@ -17,7 +17,7 @@
     "scale": "node tests/scale.js",
     "matrix": "node tests/restart-matrix.js 100",
     "restarts": "node tests/restart.js 100",
-    "check": "npm test && node tests/layout.js && node tests/workspaces.js && node tests/installed.js"
+    "check": "npm test && node tests/layout.js && node tests/quick-scan.js && node tests/workspaces.js && node tests/installed.js"
   },
   "devDependencies": {
     "@fontsource/noto-sans": "5.3.1",

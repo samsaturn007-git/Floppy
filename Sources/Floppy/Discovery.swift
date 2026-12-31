@@ -67,14 +67,13 @@ enum LaunchScan: String, CaseIterable {
 
 enum FolderPhase: Equatable {
   case checking, waiting
-  case scanning(Int, allocated: Int64 = 0)
+  case scanning
 
   var label: String {
     switch self {
     case .checking: "Checking folder access…"
     case .waiting: "Waiting for macOS access"
-    case .scanning(0, _): "Scanning files…"
-    case .scanning(let n, let size): "Scanning · \(n.formatted()) files · \(bytes(size)) on disk"
+    case .scanning: "Scanning files…"
     }
   }
 }
@@ -137,28 +136,14 @@ extension Model {
         else { throw Problem("Choose a local folder to start scanning.") }
         try Self.checkFolderAccess(folder)
         let personal = mode == .personal ? try PersonalFolders(home: base, excluded: excluded) : nil
-        var count = 0, allocated: Int64 = 0
-        var last = Date()
-        // Queued progress from an old scan must not overwrite a replacement scan.
-        let publish: (Int, Int64) -> Void = { count, size in
-          DispatchQueue.main.async {
-            guard self.folderTask != nil, self.folderGeneration == id else { return }
-            self.folderPhase = .scanning(count, allocated: size)
-          }
+        DispatchQueue.main.async {
+          guard self.folderTask != nil, self.folderGeneration == id else { return }
+          self.folderPhase = .scanning
         }
-        publish(0, 0)
         let result = try Scan.run(
           personal?.roots ?? [folder], inside: personal == nil, localOnly: true,
           excludedFolders: excluded, skipDependencies: mode == .mac
-        ) { batch in
-          try Task.checkCancellation()
-          count += batch.count
-          allocated += batch.reduce(0) { $0 + ($1.linked ? 0 : $1.allocated) }
-          if Date().timeIntervalSince(last) >= 0.15 {
-            publish(count, allocated)
-            last = Date()
-          }
-        }
+        )
         try check(checked.connected, "The folder changed. Choose it again.")
         return result
       }

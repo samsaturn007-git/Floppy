@@ -212,8 +212,15 @@ struct FileTools: View {
 
   private var commandList: some View {
     VStack(alignment: .leading, spacing: 8) {
-      TextField("Search actions", text: $query).textFieldStyle(.roundedBorder).focused($focused)
-        .onSubmit { if let first = matches.first, !editor { run(first) } }
+      HStack(spacing: 7) {
+        Image(systemName: "magnifyingglass").foregroundStyle(FloppyStyle.muted)
+        TextField("Search actions", text: $query).textFieldStyle(.plain).focused($focused)
+          .onSubmit { if let first = matches.first, !editor { run(first) } }
+        if !query.isEmpty {
+          Button("Clear search", systemImage: "xmark.circle.fill") { query = ""; focused = true }
+            .buttonStyle(.plain).labelStyle(.iconOnly).foregroundStyle(FloppyStyle.muted)
+        }
+      }.padding(.horizontal, 10).frame(height: 30).glassPlate(15)
       HStack {
         Text(editor ? "Pin up to 8 in order" : "Available actions").font(.headline)
         Spacer()
@@ -231,7 +238,7 @@ struct FileTools: View {
               } else { run(action) }
             } label: {
               HStack(spacing: 10) {
-                Image(systemName: action.symbol).frame(width: 18).foregroundStyle(FloppyStyle.link)
+                Tile(icon: action.symbol, color: FloppyStyle.jade, size: 23)
                 Text(action.rawValue).lineLimit(1)
                 Spacer()
                 if editor {
@@ -240,13 +247,13 @@ struct FileTools: View {
                 } else if recentActions.contains(action) {
                   Text("Recent").font(.caption).foregroundStyle(FloppyStyle.muted)
                 }
-              }.padding(7).contentShape(Rectangle())
+              }.padding(.vertical, 5).padding(.horizontal, 7).contentShape(Rectangle())
             }.buttonStyle(RowButton(selected: editor && index != nil)).help(action.effect)
               .disabled(editor && pinned.count >= 8 && index == nil)
           }
           if matches.isEmpty { Text("No matching actions").foregroundStyle(.secondary) }
-        }.padding(2)
-      }
+        }.padding(4)
+      }.scrollBounceBehavior(.basedOnSize).card(12)
     }
   }
   private var actions: some View {
@@ -273,9 +280,9 @@ struct FileTools: View {
       HStack {
         Picker("Tools", selection: $page) {
           ForEach(Model.ToolPage.allCases, id: \.self) { item in Text(item.rawValue) }
-        }.pickerStyle(.segmented).labelsHidden().fixedSize()
+        }.utilitySelector().fixedSize()
         Spacer()
-        Button("Choose…", systemImage: "folder") { run(.choose) }
+        Button("Choose…", systemImage: "folder") { run(.choose) }.glassAction()
         Button("Help", systemImage: "questionmark.circle") { run(.help) }.labelStyle(.iconOnly)
       }
       Divider()
@@ -296,7 +303,7 @@ struct FileTools: View {
         Text(note.isEmpty ? hint : note).font(.callout).foregroundStyle(FloppyStyle.muted).lineLimit(2)
           .help(note.isEmpty ? hint : note)
         Spacer()
-        Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).glassAction()
       }
     }.padding(20).frame(width: 712, height: 502)
       .onAppear {

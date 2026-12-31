@@ -184,7 +184,7 @@ struct SpaceWidget: View {
           .lineLimit(1).minimumScaleFactor(0.75)
         Text("free").foregroundStyle(.secondary)
         Spacer(minLength: 0)
-        Button("Review") { monitor.reviewCleanup() }.help("Open Free Up Space")
+        Button("Review") { monitor.reviewCleanup() }.glassAction(primary: true).help("Open Free Up Space")
       }
       if monitor.due {
         HStack {
@@ -195,8 +195,7 @@ struct SpaceWidget: View {
         HourTrend(monitor: monitor)
       }
     }.padding(.horizontal, 15).frame(width: 268, height: 134)
-      .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
-      .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.12)))
+      .glassPlate(18, tint: FloppyStyle.sidebar)
   }
 }
 
@@ -333,7 +332,7 @@ struct SpaceHistoryView: View {
         Text("Cleanup activity").tag(1)
         Text("Widget & alerts").tag(2)
         Text("Live status").tag(3)
-      }.pickerStyle(.segmented).labelsHidden()
+      }.utilitySelector()
       Group {
         if tab == 1 { ScrollView { CleanupActivity() }.scrollBounceBehavior(.basedOnSize).frame(height: 396) }
         else if tab == 2 {

@@ -135,7 +135,7 @@ struct SpaceMap: View {
           .accessibilityLabel("Parent folders")
         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
       }
-      Text(names.last ?? diskName).font(.system(size: small ? 16 : 19, weight: .semibold))
+      Text(names.last ?? diskName).font(FloppyStyle.display(small ? 21 : 27))
         .lineLimit(1).truncationMode(.middle).help(names.joined(separator: " › "))
       if let url = folders.last?.entry.url {
         Button {
@@ -154,7 +154,7 @@ struct SpaceMap: View {
       } label: {
         Label(small ? "Coverage" : "Scan coverage", systemImage: "chart.pie")
           .frame(height: 30).padding(.horizontal, 6)
-      }.buttonStyle(RowButton()).foregroundStyle(Page.spaceMap.scenery.palette.accent).fixedSize()
+      }.buttonStyle(RowButton()).foregroundStyle(FloppyStyle.jade).fixedSize()
       if busy {
         Button("Stop", systemImage: "stop.fill") { m.stopStorage() }.glassAction()
       } else if usage.finished != nil || usage.interrupted {
@@ -394,9 +394,7 @@ private struct MapDisplay: View {
           }.padding(small ? 12 : 20)
           readout
         }
-        .foregroundStyle(.white).background(MapBackground())
-        .clipShape(RoundedRectangle(cornerRadius: 20))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(.white.opacity(0.12)))
+        .foregroundStyle(FloppyStyle.ink).clipShape(RoundedRectangle(cornerRadius: 14)).card()
         ranking(height: frame.size.height).frame(width: width)
       }
     }
@@ -407,12 +405,12 @@ private struct MapDisplay: View {
   private var headline: some View {
     VStack(alignment: .leading, spacing: 3) {
       HStack(alignment: .firstTextBaseline, spacing: 6) {
-        Text(bytes(total)).font(.system(size: small ? 26 : 34, weight: .semibold, design: .rounded))
+        Text(bytes(total)).font(FloppyStyle.display(small ? 26 : 34))
           .tracking(-0.9)
-        Text(title).font(.headline).foregroundStyle(.white.opacity(0.76))
+        Text(title).font(.headline).foregroundStyle(FloppyStyle.muted)
         Spacer(minLength: 0)
       }.lineLimit(1).minimumScaleFactor(0.68)
-      Text(subtitle).font(.callout.weight(.medium)).foregroundStyle(.white.opacity(0.74))
+      Text(subtitle).font(.callout.weight(.medium)).foregroundStyle(FloppyStyle.muted)
         .lineLimit(1).truncationMode(.middle)
     }
     .padding(.horizontal, small ? 16 : 22).padding(.top, small ? 14 : 20)
@@ -431,11 +429,9 @@ private struct MapDisplay: View {
       }
     }
     .font(.callout).lineLimit(1).minimumScaleFactor(0.8)
-    .foregroundStyle(.white.opacity(0.88)).padding(.horizontal, 10)
+    .foregroundStyle(FloppyStyle.muted).padding(.horizontal, 10)
     .frame(maxWidth: .infinity).frame(height: small ? 47 : 56)
-    .background(.black.opacity(0.18)).overlay(alignment: .top) {
-      Divider().overlay(.white.opacity(0.08))
-    }
+    .overlay(alignment: .top) { Divider() }
   }
 
   private func ranking(height: CGFloat) -> some View {
@@ -462,7 +458,6 @@ private struct MapDisplay: View {
           rectangles.toggle()
         }.labelStyle(.iconOnly).help(rectangles ? "Show bubbles" : "Show treemap")
       }.padding(.horizontal, small ? 12 : 17).frame(height: 44)
-        .background(Page.spaceMap.scenery.palette.accent.opacity(0.07))
       Divider()
       ScrollView {
         LazyVStack(spacing: 0) {
@@ -524,32 +519,6 @@ private struct MapDisplay: View {
   }
 }
 
-private struct MapBackground: View {
-  var body: some View {
-    ZStack {
-      Color(red: 0.036, green: 0.061, blue: 0.116)
-      EllipticalGradient(
-        colors: [.teal.opacity(0.22), .clear], center: .topLeading, endRadiusFraction: 0.85)
-      EllipticalGradient(
-        colors: [.indigo.opacity(0.32), .clear], center: .bottomTrailing, endRadiusFraction: 0.84)
-      Canvas { context, size in
-        // Keep the orbital guides faint so only the measured bubbles read as data.
-        for index in 1...6 {
-          let scale = CGFloat(index) * 0.24
-          let w = size.width * scale
-          let h = size.height * scale * 0.68
-          let track = Path(ellipseIn: CGRect(x: -w / 2, y: -h / 2, width: w, height: h))
-          let transform = CGAffineTransform(translationX: size.width / 2, y: size.height / 2)
-            .rotated(by: -.pi / 7)
-          context.stroke(track.applying(transform), with: .color(.white.opacity(0.08)),
-                         lineWidth: 0.7)
-        }
-        CanvasArtwork.drawStars(context, size: size, opacity: 0.24)
-      }
-    }
-  }
-}
-
 private struct SpaceBubble: View {
   let item: MapItem
   let diameter: CGFloat
@@ -563,27 +532,9 @@ private struct SpaceBubble: View {
     let medium = diameter >= 76
     let iconSize = min(35, diameter * 0.19)
     ZStack {
-      Circle().fill(color)
-        .overlay {
-          Circle().fill(
-            RadialGradient(
-              stops: [
-                .init(color: .white.opacity(0.4), location: 0),
-                .init(color: .white.opacity(0.02), location: 0.19),
-                .init(color: .black.opacity(0.44), location: 0.51),
-                .init(color: .black.opacity(0.51), location: 0.72),
-                .init(color: .white.opacity(0.1), location: 1),
-              ], center: UnitPoint(x: 0.29, y: 0.09), startRadius: 0, endRadius: diameter))
-        }
-        .overlay {
-          Circle().strokeBorder(
-            LinearGradient(
-              colors: [.white.opacity(0.8), color.opacity(0.2), .white.opacity(0.45)],
-              startPoint: .topLeading, endPoint: .bottomTrailing),
-            lineWidth: min(1.3, diameter / 12))
-        }
-        .saturation(1.34)
-        .shadow(color: color.opacity(focused ? 0.52 : 0.24), radius: min(18, diameter * 0.1), y: 3)
+      Circle().fill(color.gradient)
+        .overlay(Circle().fill(.black.opacity(0.32)))
+        .shadow(color: color.opacity(0.14), radius: min(7, diameter * 0.05), y: 2)
       if diameter > 26 {
         VStack(spacing: large ? 5 : 2) {
           Image(systemName: item.icon).font(
@@ -608,7 +559,6 @@ private struct SpaceBubble: View {
     .overlay { if focused { Circle().stroke(.white, lineWidth: 2) } }
     .scaleEffect(focused && !reduce ? 1.035 : 1)
     .contentShape(Circle())
-    .environment(\.colorScheme, .dark)
   }
 }
 
@@ -620,8 +570,7 @@ private struct MapTile: View {
   var body: some View {
     let shape = RoundedRectangle(cornerRadius: min(10, min(size.width, size.height) / 7))
     ZStack(alignment: .bottomLeading) {
-      shape.fill(node.color.tint.gradient)
-        .overlay(shape.fill(.black.opacity(focused ? 0.20 : 0.39)))
+      shape.fill(node.color.tint.opacity(focused ? 0.44 : 0.23))
       if size.width > 58 && size.height > 30 {
         VStack(alignment: .leading, spacing: 3) {
           if size.height > 76 || size.width <= 86 { Image(systemName: node.icon).font(.title3) }
@@ -631,9 +580,9 @@ private struct MapTile: View {
           if size.height > 50 {
             Text(bytes(node.entry.size)).font(.callout).monospacedDigit().lineLimit(1)
           }
-        }.foregroundStyle(.white).padding(.horizontal, 9).padding(.bottom, 8)
+        }.foregroundStyle(FloppyStyle.ink).padding(.horizontal, 9).padding(.bottom, 8)
       }
-    }.overlay(shape.strokeBorder(.white.opacity(focused ? 1 : 0.16), lineWidth: focused ? 2 : 1))
+    }.overlay(shape.strokeBorder(node.color.tint.opacity(focused ? 1 : 0.45), lineWidth: focused ? 2 : 1))
       .frame(width: max(0, size.width - 3), height: max(0, size.height - 3)).clipped()
   }
 }

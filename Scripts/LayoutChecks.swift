@@ -223,14 +223,9 @@ enum LayoutChecks {
       }
       // The view hierarchy can still contain buttons when the sidebar has stopped drawing.
       // Sample the selection in the gap between the row icon and label.
-      let scene: Scenery
-      switch route {
-      case .page(let page): scene = page.sidebarPage(pinMap: UserDefaults.standard.bool(forKey: "pinSpaceMap")).scenery
-      case .drive: scene = model.current!.scenery
-      }
       var selected: NSColor!
       window.effectiveAppearance.performAsCurrentDrawingAppearance {
-        selected = NSColor(scene.palette.selection).usingColorSpace(.sRGB)!
+        selected = NSColor(FloppyStyle.selected).usingColorSpace(.sRGB)!
       }
       // Letter edges in section headings can match a tint. Count contiguous runs only.
       var runs = [Int]()
@@ -238,7 +233,7 @@ enum LayoutChecks {
       for y in 0..<height {
         // The disclosure chevron and section text can cross an individual
         // sample column. A selected row paints the entire gap.
-        let filled = [44, 46, 48].allSatisfy { x in
+        let filled = [51, 53, 55].allSatisfy { x in
           guard let c = image.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
           return abs(c.greenComponent - selected.greenComponent) < 0.045
             && abs(c.redComponent - selected.redComponent) < 0.045
@@ -287,10 +282,20 @@ enum LayoutChecks {
     model.folderPhase = .waiting
     try render(.page(.overview), 1050, 666, prefix: "Access")
     try checkPageFits("Waiting for folder access")
-    model.folderPhase = .scanning(1792)
+    model.folderPhase = .scanning
     model.checkingApps = true
     try render(.page(.overview), 1050, 666, prefix: "Scanning")
     try checkPageFits("Scanning")
+    model.selectionRoot = model.folderTarget
+    model.busy = "Scanning Downloads"
+    try render(.page(.clean), 1080, 746, prefix: "Scan")
+    model.paused = true
+    try render(.page(.clean), 760, 540, prefix: "Paused")
+    model.paused = false
+    model.folderPhase = .waiting
+    try render(.page(.clean), 760, 540, prefix: "Access")
+    model.selectionRoot = nil
+    model.busy = nil
     model.stopStartupFolder()
     model.diskUsage.current = nil
     model.diskUsage.finished = Date()
@@ -369,7 +374,7 @@ enum LayoutChecks {
     }
     model.drives = [drive]
     model.jobs = [try FolderJob(root: folder, pin: true)]
-    model.notice = "24 files found · 0 skipped"
+    model.notice = "Scan complete"
     for route in [
       Route.page(.clean), .page(.organize), .page(.automations), .drive(drive.id), .page(.overview),
     ] {

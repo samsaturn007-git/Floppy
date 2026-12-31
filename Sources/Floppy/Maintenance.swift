@@ -387,20 +387,20 @@ struct MaintenanceView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 14) {
       HStack {
-        Text("Caches & System Data").font(.title2.bold())
+        UtilityTitle(title: "Caches & System Data", icon: "internaldrive")
         Spacer()
-        Button("Explain…") { system = true }
+        Button("Explain…") { system = true }.glassAction()
         if scope != .system {
           Picker("Review level", selection: $level) {
             ForEach(CacheReviewLevel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
           }.labelsHidden().fixedSize().help(level.detail).accessibilityLabel("Review level")
             .onChange(of: level) { chosen = []; focus = nil; permanent = false }
         }
-        Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }.disabled(loading)
+        Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }.glassAction().disabled(loading)
       }
       Picker("Location", selection: $scope) {
         ForEach(MaintenanceScope.allCases, id: \.self) { Text($0.rawValue) }
-      }.labelsHidden().pickerStyle(.segmented)
+      }.utilitySelector()
       Text(scope.detail + (scope == .system ? "" : " " + level.detail))
         .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
       cacheList
@@ -452,7 +452,12 @@ struct MaintenanceView: View {
           entry(row, index: index).id(row.id)
         }.listSurface()
           .overlay {
-            if loading { ProgressView("Measuring local folders…") }
+            if loading {
+              VStack(spacing: 8) {
+                ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.62).frame(height: 148)
+                Text("Measuring local folders…").foregroundStyle(FloppyStyle.muted)
+              }
+            }
             else if rows.isEmpty { Text(error ?? "No matching folders were accessible.").foregroundStyle(.secondary) }
             else if visible.isEmpty {
               Button("No available folders · Show All") { availableOnly = false }.buttonStyle(.link)
