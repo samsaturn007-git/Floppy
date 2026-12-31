@@ -12,7 +12,9 @@ assert.deepEqual(manifest.permissions, ['activeTab', 'scripting'])
 assert.deepEqual(manifest.optional_permissions, ['tabs'])
 assert.equal(manifest.incognito, 'not_allowed')
 assert(!manifest.host_permissions && !manifest.background && !manifest.content_scripts)
-assert(!/tabs\.(remove|discard|reload)|innerHTML|localStorage|\.value\b|fetch\(|XMLHttpRequest/.test(source))
+assert(!/tabs\.(remove|discard|reload)|innerHTML|localStorage|fetch\(|XMLHttpRequest/.test(source))
+// Only the popup's own view selector may read a value. Page fields stay private.
+assert(!/\.value\b/.test(source.replace("const view = element('view').value", '')))
 async function simulated() {
   const elements = new Map()
   const make = () => ({children: [], setAttribute() {}, append(...nodes) { this.children.push(...nodes) },
@@ -21,13 +23,16 @@ async function simulated() {
     if (!elements.has(id)) elements.set(id, make())
     return elements.get(id)
   }
-  const tab = {id: 5, active: true, index: 0, title: '<i>Sample</i>', status: 'complete', pinned: false}
+  const tab = {id: 5, active: true, index: 0, title: '<i>Sample</i>', status: 'complete', pinned: false,
+    url: 'https://example.test/edit'}
+  const others = [{id: 7, incognito: true, url: tab.url}]
+  element('view').value = 'all'
   let granted = false, approve = false, editing = true, deny = false
   const event = {addListener() {}}
   const chrome = {
     permissions: {contains: () => granted, request: () => granted = approve,
       remove: () => { granted = false }, onRemoved: event},
-    tabs: {query: () => [{...tab}, {id: 7, incognito: true}], onActivated: event, onUpdated: event,
+    tabs: {query: () => [{...tab}, ...others], onActivated: event, onUpdated: event, onRemoved: event, onCreated: event,
       update(id, fields) { assert.equal(id, 5); Object.assign(tab, fields) }},
     scripting: {executeScript: ({func, target}) => {
       if (deny) throw Error()
@@ -55,7 +60,15 @@ async function simulated() {
   approve = true
   await element('access').onclick()
   assert.equal(rows()[0].children[0].textContent, tab.title)
+  others.push({id: 8, index: 1, url: tab.url}, {id: 9, index: 2, url: tab.url + '?v=2'})
+  element('view').value = 'duplicates'
+  await element('view').onchange()
+  assert.equal(rows().length, 2)
+  assert.equal(rows()[0].children[0].textContent, '2 matches · ' + tab.title)
   await element('access').onclick()
+  assert.equal(rows().length, 0)
+  element('view').value = 'all'
+  await element('view').onchange()
   assert.equal(rows()[0].children[0].textContent, 'Tab 1')
   await rows()[0].children[1].onclick()
   assert(tab.pinned)
