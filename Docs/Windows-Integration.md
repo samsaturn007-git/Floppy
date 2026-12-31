@@ -2,7 +2,7 @@
 
 **1.1.0-rc.3 · Windows file version 1.1.0.8 · 1 January 2027**
 
-**Release decision — hold public distribution.** This is an unsigned local build. Its installer, portable application and sources are available in [dist/Windows](../dist/Windows). It has no billing, active license endpoint or publisher-signed Explorer package. No production service was deployed. Use generated test data and independent backups.
+**Unsigned prerelease for testing.** The [RC3 release](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.3) includes the installer, portable app, source archive and checksums. Production qualification is pending. It has no billing, active license endpoint or publisher-signed Explorer package. No production service was deployed. Use generated test data and independent backups.
 
 The [Windows PRD](PRD-Windows.md#delivery-milestones) and [common acceptance tests](ProductResearch.md#common-release-tests) define the remaining field work. The [user guide](../Windows/README.md) covers operation and recovery. The [build guide](../Windows/BUILD.md) covers dependencies, commands, handoffs and the optional publisher service. [Preview 5](Windows-Preview-5.md) remains the historical baseline.
 
@@ -52,13 +52,13 @@ The clean-source check extracted the source archive into a new temporary directo
 
 ## Verified build artifacts
 
-The installer embeds the exact portable archive. The [checksum manifest](../dist/Windows/SHA256SUMS) covers all three files. The [archive drill](../Windows/test-release.py) opened a 1.1.0-rc.2 journal, migrated a disconnected native route, resumed a transfer, rolled back and reopened the receipts and placeholder record after simulated removal. It passed all 120 tests from the unpacked candidate with zero skips. Earlier builds also exercised the Preview 4 and Preview 5 transfer journals. These tests use the local helper. Windows Setup and the operating system’s uninstall process still require a Windows run.
+The installer embeds the exact portable archive. The [checksum manifest](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/SHA256SUMS) covers all three files. The [archive drill](../Windows/test-release.py) opened a 1.1.0-rc.2 journal, migrated a disconnected native route, resumed a transfer, rolled back and reopened the receipts and placeholder record after simulated removal. It passed all 120 tests from the unpacked candidate with zero skips. Earlier builds also exercised the Preview 4 and Preview 5 transfer journals. These tests use the local helper. Windows Setup and the operating system’s uninstall process still require a Windows run.
 
 | File | SHA-256 |
 |---|---|
-| [Floppy-Windows-x64.zip](../dist/Windows/Floppy-Windows-x64.zip) | `3d9ffb388211a30cf0244c9955fe7ec7bc09f6a92b6f9d1abeae986c8e6c8def` |
-| [Floppy-Setup-x64.exe](../dist/Windows/Floppy-Setup-x64.exe) | `89fea9f2d98861e2a0902d95a742bb53e04cef717c17adae42aa3079835a3943` |
-| [Floppy-Windows-Source.zip](../dist/Windows/Floppy-Windows-Source.zip) | `e17bc54bcef8ac805e354ebaeb26a3893301d7d15c7e7c03865429322384d554` |
+| [Floppy-Windows-x64.zip](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-x64.zip) | `3d9ffb388211a30cf0244c9955fe7ec7bc09f6a92b6f9d1abeae986c8e6c8def` |
+| [Floppy-Setup-x64.exe](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Setup-x64.exe) | `89fea9f2d98861e2a0902d95a742bb53e04cef717c17adae42aa3079835a3943` |
+| [Floppy-Windows-Source.zip](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-Source.zip) | `e17bc54bcef8ac805e354ebaeb26a3893301d7d15c7e7c03865429322384d554` |
 
 ## Field release gates
 

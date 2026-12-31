@@ -1,13 +1,15 @@
-# Floppy for Windows x64 · 1.0 preview
+# Floppy for Windows x64 · 1.1.0 RC3
 
-[Download Floppy-Setup-x64.exe](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Floppy-Setup-x64.exe) and run it to install for your account.
-Find Floppy in the Start menu. This preview is unsigned. No Node,
-Go or administrator access is required to run the desktop app. Install
-[WinFsp](https://winfsp.dev/rel/) separately for Explorer drive mounting.
+[Download the Windows RC3 installer](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Setup-x64.exe) and open Floppy from Start.
+For a portable copy, extract the entire ZIP and run `Floppy.exe` from the extracted folder.
 
-Start with disposable files. Keep independent backups. The preview has been
-exercised on Windows Server 2025 x64 with generated data. Live hosted
-accounts and physical Windows 10 and 11 PCs still need testing.
+[Release notes](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.3) · [Portable ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-x64.zip) · [Source ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-Source.zip) · [SHA-256 checksums](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/SHA256SUMS)
+
+This prerelease is unsigned. Start with disposable files and keep independent backups.
+Floppy does not require Node, Go or administrator access to run. Install
+[WinFsp](https://winfsp.dev/rel/) separately if you want to mount a drive letter.
+For per-account Cloud Files folders, use a fixed NTFS disk.
+See the [Windows user guide](../Windows/README.md) for setup and recovery.
 
 Use Ctrl O to scan a folder. Select files and choose Review Copy. After
 verification use Activity to restore into another folder. Ctrl K connects
@@ -26,19 +28,18 @@ folder. Use absolute paths. The installed folder includes the offline reader
 under `resources\app\app\assets`. Agent access uses floppy-agent.exe over
 standard input and output. Review all proposals inside Floppy.
 
-To remove an installed preview, turn off Launch at login and the Send to shortcut,
-revoke grants, finish uploads, eject and quit. Then remove the folder
-`%LOCALAPPDATA%\Programs\Floppy`
-and its Floppy Start menu shortcut. Keep the separate data directory,
-vaults, recovery kits and backups.
+Before updating or removing Floppy, finish uploads, export local edits,
+disconnect native folders, eject the drive and quit the app.
+Follow the [update, rollback and removal instructions](../Windows/README.md#updating-or-removing-the-installed-app).
+Keep the separate data directory, vaults, recovery kits and backups.
 
 ## Test results
 
-The x64 preview passed 15 automated tests and 27 installed-app scenarios on Windows Server 2025. The tests covered setup, Explorer integration, interrupted transfers, a WinFsp drive with local accounts, Recycle Bin recovery, and encrypted sharing. The Mac reader restored a Windows vault and three shares byte for byte.
+RC3 passed 120 automated tests, three Electron suites and 6,600 simulated
+transfer interruptions on macOS. Physical Windows 10 and 11 testing and live
+cloud account validation remain open.
 
-The checks used generated files and a mix of UI interactions and calls to the app’s renderer. Windows 10 and 11 desktops, ARM devices, live provider sign-in, and physical reboots still need testing.
-
-[Download the full test report](https://github.com/samsaturn007-git/Floppy/releases/download/v1.0.0-windows-preview.1/Windows-QA.md) · [All releases](https://github.com/samsaturn007-git/Floppy/releases)
+[RC3 integration and test report](Windows-Integration.md) · [All releases](https://github.com/samsaturn007-git/Floppy/releases)
 
 ## Windows differences
 
@@ -64,10 +65,10 @@ retaining a matching local file. Never recycle a remote original unless
 you have independently confirmed recovery. Folder measurement uses the
 logical file size when Windows does not report allocated blocks.
 
-Cloud Drive uses WinFsp and the Floppy build of rclone. Install WinFsp
-before mounting. Use the app to search cloud filenames while mounted.
-Use a fixed letter for shortcuts. Eject before disconnecting accounts
-or using them with Direct Cloud. Direct Cloud supports verified uploads
+Cloud Files can connect multiple accounts in separate folders. The first
+native connection pauses the shared WinFsp drive. Keep a fixed letter
+for WinFsp shortcuts. Close open files and wait for pending saves before
+switching connections. Direct Cloud supports verified uploads
 and resumable downloads. The full download readback consumes additional
 bandwidth. An interrupted direct upload may need to start again. Keep
 encrypted packages and their keys until the remote file is verified.
