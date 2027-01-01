@@ -1647,6 +1647,11 @@ function settingsPage() {
       btn('Windows privacy', () => call('privacySettings'), 'external-link'),
     Diagnostics: () =>
       line(
+        'Floppy ' + esc(sys.version),
+        btn('Check for Updates…', () => call('checkUpdates'), 'download')
+      ) +
+      t('Automatically check GitHub for updates at launch and every six hours', 'automaticUpdates', true) +
+      line(
         'Local diagnostics',
         btn('Preview', () => panel('Diagnostics', '<pre>' + esc(diagnostics()) + '</pre>'), 'info')
       ) +

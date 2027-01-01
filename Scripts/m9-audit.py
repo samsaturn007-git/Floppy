@@ -24,18 +24,21 @@ minimum = plistlib.loads(info)["LSMinimumSystemVersion"]
 res = contents / "Resources"
 tools = contents / "MacOS"
 distribution = sys.argv[1:] == ["--distribution"]
-require(distribution or not sys.argv[1:], "unknown review mode")
+configured = sys.argv[1:] == ["--configured"]
+require(distribution or configured or not sys.argv[1:], "unknown review mode")
 subprocess.run(["codesign", "--verify", "--deep", "--strict", "--all-architectures", app], check=True)
 require(all(not f.is_symlink() for f in app.rglob("*")), "bundle contains links")
 require({f.name for f in contents.iterdir()} == {"Info.plist", "MacOS", "Resources", "_CodeSignature"}, "unexpected bundle entries")
 require({f.name for f in tools.iterdir()} == {"Floppy", "rclone", "floppy-agent", "floppy-studio"}, "unexpected executables")
-allowed = {"Floppy.icns", "FloppyBird.png", "GoogleLight.png", "GoogleDark.png", "Microsoft.svg", "Notices.txt",
+allowed = {"Floppy.icns", "FloppyBird.png", "FloppySmall.png", "UpdateKey.txt", "GoogleLight.png", "GoogleDark.png", "Microsoft.svg", "Notices.txt",
            "Floppy-Recovery.html", "Floppy-Tabs.zip", "Floppy-Desktop.zip", "Floppy.mcpb"}
 allowed.update(p.name for p in Path("Sources/Floppy/Resources").glob("*.jpg"))
 if distribution:
     allowed.update({"GoogleDesktop.json", "PlacementStages.json"})
     require((res / "PlacementStages.json").read_bytes() == Path(os.environ["FLOPPY_STAGES"]).read_bytes(),
             "placement stages changed")
+if configured or distribution:
+    allowed.add("GoogleDesktop.json")
     client = json.loads((res/"GoogleDesktop.json").read_bytes())
     require(set(client) == {"installed"} and set(client["installed"]) == {"client_id", "client_secret"},
             "unexpected OAuth material")
@@ -73,4 +76,4 @@ for path in (app, tools/"rclone", tools/"floppy-agent", tools/"floppy-studio", r
                 "entitlements differ")
     print("PASS both architectures, hardened runtime and minimal entitlements ·", path.name)
 print("PASS minimum macOS", minimum, "for both slices of all shipped executables")
-print("PASS distribution identity and timestamps" if distribution else "DEVELOPMENT · ad hoc only, no notarization or Google client")
+print("PASS distribution identity and timestamps" if distribution else "AD HOC · no notarization · Google client " + ("included" if configured else "omitted"))

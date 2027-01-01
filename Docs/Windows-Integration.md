@@ -1,8 +1,8 @@
 # Floppy for Windows x64 · local integration record
 
-**1.1.0-rc.4 · Windows file version 1.1.0.9 · 1 January 2027**
+**1.1.0-rc.5 · Windows file version 1.1.0.10 · 1 January 2027**
 
-**Unsigned prerelease for testing.** The [RC4 release](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.4) includes the installer, portable app, source archive and checksums. Production qualification is pending. It has no billing, active license endpoint or publisher-signed Explorer package. No production service was deployed. Use generated test data and independent backups.
+**Unsigned prerelease for testing.** The [RC5 release](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.5) includes the installer, portable app, source archive and checksums. Production qualification is pending. It has no billing, active license endpoint or publisher-signed Explorer package. No production service was deployed. Use generated test data and independent backups.
 
 The [Windows PRD](PRD-Windows.md#delivery-milestones) and [common acceptance tests](ProductResearch.md#common-release-tests) define the remaining field work. The [user guide](../Windows/README.md) covers operation and recovery. The [build guide](../Windows/BUILD.md) covers dependencies, commands, handoffs and the optional publisher service. [Preview 5](Windows-Preview-5.md) remains the historical baseline.
 
@@ -34,7 +34,7 @@ The [Windows PRD](PRD-Windows.md#delivery-milestones) and [common acceptance tes
 
 ## Local evidence
 
-RC4 passed 124 Node tests and five Electron suites on macOS arm64. These covered saved scans, scan controls, the Action Ring, tray tabs, accessibility, appearance, workspaces and recovery. The public package omits the Google desktop client. New Google Drive connections require a configured build.
+RC5 passed 127 Node tests and five Electron suites on macOS arm64. These covered saved scans, scan controls, the Action Ring, tray tabs, accessibility, appearance, workspaces and recovery. Update tests cover release selection, tampered files, incomplete downloads and signature rejection. The public package includes Google Drive sign-in. The browser handoff is tested locally without granting access to a live account.
 
 ### Earlier RC3 results
 
@@ -56,13 +56,13 @@ The clean-source check extracted the source archive into a new temporary directo
 
 ## Verified build artifacts
 
-The installer embeds the exact portable archive. The [checksum manifest](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/SHA256SUMS) covers all three files. The [archive drill](../Windows/test-release.py) opened a 1.1.0-rc.3 journal, migrated a disconnected native route, resumed a transfer, rolled back and reopened the receipts and placeholder record after simulated removal. It passed all 124 tests from the unpacked candidate with zero skips. Earlier builds also exercised the Preview 4 and Preview 5 transfer journals. These tests use the local helper. Windows Setup and the operating system’s uninstall process still require a Windows run.
+The installer embeds the exact portable archive. The [checksum manifest](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.5/SHA256SUMS) covers all three files. The [archive drill](../Windows/test-release.py) opened a 1.1.0-rc.4 journal, migrated a disconnected native route, resumed a transfer, rolled back and reopened the receipts and placeholder record after simulated removal. It passed all 127 tests from the unpacked candidate with zero skips. Earlier builds also exercised the Preview 4 and Preview 5 transfer journals. These tests use the local helper. Windows Setup and the operating system’s uninstall process still require a Windows run.
 
 | File | SHA-256 |
 |---|---|
-| [Floppy-Windows-x64.zip](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Windows-x64.zip) | `5e1b31b5174ec39bf68e48d66bec487ca3c6334b9eef4eb4e6bf5aa1761ff5e6` |
-| [Floppy-Setup-x64.exe](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Setup-x64.exe) | `da2e6b153bf578969fed3291715b5d78ab43cb4e43bccd3c6edcbbfb2bbb52ac` |
-| [Floppy-Windows-Source.zip](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Windows-Source.zip) | `0b73c042e28772a53a92ebaa006a645845dc578847df4064636fb1b78292f701` |
+| [Floppy-Windows-x64.zip](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.5/Floppy-Windows-x64.zip) | `125bbb97d18b534299894c4c3ff49640bf1da310c38074c411cb66694c80f778` |
+| [Floppy-Setup-x64.exe](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.5/Floppy-Setup-x64.exe) | `cf2276c8ed633ab5f0046833da32827598af532584ffdd0e517c4ee0dbaa9799` |
+| [Floppy-Windows-Source.zip](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.5/Floppy-Windows-Source.zip) | `2b77cb96a7f1b937292c565047424840088712bd6a891f1fdc33407c4e6fb1d7` |
 
 ## Field release gates
 

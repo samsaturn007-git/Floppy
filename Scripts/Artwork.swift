@@ -1,126 +1,64 @@
 import AppKit
 
+// Compile the supplied light/dark artwork sheet into platform icon sizes.
+// All source rectangles use pixel coordinates from the top left of the sheet.
 let output = URL(fileURLWithPath: CommandLine.arguments[1])
-let rgb = CGColorSpace(name: CGColorSpace.sRGB)!
-func color(_ hex: Int, _ alpha: CGFloat = 1) -> CGColor {
-  CGColor(
-    colorSpace: rgb,
-    components: [
-      CGFloat(hex >> 16) / 255, CGFloat(hex >> 8 & 255) / 255, CGFloat(hex & 255) / 255, alpha,
-    ])!
+let sheet = NSBitmapImageRep(data: try Data(contentsOf: URL(fileURLWithPath: "Docs/Media/Floppy-Brand.png")))!.cgImage!
+precondition(sheet.width == 1700 && sheet.height == 1300)
+func sprite(_ x: Int, _ y: Int, _ w: Int, _ h: Int) -> CGImage {
+  sheet.cropping(to: CGRect(x: x, y: y, width: w, height: h))!
 }
-
-// The folded wing and tail use matching quarter circles on an 18-point grid.
-func bird(in c: CGContext, ink: CGColor, weight: CGFloat) {
-  let wing = CGMutablePath()
-  wing.move(to: CGPoint(x: 1.75, y: 6))
-  wing.addLine(to: CGPoint(x: 6.25, y: 6))
-  wing.addArc(
-    center: CGPoint(x: 6.25, y: 11), radius: 5, startAngle: -.pi / 2, endAngle: 0, clockwise: false)
-  wing.addLine(to: CGPoint(x: 6.75, y: 11))
-  wing.addArc(
-    center: CGPoint(x: 6.75, y: 6), radius: 5, startAngle: .pi / 2, endAngle: .pi, clockwise: false)
-  wing.closeSubpath()
-
-  let body = CGMutablePath()
-  body.move(to: CGPoint(x: 6.75, y: 6))
-  body.addCurve(
-    to: CGPoint(x: 14.4, y: 3.4), control1: CGPoint(x: 7.23, y: 2.17),
-    control2: CGPoint(x: 11.55, y: 0.55))
-  body.addLine(to: CGPoint(x: 16.75, y: 5.75))
-  body.addLine(to: CGPoint(x: 15.25, y: 7.25))
-  body.addLine(to: CGPoint(x: 15.25, y: 8.25))
-  body.addArc(
-    center: CGPoint(x: 7.5, y: 8.25), radius: 7.75, startAngle: 0, endAngle: .pi / 2,
-    clockwise: false)
-  body.addLine(to: CGPoint(x: 1.75, y: 16))
-  body.addArc(
-    center: CGPoint(x: 6.75, y: 16), radius: 5, startAngle: .pi, endAngle: 1.5 * .pi,
-    clockwise: false)
-  c.setLineWidth(weight)
-  c.setLineJoin(.round)
-  c.setStrokeColor(ink)
-  c.addPath(body)
-  c.addPath(wing)
-  c.strokePath()
-  c.setFillColor(ink)
-  c.fillEllipse(in: CGRect(x: 10.5, y: 4.75, width: 1.65, height: 1.65))
+let full = sprite(1230, 130, 220, 220)
+let face = sprite(1230, 400, 90, 90)
+func png(_ image: CGImage) -> Data {
+  NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
 }
-
-func dock(in c: CGContext, size: Int) {
-  // Continuous corners on a 512-point macOS icon canvas.
-  let tile = CGMutablePath()
-  tile.move(to: CGPoint(x: 256, y: 48))
-  var rotation = CGAffineTransform.identity
-  for _ in 0..<4 {
-    tile.addCurve(
-      to: CGPoint(x: 435, y: 77), control1: CGPoint(x: 367, y: 48),
-      control2: CGPoint(x: 403, y: 45), transform: rotation)
-    tile.addCurve(
-      to: CGPoint(x: 464, y: 256), control1: CGPoint(x: 467, y: 109),
-      control2: CGPoint(x: 464, y: 145), transform: rotation)
-    rotation = rotation.concatenating(CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 512, ty: 0))
+func icon(_ size: Int, dock: Bool = false, compact: Bool = false) -> Data {
+  let context = CGContext(data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
+    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+  let inset = dock ? (CGFloat(size) * 0.09).rounded() : 0
+  let frame = CGRect(x: 0, y: 0, width: size, height: size).insetBy(dx: inset, dy: inset)
+  let small = compact || size <= 48
+  let radius = frame.width * (small ? 0.21 : 0.22)
+  let path = CGPath(roundedRect: frame, cornerWidth: radius, cornerHeight: radius, transform: nil)
+  if dock {
+    context.saveGState()
+    context.setShadow(offset: CGSize(width: 0, height: -inset / 8), blur: inset / 3,
+      color: CGColor(gray: 0, alpha: 0.24))
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.addPath(path)
+    context.fillPath()
+    context.restoreGState()
   }
-  tile.closeSubpath()
-  c.saveGState()
-  let scale = CGFloat(size) / 512
-  c.setShadow(offset: CGSize(width: 0, height: -5 * scale), blur: 9 * scale, color: color(0, 0.27))
-  c.addPath(tile)
-  c.setFillColor(color(0x171f1c))
-  c.fillPath()
-  c.restoreGState()
-
-  let colors = [0x0A2321, 0x051312]
-  let ink = 0xFFFFFF
-  c.saveGState()
-  c.addPath(tile)
-  c.clip()
-  c.drawLinearGradient(
-    CGGradient(colorsSpace: rgb, colors: colors.map { color($0) } as CFArray, locations: nil)!,
-    start: CGPoint(x: 256, y: 48), end: CGPoint(x: 256, y: 464), options: [])
-  c.addPath(tile)
-  c.setStrokeColor(color(0xFFFFFF, 0.3))
-  c.setLineWidth(4)
-  c.strokePath()
-  c.restoreGState()
-  let side: CGFloat = size <= 32 ? 332 : 300
-  c.translateBy(x: 256 - side / 2, y: 256 - side / 2)
-  c.scaleBy(x: side / 18, y: side / 18)
-  bird(in: c, ink: color(ink), weight: size <= 32 ? 1.85 : 1.55)
+  context.addPath(path)
+  context.clip()
+  context.interpolationQuality = .high
+  context.draw(small ? face : full, in: frame)
+  return png(context.makeImage()!)
 }
-
-func png(_ size: Int, ink: Int? = nil) -> Data {
-  let c = CGContext(
-    data: nil, width: size, height: size, bitsPerComponent: 8, bytesPerRow: 0,
-    space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
-  c.translateBy(x: 0, y: CGFloat(size))
-  let scale = CGFloat(size) / (ink == nil ? 512 : 18)
-  c.scaleBy(x: scale, y: -scale)
-  if let ink {
-    bird(in: c, ink: color(ink), weight: 1.5)
-  } else {
-    dock(in: c, size: size)
-  }
-  return NSBitmapImageRep(cgImage: c.makeImage()!).representation(using: .png, properties: [:])!
-}
+let manager = FileManager.default
+try manager.createDirectory(at: output.appendingPathComponent("Floppy.iconset"), withIntermediateDirectories: true)
 for n in [16, 32, 128, 256, 512] {
   for scale in [1, 2] {
     let name = "Floppy.iconset/icon_\(n)x\(n)" + (scale == 2 ? "@2x" : "") + ".png"
-    try png(n * scale).write(to: output.appendingPathComponent(name))
+    try icon(n * scale, dock: true).write(to: output.appendingPathComponent(name))
   }
 }
-try png(1024, ink: 0x168274).write(to: output.appendingPathComponent("FloppyBird.png"))
-try png(64, ink: 0xE6F0EB).write(to: output.appendingPathComponent("Reader.png"))
-
-// Keep SwiftPM and the standalone HTML usable without running the release build.
 if CommandLine.arguments.contains("--update") {
-  let bird = URL(fileURLWithPath: "Sources/Floppy/Resources/FloppyBird.png")
-  try Data(contentsOf: output.appendingPathComponent("FloppyBird.png")).write(
-    to: bird, options: .atomic)
+  func write(_ data: Data, _ path: String) throws {
+    try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+  }
+  try write(icon(256), "Windows/artwork/icon.png")
+  for n in [16, 32, 48] { try write(icon(n), "Windows/artwork/icon-\(n).png") }
+  try write(icon(256), "Sources/Floppy/Resources/FloppyBird.png")
+  try write(icon(90, compact: true), "Sources/Floppy/Resources/FloppySmall.png")
+  try write(icon(90, compact: true), "Website/floppy.png")
+  for (name, offset) in [("Light", 0), ("Dark", 650)] {
+    try write(png(sprite(0, offset + 92, 1200, 455)), "Docs/Media/Floppy-\(name).png")
+  }
   let reader = URL(fileURLWithPath: "Companion/Floppy-Recovery.html")
   var html = try String(contentsOf: reader, encoding: .utf8)
-  let embedded = try Data(contentsOf: output.appendingPathComponent("Reader.png"))
-    .base64EncodedString()
+  let embedded = icon(112).base64EncodedString()
   guard let start = html.range(of: #"const markURL=URL.createObjectURL(new Blob([decode(""#),
     let end = html.range(of: #"")],{type:"image/png"}));"#, range: start.upperBound..<html.endIndex)
   else { fatalError("Missing recovery reader mark") }

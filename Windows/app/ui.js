@@ -299,7 +299,17 @@ async function explorerSelection() {
   if (selection.quick) return showShellSelection(selection)
   organizePanel(selection.files, undefined, undefined, selection.folder)
 }
+let releaseStatus = {}
 api.on((m) => {
+  if (m.release) {
+    releaseStatus = m.release
+    if (state && $('aside nav')) {
+      sidebar()
+      icons()
+      if (m.release.available && !m.release.busy) announce('A Floppy update is available.')
+    }
+    return
+  }
   if (m.scanMeter) reportScan(m.scanMeter)
   if (m.comparison && comparison) {
     const r = m.comparison
@@ -404,7 +414,11 @@ function sidebar() {
     '</details>' +
     group('Review', 'Space Map', 'Organize', 'Sharing', 'Recently Deleted') +
     group('Tools', 'Starter', 'Studio', 'PC care', 'Applications', 'Automations', 'Agents') +
-    '</nav><div class="row bottom"><div class="grow">' +
+    '</nav>' +
+    (releaseStatus.label
+      ? btn(releaseStatus.label, () => call('reviewUpdate'), 'download', 'releaseButton', releaseStatus.busy)
+      : '') +
+    '<div class="row bottom"><div class="grow">' +
     item('Settings') +
     '</div>' +
     btn('', help, 'circle-help', 'flat', false, 'Help').replace('class="flat"', 'style="width:28px"') +

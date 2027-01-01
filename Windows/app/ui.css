@@ -265,8 +265,7 @@ aside {
   display: inline-block;
   width: 29px;
   height: 29px;
-  background: var(--green);
-  mask: url(assets/FloppyBird.png) center / contain no-repeat;
+  background: url(assets/FloppySmall.png) center / contain no-repeat;
 }
 #caption .bird {
   width: 20px;
@@ -1947,8 +1946,7 @@ select:focus {
 }
 .scanFolder span::after {
   content: '';
-  background: white;
-  mask: url(assets/FloppyBird.png) center / contain no-repeat;
+  background: url(assets/FloppyBird.png) center / contain no-repeat;
   height: 56%;
   aspect-ratio: 1;
 }
@@ -2088,7 +2086,6 @@ select:focus {
 @media (forced-colors: active) {
   .bird {
     forced-color-adjust: none;
-    background: CanvasText;
   }
   button,
   input,

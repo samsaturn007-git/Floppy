@@ -492,7 +492,29 @@ async function moveReviewed({ id, items, checkSpace }) {
     })
   }
 }
+const updates = require('./updates').controller({
+  app,
+  dialog,
+  Notification: require('electron').Notification,
+  db,
+  settings,
+  notify,
+  show,
+  window: () => window,
+  blocked: () =>
+    quitting ||
+    access.busy() ||
+    drive.active() ||
+    storage.busy() ||
+    studioWorker ||
+    scanSignals.size ||
+    measures.size ||
+    appAbort ||
+    pending.size,
+})
 const actions = {
+  checkUpdates: () => updates.check(true),
+  reviewUpdate: () => updates.review(),
   activation: require('./activation')({ db, safeStorage, config: activationConfig }),
   ...pc.actions,
   reopenBrowser: () => drive.reopenBrowser(),
@@ -1189,15 +1211,13 @@ function trayStatus() {
   const live = settings().trayValue
   if (live === 'RAM') status += ' · RAM ' + Math.round(100 * (1 - os.freemem() / os.totalmem())) + '%'
   else if (live === 'CPU') {
-    const current = os
-      .cpus()
-      .reduce(
-        (v, cpu) => ({
-          idle: v.idle + cpu.times.idle,
-          total: v.total + Object.values(cpu.times).reduce((a, b) => a + b, 0),
-        }),
-        { idle: 0, total: 0 }
-      )
+    const current = os.cpus().reduce(
+      (v, cpu) => ({
+        idle: v.idle + cpu.times.idle,
+        total: v.total + Object.values(cpu.times).reduce((a, b) => a + b, 0),
+      }),
+      { idle: 0, total: 0 }
+    )
     if (lastCpu && current.total > lastCpu.total)
       status +=
         ' · CPU ' +
@@ -1239,7 +1259,7 @@ function desktop() {
     return
   }
   if (tray) return
-  tray = new Tray(p.join(assets, 'icon.png'))
+  tray = new Tray(p.join(assets, 'FloppySmall.png'))
   tray.setToolTip('Floppy')
   trayStatus()
   tray.on('click', () => popup.toggle('tray').catch((e) => notify({ error: e.message })))
@@ -1264,6 +1284,13 @@ function desktop() {
             },
           },
           { type: 'separator' },
+          {
+            label: 'Check for Updates…',
+            click: () => {
+              show()
+              updates.check(true).catch((e) => notify({ error: e.message }))
+            },
+          },
           { label: 'Quit Floppy', click: () => app.quit() },
         ])
     ))
@@ -1300,6 +1327,8 @@ else {
       },
     })
     applyWindowTheme()
+    updates.start()
+    window.webContents.on('did-finish-load', () => notify({ release: updates.status() }))
     nativeTheme.on('updated', applyWindowTheme)
     window.once('closed', () => nativeTheme.off('updated', applyWindowTheme))
     window.webContents.on('did-start-loading', () => {
@@ -1404,15 +1433,20 @@ else {
       }
     }, 60000)
   })
+  let closing = false
   app.on('before-quit', async (e) => {
     if (quitting) return
     e.preventDefault()
+    if (closing) return
     if (access.busy() || drive.active() || storage.busy() || studioWorker) {
+      updates.cancel()
       show('Cloud Drive')
       notify({ error: 'Finish or stop the active cloud operation before quitting.' })
       return
     }
+    closing = true
     try {
+      if (updates.pending() && pending.size) throw Error('Finish active work before updating.')
       if (
         pending.size &&
         dialog.showMessageBoxSync(window, {
@@ -1424,6 +1458,7 @@ else {
         return
       if (drive.mounted()) await drive.eject()
       await drive.nativeRoot.close()
+      await updates.launch()
       popup?.dismiss()
       pc.close()
       quitting = true
@@ -1431,6 +1466,9 @@ else {
     } catch (err) {
       show('Cloud Drive')
       notify({ error: err.message })
+    } finally {
+      closing = false
+      if (!quitting) updates.cancel()
     }
   })
 }

@@ -43,13 +43,7 @@ func draw() {
     attributed.draw(at: CGPoint(x: (size.width - attributed.size().width) / 2, y: y))
   }
   let logo = NSRect(x: 316, y: 349, width: 48, height: 48)
-  let tint = NSImage(size: logo.size, flipped: false) { rect in
-    mark.draw(in: rect)
-    ink(0x78ffc4).setFill()
-    rect.fill(using: .sourceIn)
-    return true
-  }
-  tint.draw(in: logo)
+  mark.draw(in: logo)
   label("Install Floppy", y: 299, font: .systemFont(ofSize: 34, weight: .bold), color: .white)
   label("Drag Floppy into the Applications folder.", y: 271,
         font: .systemFont(ofSize: 16, weight: .medium), color: ink(0xc1e6da))

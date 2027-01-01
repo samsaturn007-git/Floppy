@@ -557,6 +557,7 @@ struct Preferences: View {
         }
       }
     case .diagnostics:
+      UpdateSettings()
       Section("Diagnostics · local only") {
         let text =
           "Floppy \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "development") experimental · macOS \(ProcessInfo.processInfo.operatingSystemVersionString) · \(m.drives.count) locations · \(m.receipts.count) receipts · \(m.pending.count) pending"
@@ -616,7 +617,7 @@ struct Help: View {
     "Navigation — Use View to open any page or connected location. Press ⌃⌘S to show or hide the sidebar. In Edit, use ⌥⌘Z to undo the last file move. Use ⌘Z to undo typing.",
     "Find a file — Select Choose Folder in Overview (⌘O). Press ⌘F and enter a name, path, date or type. Add >100 for files larger than 100 MB. Press Space to preview a selected file.",
     "Cloud Drive — Choose Add Account to mount Google Drive or another provider in Finder. Save inside an account folder. Apps running as you can access mounted files. Edits and deletions affect your provider.",
-    "Menu bar — Open the bird icon and choose This Mac for system readings. Use Pause to read at your own pace. Choose Menu Bar Settings to set the opening tab, gauges, refresh rate and optional reading beside the icon.",
+    "Menu bar — Open the Floppy icon and choose This Mac for system readings. Use Pause to read at your own pace. Choose Menu Bar Settings to set the opening tab, gauges, refresh rate and optional reading beside the icon.",
     "Finder drive — Choose Cloud Drive → Rename to name the volume. Drag its name under Finder & Spotlight to Finder Favorites. Choose an account to open by default.",
     "Cloud saves — Check the upload queue in Overview or the menu bar. Refresh Drive checks for changes and retries failed uploads. Use Unsent copies → Save As to keep a complete cached edit. Wait for pending saves before ejecting.",
     "Video and Spotlight — In Cloud Drive, choose Play Movie to stream or Edit Movie to trim a new clip. Enable Spotlight for filename search and updates every three hours.",

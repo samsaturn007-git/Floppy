@@ -2,11 +2,11 @@
 
 [Milestone plan](PRD-Mac.md#delivery-milestones) · [Local implementation record](Mac-Implementation.md) · [Review packet, provider approvals, rollback and participant script](Mac-M9-Review.md)
 
-**Floppy 1.5.0 RC2 · Build 38 · macOS 26.2 or later.** This universal Mac candidate is for review. It uses ad hoc signing, lacks Apple notarization and omits the Google sign-in client. Use a separate macOS user and disposable files. A normal launch shares build 35's bundle identifier, profile and permissions. Avoid running two copies on one profile.
+**Floppy 1.5.0 RC3 · Build 39 · macOS 26.2 or later.** This universal Mac candidate is for review. It uses ad hoc signing, lacks Apple notarization and includes Google Drive sign-in and signed update checks. See the [update guide](Updates.md). Use a separate macOS user and disposable files. A normal launch shares build 35's bundle identifier, profile and permissions. Avoid running two copies on one profile.
 
 Start with [Make room](Mac-M3.md#try-the-planner), [Find and Quick Actions](Mac-M5.md#try-it-without-an-account) or the local preview below. Review earlier cleanup schedules after upgrading. Only verified Go build outputs can move to Trash automatically. App caches and npm projects are preview only.
 
-The [previous audit](Mac-M0-M9-Audit.md) and local evidence below describe the 1.4.0 build 36 rehearsal. Build 38 requires its own [field and independent reviews](Mac-M9-Review.md).
+The [previous audit](Mac-M0-M9-Audit.md) and local evidence below describe the 1.4.0 build 36 rehearsal. Build 39 requires its own [field and independent reviews](Mac-M9-Review.md).
 
 ## Try the preview
 

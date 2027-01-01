@@ -42,7 +42,7 @@ if (client) {
     throw Error('Expected Google desktop application credentials.')
   fs.writeFileSync(dir + 'GoogleDesktop.json', JSON.stringify({ installed: { client_id, client_secret } }))
 }
-fs.writeFileSync(dir + 'Floppy.ico', await pngToIco('artwork/icon.png'))
+fs.writeFileSync(dir + 'Floppy.ico', await pngToIco(['artwork/icon-16.png', 'artwork/icon-32.png', 'artwork/icon-48.png', 'artwork/icon.png']))
 // Only the pinned x64 native library is required by the packaged worker.
 for (const file of [
   'index.js',

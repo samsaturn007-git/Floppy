@@ -152,7 +152,7 @@ struct DesktopOptions: View {
       Label("Show Floppy in", systemImage: "menubar.rectangle")
     }
     Text(presence.mode == .menu
-         ? "Floppy starts in the menu bar. Click the bird to reopen the window or quit."
+         ? "Floppy starts in the menu bar. Click the Floppy icon to reopen the window or quit."
          : "Closing the window keeps Floppy running. Choose Move to Menu Bar from the Dock to hide both the window and Dock icon.")
       .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     Toggle(

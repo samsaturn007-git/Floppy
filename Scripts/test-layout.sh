@@ -7,7 +7,7 @@ work=$(mktemp -d "$PWD/.build/layout.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 fixture="$work/LayoutChecks.app/Contents"
 mkdir -p "$fixture"/{MacOS,Resources}
-cp Sources/Floppy/Resources/*.jpg Sources/Floppy/Resources/{FloppyBird.png,GoogleLight.png,GoogleDark.png,Microsoft.svg} Companion/Floppy-Recovery.html "$fixture/Resources/"
+cp Sources/Floppy/Resources/*.jpg Sources/Floppy/Resources/{FloppyBird.png,FloppySmall.png,UpdateKey.txt,GoogleLight.png,GoogleDark.png,Microsoft.svg} Companion/Floppy-Recovery.html "$fixture/Resources/"
 # Keep the link inputs stable during the standalone UI compilation.
 cp "$bin"/{Core,ReleaseRead}.o "$work/"
 xcrun swiftc -j "${FLOPPY_BUILD_JOBS:-3}" -swift-version 5 -package-name floppy -module-name Floppy -D LAYOUT_CHECKS \

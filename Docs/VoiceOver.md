@@ -4,6 +4,10 @@
 
 The guide opens in a search field. Type a task such as “duplicates”, “battery” or “PDF”. Pause briefly to hear how many features match and which one comes first. Return opens the first match. To choose another, move through the results by button. Clear the search to browse all four headings. Escape closes the guide.
 
+## Install an update
+
+Choose **Floppy → Check for Updates**. When an update is available, VoiceOver announces it. Choose **Update and Restart** to verify and install the download, or **Later** to keep working. The **Update available** button stays in the sidebar. Automatic checks can be turned off in **Settings → Diagnostics**.
+
 ## Open Settings
 
 Press **Command Comma** or choose **Settings** in the sidebar. Settings opens in the same window. In **Settings sections**, press **VO-Space** on Appearance, Desktop, Menu Bar, Files, Storage, Privacy or Diagnostics. The selected section is announced. Choose **Done** or press **Command Left Bracket** to return to your previous page.
@@ -110,7 +114,7 @@ Use **Menu Bar Settings** to change the opening tab, update interval or reading 
 
 ### Connect Google Drive
 
-These steps require a build with the Google desktop client. The public Mac 1.5.0 RC2 package cannot add new Google Drive accounts.
+Mac 1.5.0 RC3 includes Google Drive sign-in. You can also use Floppy without connecting a cloud account.
 
 1. Press **Command Shift K**, type **Cloud Drive**, and press **Return**.
 2. Use **VO-Space** on **Add Account**, then on **Sign in with Google**.

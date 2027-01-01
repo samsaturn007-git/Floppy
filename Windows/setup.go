@@ -11,8 +11,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
+	"time"
 	"unsafe"
 )
 
@@ -85,6 +87,44 @@ func replace(stage, dest, backup string) error {
 	return nil
 }
 
+// In-app updates wait for the exact Floppy process that launched Setup. No
+// destination is accepted over IPC or on the command line.
+func waitForFloppy(arg string) error {
+	pid, err := strconv.Atoi(arg)
+	if err != nil || pid <= 0 || pid != os.Getppid() {
+		return errors.New("Start the update from Floppy.")
+	}
+	handle, err := syscall.OpenProcess(syscall.SYNCHRONIZE|0x1000, false, uint32(pid))
+	if err != nil {
+		return err
+	}
+	defer syscall.CloseHandle(handle)
+	name := make([]uint16, 32768)
+	n := uint32(len(name))
+	ok, _, _ := syscall.NewLazyDLL("kernel32.dll").NewProc("QueryFullProcessImageNameW").Call(
+		uintptr(handle), 0, uintptr(unsafe.Pointer(&name[0])), uintptr(unsafe.Pointer(&n)))
+	exe := syscall.UTF16ToString(name)
+	if ok == 0 || !strings.EqualFold(filepath.Base(exe), "Floppy.exe") || !owned(filepath.Dir(exe)) {
+		return errors.New("Could not confirm the running Floppy application.")
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ready := filepath.Join(filepath.Dir(self), "ready")
+	f, err := os.OpenFile(ready, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	f.Close()
+	defer os.Remove(ready)
+	result, err := syscall.WaitForSingleObject(handle, 60000)
+	if err != nil || result != syscall.WAIT_OBJECT_0 {
+		return errors.New("Floppy did not close. No files were replaced.")
+	}
+	return nil
+}
+
 func install() error {
 	local := os.Getenv("LOCALAPPDATA")
 	if !filepath.IsAbs(local) {
@@ -94,7 +134,14 @@ func install() error {
 	dest := filepath.Join(parent, "Floppy")
 	prior := dest + ".previous"
 	mode := "install"
-	if len(os.Args) == 2 {
+	if len(os.Args) == 3 && os.Args[1] == "--update" {
+		if err := waitForFloppy(os.Args[2]); err != nil {
+			return err
+		}
+		mode = "--update"
+	} else if len(os.Args) > 2 {
+		return errors.New("Unexpected Setup arguments.")
+	} else if len(os.Args) == 2 {
 		mode = os.Args[1]
 	}
 	_, err := os.Lstat(dest)
@@ -109,6 +156,10 @@ func install() error {
 		return errors.New("Quit Floppy, its drive and recovery tools first.")
 	}
 	switch mode {
+	case "--update":
+		if len(os.Args) != 3 {
+			return errors.New("Start the update from Floppy.")
+		}
 	case "--uninstall":
 		if !exists {
 			return errors.New("No installed Floppy application.")
@@ -182,6 +233,13 @@ func install() error {
 		return errors.New("Incomplete installation stage.")
 	}
 	if exists {
+		// Preserve every previous installation across repeated updates. Keep
+		// the most recent backup at the stable path used by --rollback.
+		if owned(prior) {
+			if err = os.Rename(prior, prior+"-"+strconv.FormatInt(time.Now().UnixNano(), 10)); err != nil {
+				return err
+			}
+		}
 		err = replace(stage, dest, prior)
 	} else {
 		err = os.Rename(stage, dest)
@@ -195,7 +253,15 @@ func install() error {
 	}
 	cmd := exec.Command(exe)
 	cmd.Dir = dest
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		if exists && owned(prior) {
+			if restore := replace(prior, dest, dest+".failed-"+strconv.FormatInt(time.Now().UnixNano(), 10)); restore == nil {
+				return errors.New("Floppy could not start. The previous installation has been restored.")
+			}
+		}
+		return err
+	}
+	return nil
 }
 func main() {
 	if err := install(); err != nil {

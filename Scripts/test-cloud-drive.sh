@@ -35,7 +35,8 @@ elif [[ ${1:-} == --packaged ]]; then
         xcrun lipo "$helper" -thin x86_64 -output "$work/rclone-intel"
         helper="$work/rclone-intel"
         codesign --verify --strict "$helper"
-    else
+    elif [[ ${2:-} != --google-sign-in ]]; then
+        # Auth-only checks use loopback and do not require Spotlight indexing.
         "$app/Contents/MacOS/Floppy" --check-cloud-search
     fi
     # Keep live tests opt-in and pass the actual bundled helper to the read-only test.

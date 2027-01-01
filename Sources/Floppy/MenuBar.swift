@@ -3,26 +3,18 @@ import Core
 import SwiftUI
 
 enum MenuMark {
-  static let template: NSImage = {
-    let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { bounds in
-      guard let context = NSGraphicsContext.current?.cgContext,
-        let mask = Mascot.artwork.cgImage(forProposedRect: nil, context: nil, hints: nil)
-      else { return false }
-      context.interpolationQuality = .high
-      context.clip(to: bounds, mask: mask)
-      context.setFillColor(NSColor.black.cgColor)
-      context.fill(bounds)
-      return true
-    }
-    image.isTemplate = true
+  static let icon: NSImage = {
+    let image = Mascot.small.copy() as! NSImage
+    image.size = NSSize(width: 18, height: 18)
+    image.isTemplate = false
     return image
   }()
 }
 
 struct MenuBarIcon: View {
   var body: some View {
-    Image(nsImage: MenuMark.template)
-      .renderingMode(.template)
+    Image(nsImage: MenuMark.icon)
+      .renderingMode(.original)
       .accessibilityLabel("Floppy")
   }
 }
@@ -258,9 +250,7 @@ struct Tray: View {
   private var header: some View {
     Button { show() } label: {
       HStack(spacing: 12) {
-        Mascot(size: 34).foregroundStyle(.white)
-          .frame(width: 49, height: 49).background(FloppyStyle.colors.gradient, in: RoundedRectangle(cornerRadius: 15))
-          .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(.white.opacity(0.3)))
+        Mascot(size: 49)
           .shadow(color: FloppyStyle.accent.opacity(0.2), radius: 5, y: 2)
         VStack(alignment: .leading, spacing: 5) {
           HStack(alignment: .firstTextBaseline) {
@@ -308,6 +298,7 @@ struct Tray: View {
           tabScroll.scrollTo(edge: .top)
           AccessibilityNotification.Announcement(tab.rawValue + (tab == .activity ? ". \(pending) pending." : "")).post()
         }
+      UpdateNotice()
       Divider()
       HStack {
         Button {

@@ -23,7 +23,7 @@ app="$destination/Floppy.app"
 mkdir -p "$app/Contents/"{Resources,MacOS} .build/art/Floppy.iconset
 swift Scripts/Artwork.swift .build/art
 iconutil -c icns .build/art/Floppy.iconset
-cp .build/art/Floppy.icns Sources/Floppy/Resources/*.jpg Sources/Floppy/Resources/{FloppyBird.png,Notices.txt,GoogleLight.png,GoogleDark.png,Microsoft.svg} "$app/Contents/Resources/"
+cp .build/art/Floppy.icns Sources/Floppy/Resources/*.jpg Sources/Floppy/Resources/{FloppyBird.png,FloppySmall.png,UpdateKey.txt,Notices.txt,GoogleLight.png,GoogleDark.png,Microsoft.svg} "$app/Contents/Resources/"
 if [[ ${FLOPPY_UNIVERSAL:-0} == 1 ]]; then
     case "$(uname -m)" in
         arm64) other=x86_64; goarch=amd64 ;;

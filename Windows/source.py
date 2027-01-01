@@ -11,7 +11,7 @@ for pattern in [
     "Windows/app/*.js", "Windows/app/*.css", "Windows/app/*.html", "Windows/app/*.ps1",
     "Windows/tests/*.js", "Windows/tests/*.py", "Windows/tests/helper/*.go", "Windows/tests/*.ps1", "Windows/tests/*.swift", "Windows/tests/*.sh",
     "Windows/tests/sample.pdf", "Windows/tests/sample.png", "Windows/tests/video.webm",
-    "Windows/artwork/icon.png", "Companion/Floppy-Recovery.html",
+    "Windows/artwork/icon*.png", "Sources/Floppy/Resources/UpdateKey.txt", "Scripts/sign-update.mjs", "Companion/Floppy-Recovery.html",
     "Companion/Floppy-Tabs/manifest.json", "Companion/Floppy-Tabs/popup.*",
     "Sources/Floppy/Resources/Notices.txt", "Sources/Floppy/Resources/*.jpg", "Sources/Floppy/Resources/*.png", "Sources/Floppy/Resources/*.svg",
     "Scripts/Archive/**/*.go", "Scripts/Archive/*.patch", "Scripts/cloud-*.go",

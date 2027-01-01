@@ -48,3 +48,4 @@ ditto -x -k "$tmp/Floppy-Mac.zip" "$tmp/unpacked"
 codesign --verify --deep --strict "$tmp/unpacked/Floppy.app"
 mv "$tmp"/*.zip "$destination/"
 (cd "$destination" && shasum -a 256 Floppy-{Mac,Source,Recovery}.zip > Archives.sha256)
+node Scripts/sign-update.mjs mac "$destination" --if-configured

@@ -33,8 +33,7 @@ strong::before {
   content: '';
   width: 22px;
   height: 22px;
-  mask: url(assets/FloppyBird.png) center / contain no-repeat;
-  background: var(--green);
+  background: url(assets/FloppySmall.png) center / contain no-repeat;
 }
 small,
 span {

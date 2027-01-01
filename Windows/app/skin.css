@@ -297,3 +297,11 @@ footer {
 main[data-page='Settings'] .card {
   border-radius: 15px;
 }
+
+aside .releaseButton {
+  margin: 6px 10px;
+  color: var(--green);
+  background: var(--soft);
+  border: 1px solid var(--edge);
+  flex-shrink: 0;
+}

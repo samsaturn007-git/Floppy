@@ -45,7 +45,7 @@ with zipfile.ZipFile(archive) as z:
     assert package["windowsVersion"] == ET.parse("native/AppxManifest.xml").find("{*}Identity").get("Version")
     assert package["version"] == json.loads(Path("package-lock.json").read_text())["version"]
     pe(z.read(prefix + "app/assets/koffi/build/koffi/win32_x64/koffi.node"))
-    for asset in ("qpdf.js", "qpdf-LICENSE", "documents.cjs", "mailbox.cjs", "fonts.cjs", "Additional-notices.txt"):
+    for asset in ("UpdateKey.txt", "FloppySmall.png", "qpdf.js", "qpdf-LICENSE", "documents.cjs", "mailbox.cjs", "fonts.cjs", "Additional-notices.txt"):
         assert z.getinfo(prefix + "app/assets/" + asset).file_size > 0, asset
     for script in ("latin", "latin-ext", "greek", "greek-ext", "cyrillic", "cyrillic-ext", "vietnamese", "devanagari"):
         assert z.read(prefix + "app/assets/Noto-" + script + ".woff")[:4] == b"wOFF"
@@ -64,7 +64,8 @@ with zipfile.ZipFile(archive) as z:
 with zipfile.ZipFile(dist / "Floppy-Windows-Source.zip") as z:
     assert z.testzip() is None
     assert not any(name.endswith('/GoogleDesktop.json') for name in z.namelist())
-    for name in ("Windows/app/appearance.js", "Windows/app/skin.css", "Windows/app/insights.js",
+    for name in ("Windows/app/updates.js", "Windows/tests/updates.test.js", "Scripts/sign-update.mjs",
+                 "Sources/Floppy/Resources/UpdateKey.txt", "Windows/app/appearance.js", "Windows/app/skin.css", "Windows/app/insights.js",
                  "Windows/app/explore.js", "Windows/app/snapshots.js", "Windows/app/free-space.js",
                  "Windows/app/popup.js", "Windows/app/popup-preload.js", "Windows/app/popup-ui.js",
                  "Windows/app/popup.html", "Windows/app/popup.css", "Windows/tests/parity.js",

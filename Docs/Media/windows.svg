@@ -1,16 +1,13 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 227" width="1000" height="227" role="img" aria-labelledby="title">
-  <title id="title">Download Floppy for Windows, 1.1.0 RC4, x64 EXE</title>
-  <defs>
-    <linearGradient id="blue" x2="1" y2="1">
-      <stop stop-color="#112c4f"/>
-      <stop offset="1" stop-color="#254b79"/>
-    </linearGradient>
-  </defs>
-  <rect width="1000" height="227" rx="46" fill="url(#blue)"/>
-  <path fill="#afdbff" d="M76 64h46v46H76zM128 64h46v46h-46zM76 116h46v46H76zM128 116h46v46h-46z"/>
-  <g font-family="Helvetica Neue, Helvetica, Arial, sans-serif">
-    <text x="242" y="106" fill="white" font-size="50" font-weight="700">Download for Windows</text>
-    <text x="242" y="164" fill="#afdbff" font-size="36" font-weight="600">1.1.0 RC4 &#160; · &#160; x64 EXE</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 660 144" width="660" height="144" role="img" aria-label="Download for Windows, 1.1.0 RC5, x64 EXE">
+  <rect x="1" y="1" width="658" height="142" rx="36" fill="#fff3dc" stroke="#dac8a5" stroke-width="2"/>
+  <g fill="#004733">
+    <rect x="50" y="39" width="30" height="30" rx="3"/>
+    <rect x="86" y="39" width="30" height="30" rx="3"/>
+    <rect x="50" y="75" width="30" height="30" rx="3"/>
+    <rect x="86" y="75" width="30" height="30" rx="3"/>
   </g>
-  <path fill="none" stroke="#afdbff" stroke-linecap="round" stroke-linejoin="round" stroke-width="7" d="M906 78v54m-22-22 22 22 22-22m-54 40h64"/>
+  <g font-family="Helvetica Neue,Helvetica,Arial,sans-serif">
+    <text x="151" y="69" fill="#004733" font-size="40" font-weight="700">Download for Windows</text>
+    <text x="152" y="107" fill="#425e51" font-size="27" font-weight="500">1.1.0 RC5 &#160;·&#160; x64 EXE</text>
+  </g>
 </svg>

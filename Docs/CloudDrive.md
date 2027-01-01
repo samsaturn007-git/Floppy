@@ -109,7 +109,7 @@ In two one-minute observations the installed helper wrote 16 KiB to local disk i
 
 ## Games and projects
 
-Open **Cloud Drive → Workspaces**. The bird menu also shows **Workspaces** after your first addition.
+Open **Cloud Drive → Workspaces**. The Floppy menu also shows **Workspaces** after your first addition.
 
 ### Run from Cloud
 

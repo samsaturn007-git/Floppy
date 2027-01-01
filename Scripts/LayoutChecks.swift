@@ -231,30 +231,25 @@ enum LayoutChecks {
       }
     }
     try check(
-      MenuMark.template.isTemplate && MenuMark.template.size == NSSize(width: 18, height: 18),
-      "Missing menu bar template")
+      !MenuMark.icon.isTemplate && MenuMark.icon.size == NSSize(width: 18, height: 18),
+      "Missing menu bar icon")
     for scheme in [ColorScheme.light, .dark] {
       let renderer = ImageRenderer(content: MenuBarIcon().environment(\.colorScheme, scheme))
       renderer.scale = 2
       guard let image = renderer.cgImage else { throw Problem("Could not render menu bar icon") }
       let bitmap = NSBitmapImageRep(cgImage: image)
-      var visible = 0
+      var visible = 0, green = 0, cream = 0
       for y in 0..<bitmap.pixelsHigh {
         for x in 0..<bitmap.pixelsWide {
           guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB),
-            pixel.alphaComponent > 0.5
-          else { continue }
-          try check(
-            abs(pixel.redComponent - pixel.greenComponent) < 0.02
-              && abs(pixel.greenComponent - pixel.blueComponent) < 0.02
-              && (scheme == .dark ? pixel.greenComponent > 0.7 : pixel.greenComponent < 0.3),
-            "Menu bar icon must stay monochrome and adapt to \(scheme)")
+            pixel.alphaComponent > 0.5 else { continue }
           visible += 1
+          if pixel.greenComponent - pixel.redComponent > 0.15 { green += 1 }
+          if pixel.redComponent > 0.92 && pixel.greenComponent > 0.87 { cream += 1 }
         }
       }
-      try check(
-        visible > 0 && visible < bitmap.pixelsWide * bitmap.pixelsHigh / 2,
-        "Missing menu bar outline or transparency")
+      try check(visible < bitmap.pixelsHigh * bitmap.pixelsWide && green > 20 && cream > 20,
+                "Floppy icon lost its rounded corners or colors in \(scheme)")
     }
     let features = FeatureGuide.sections.flatMap(\.entries)
     try check(Set(features.map(\.id)).count == features.count &&

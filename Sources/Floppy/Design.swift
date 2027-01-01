@@ -450,16 +450,18 @@ extension Color {
 
 struct Mascot: View {
   // The packaged app embeds the PNG directly. SwiftPM provides a resource bundle for swift run.
-  static let artwork: NSImage = {
-    var url = Bundle.main.url(forResource: "FloppyBird", withExtension: "png")
+  static let artwork = loadMark("FloppyBird")
+  static let small = loadMark("FloppySmall")
+  private static func loadMark(_ name: String) -> NSImage {
+    var url = Bundle.main.url(forResource: name, withExtension: "png")
     #if SWIFT_PACKAGE
-      if url == nil { url = Bundle.module.url(forResource: "FloppyBird", withExtension: "png") }
+      if url == nil { url = Bundle.module.url(forResource: name, withExtension: "png") }
     #endif
     return url.flatMap(NSImage.init(contentsOf:)) ?? NSApp.applicationIconImage
-  }()
+  }
   let size: CGFloat
   var body: some View {
-    Image(nsImage: Self.artwork).renderingMode(.template)
+    Image(nsImage: size < 32 ? Self.small : Self.artwork).renderingMode(.original)
       .resizable().interpolation(.high).scaledToFit().frame(width: size, height: size)
       .foregroundStyle(.primary)
       .accessibilityHidden(true)

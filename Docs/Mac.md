@@ -1,4 +1,4 @@
-<img src="../Sources/Floppy/Resources/FloppyBird.png" width="108" alt="Floppy bird outline">
+<img src="../Sources/Floppy/Resources/FloppyBird.png" width="108" alt="Floppy on a broom with a yellow satchel">
 
 # Floppy for Mac · 1.4.0
 
@@ -8,7 +8,7 @@ Use Google Drive, Dropbox, OneDrive, Box, Nextcloud and WebDAV as a writable dri
 
 The app has an ad hoc signature and lacks Apple notarization. Google verification and Dropbox production review are pending. Keep independent backups. Use test data first. Vault imports always keep the original. Read [compatibility and testing](#compatibility-and-testing) before using the app with important files.
 
-> **[Mac 1.5.0 RC2 · build 38](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.5.0-mac-rc.2)** · This universal prerelease is ad hoc signed, lacks Apple notarization and cannot add new Google Drive accounts. [Download the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.2/Floppy-1.5.0.dmg) · [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.2/Floppy-1.5.0.dmg.sha256)
+> **[Mac 1.5.0 RC3 · build 39](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.5.0-mac-rc.3)** · This universal prerelease is ad hoc signed, lacks Apple notarization and includes Google Drive sign-in and in-app updates. [Download the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.3/Floppy-1.5.0.dmg) · [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.3/Floppy-1.5.0.dmg.sha256)
 
 > For [M9 Release Pilot](Mac-M9.md), [M8 Desktop Utilities and privacy](Mac-M8.md), [M7 System Tools and revised cleanup rules](Mac-M7.md), [offline media and document tools](Mac-M6.md), the new five-section sidebar, Quick Actions, Similar Media and transfer recovery, see the [Mac implementation and test record](Mac-Implementation.md). Unless otherwise specified, this guide describes stable build 35.
 
@@ -152,7 +152,7 @@ Open **Cloud Drive → Workspaces** to play a Mac game from an external SSD, clo
 
 ## New in 1.1.0
 
-- Right-click the Dock icon and choose **Move to Menu Bar**. The window and Dock icon disappear. Transfers, scheduled work and Cloud Drive stay active. Click the bird, then click the Floppy heading to reopen the window. **Show in Dock** restores the icon. **Quit Floppy** checks for active work and exits.
+- Right-click the Dock icon and choose **Move to Menu Bar**. The window and Dock icon disappear. Transfers, scheduled work and Cloud Drive stay active. Click the Floppy icon, then click the Floppy heading to reopen the window. **Show in Dock** restores the icon. **Quit Floppy** checks for active work and exits.
 - **Settings → Desktop → Show Floppy in** offers **Dock and Menu Bar**, **Menu Bar Only** and **Dock Only**. Menu Bar Only starts without opening the workspace. Click the menu bar bird and choose the Floppy heading, or reopen the running app from Finder to show its window. Turn on **Launch at login** to start this way each time you sign in.
 - **Cloud Drive → Rename** sets the Finder volume name. Close open files and wait for pending uploads before renaming a mounted drive. Choose **Use Default** to return to Floppy. The old `<` server entry disappears after ejecting the previous version’s mount. **Finder & Spotlight** can manage a named favorite and a Desktop alias. Use **Restore Shortcuts** to repair them.
 - **Finder & Spotlight** lets you open a preferred account or the drive root, and choose whether a manual mount opens Finder. **Local cache** offers 1, 3, 7, 14 or 30 days of retention for unused copies. Eject before adjusting it. [Cloud Drive details](CloudDrive.md#everyday-use)
@@ -287,6 +287,6 @@ Before uninstalling, disable launch at login, revoke clients, finish pending cop
 
 ## Artwork and credits
 
-The [bird drawing](../Scripts/Artwork.swift) supplies the icon for the Mac app and offline reader. [CanvasArtwork.swift](../Sources/Floppy/CanvasArtwork.swift) draws the planet, clouds, prism, and ribbons. The other [workspace illustrations](../Sources/Floppy/Scenery.swift) are locally bundled, AI-generated landscapes.
+The [Floppy brand sheet](Media/Floppy-Brand.png) supplies the app icons, wordmarks and offline reader artwork via [Artwork.swift](../Scripts/Artwork.swift). [CanvasArtwork.swift](../Sources/Floppy/CanvasArtwork.swift) draws the planet, clouds, prism, and ribbons. The other [workspace illustrations](../Sources/Floppy/Scenery.swift) are locally bundled, AI-generated landscapes.
 
 The tab controls adapt [Liquid Glass UI](https://liquidglass.onemorethink.dev/). Search highlighting and relative times adapt [SwiftPieces](https://swiftpieces.com/). See the [third-party notices](../Sources/Floppy/Resources/Notices.txt) included in the app.

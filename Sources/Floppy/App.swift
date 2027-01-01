@@ -12,6 +12,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
   @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
     let m = Model.shared
+    MacUpdates.shared.start()
     m.scanDecision = { scans in
       let alert = NSAlert()
       alert.messageText = "Keep scanning after leaving?"
@@ -145,6 +146,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
   @MainActor func applicationShouldTerminate(_ sender: NSApplication)
     -> NSApplication.TerminateReply
   {
+    defer { MacUpdates.shared.cancelRestart() }
     if SharePanel.needsAttention {
       let alert = NSAlert()
       alert.messageText = "Finish sharing before quitting"
@@ -171,6 +173,7 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     let mounted = CloudHub.shared.connected
     guard CloudHub.shared.prepareQuit() else { return .terminateCancel }
+    guard MacUpdates.shared.finishIfNeeded() else { return .terminateCancel }
     model.scanDecision = nil
     if model.activeFileScan { model.abortFileScan() }
     if model.comparingManually { model.cancel() }
@@ -297,6 +300,9 @@ private struct WorkspaceCommands: Commands {
   private var locked: Bool { unavailable || m.busy != nil }
 
   var body: some Commands {
+    CommandGroup(after: .appInfo) {
+      Button("Check for Updates…") { MacUpdates.shared.check() }
+    }
     CommandGroup(replacing: .appSettings) {
       Button("Settings…", systemImage: "gearshape") {
         m.activateWorkspace()
@@ -551,9 +557,7 @@ private struct FloppySidebar: View {
         ScrollView {
           VStack(alignment: .leading, spacing: compact ? 0 : 1) {
             HStack(spacing: 7) {
-              Mascot(size: 24).foregroundStyle(.white).frame(width: 34, height: 34)
-                .background(FloppyStyle.colors.gradient, in: RoundedRectangle(cornerRadius: 10))
-                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.21)))
+              Mascot(size: 34)
                 .shadow(color: FloppyStyle.accent.opacity(0.21), radius: 4, y: 2)
               Text("Floppy").font(.system(size: 21, weight: .bold, design: .rounded)).tracking(-0.6)
                 .foregroundStyle(FloppyStyle.ink)
@@ -616,6 +620,7 @@ private struct FloppySidebar: View {
             if let target = activeRoute { proxy.scrollTo(target) }
           }
       }
+      UpdateNotice()
       Divider().padding(.horizontal, 14)
       HStack(spacing: 2) {
         Button { m.route = .page(.deleted) } label: {

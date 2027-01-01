@@ -29,6 +29,15 @@ hashes in the locked package. The build brands the executables, creates the
 portable ZIP, embeds that ZIP in a per-user installer, and writes the
 artifacts and SHA256SUMS to dist/Windows at the repository root.
 
+For automatic updates, increment both version fields, keep the lockfile and
+Explorer manifest in sync, and build with the private Ed25519 key outside
+the checkout. Set FLOPPY_UPDATE_KEY to its PEM path. The default is
+`~/Library/Application Support/Floppy Developer/UpdateSigning.pem`.
+The build emits Floppy-Update.json when the key is available. Attach it
+alongside Floppy-Setup-x64.exe on the corresponding published GitHub release
+(e.g. v1.1.0-windows-rc.5). The update client checks the pinned key, version,
+file size and SHA-256 before running the per-user installer.
+
 For an Authenticode build, install osslsigncode and supply FLOPPY_SIGN_PFX,
 FLOPPY_SIGN_PASSWORD_FILE and FLOPPY_TIMESTAMP_URL in the private release
 environment. Keep the certificate and password file outside the checkout.

@@ -1,4 +1,4 @@
-# Floppy for Windows x64 · 1.1.0-rc.4
+# Floppy for Windows x64 · 1.1.0-rc.5
 
 Use Floppy-Setup-x64.exe for a per-user installation or extract the entire
 Floppy-Windows-x64.zip and open Floppy.exe in its folder. Keep the other
@@ -125,10 +125,8 @@ Explorer selection controls. It omits the signed extension.
 
 ## Cloud Drive and recovery
 
-The public RC4 package omits the Google desktop client, so it cannot add
-new Google Drive accounts. Existing connections are unchanged.
-
-Choose **Add Account** and a provider. In builds configured for Google Drive, confirm the
+RC5 includes the Google desktop registration. Open **Cloud Drive → Add Account**
+and select **Google Drive**. Confirm the
 account name and review full Drive access in your browser. You can reopen
 the browser or cancel during sign-in. After connecting, use **Accounts**
 to manage providers, **Local storage** for cache and offline copies,
@@ -400,10 +398,19 @@ receipts and any exported reports in place. Nothing is sent to Floppy.
 
 ## Updating or removing the installed app
 
-Finish transfers, export pending edits, eject and quit before changing the
-installation. Run the installer again to stage an update. The old program
-folder is saved as %LOCALAPPDATA%\Programs\Floppy.previous. Back it up
-elsewhere before another update. Do not share a data folder between
+Floppy checks GitHub on launch and every six hours while running. Choose
+**Update available** or **Settings → Diagnostics → Check for Updates**.
+You can turn off automatic checks there. Windows notifications can also
+open the update prompt. Choosing **Later** leaves the current app untouched.
+
+Finish transfers, export pending edits and eject mounted drives. Choose
+**Update and restart** to download the installer and verify its size,
+SHA-256 digest and Floppy release signature. Setup waits for the app to exit
+and restarts the per-user installation. Updating from a portable folder
+installs the per-user app and leaves the original portable copy intact.
+
+Setup keeps the old program folder at %LOCALAPPDATA%\Programs\Floppy.previous.
+Older backups get a timestamp suffix. Check them before removing old copies. Do not share a data folder between
 simultaneously running builds. Retain a backup before trying a downgrade.
 
 - Floppy-Setup-x64.exe --rollback restores the saved program folder and

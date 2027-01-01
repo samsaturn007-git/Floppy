@@ -22,3 +22,7 @@ Windows/build/
 Windows/app/assets/
 # Local test report with private run links
 Windows/TEST-RESULTS.md
+
+# Publisher-only credentials stay outside the checkout and source archives.
+GoogleDesktop.json
+UpdateSigning.pem

@@ -46,3 +46,4 @@ shasum -a 256 Floppy-Windows-x64.zip Floppy-Setup-x64.exe Floppy-Windows-Source.
 shasum -a 256 -c SHA256SUMS
 cd ../../Windows
 python3 verify.py
+node ../Scripts/sign-update.mjs windows ../dist/Windows --if-configured
