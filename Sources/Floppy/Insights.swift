@@ -59,7 +59,7 @@ struct StorageInsights: View {
               kindRow(kind, types[kind, default: 0])
             }
           }.padding(8)
-        }.frame(width: 182).card()
+        }.scrollWhenNeeded().frame(width: 182).card()
         List(folders) { f in
         HStack {
           VStack(alignment: .leading) {

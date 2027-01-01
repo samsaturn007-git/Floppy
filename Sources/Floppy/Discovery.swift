@@ -47,7 +47,7 @@ struct PersonalFolders {
   }
 }
 
-enum LaunchScan: String, CaseIterable {
+enum LaunchScan: String, CaseIterable, Codable {
   case last = "Last folder"
   case personal = "My files"
   case mac = "This Mac"
@@ -95,6 +95,11 @@ extension Model {
 
   func beginFolderAccess(_ folder: URL) {
     folderGeneration &+= 1
+    savedFileDate = nil
+    inventoryID = nil
+    scanReading = .init()
+    backgroundScan = false
+    linkedDiskGeneration = nil
     folderTarget = folder
     folderIssue = nil
     folderPhase = .checking
@@ -110,10 +115,11 @@ extension Model {
     accessHint?.cancel()
     accessHint = nil
     folderPhase = nil
+    backgroundScan = false
   }
 
   var automaticScan: Bool {
-    UserDefaults.standard.object(forKey: "autoScanFolder") as? Bool ?? true
+    UserDefaults.standard.object(forKey: "autoScanFolder") as? Bool ?? false
   }
 
   func prepareStartupFolder(base: URL? = nil, scope: LaunchScan? = nil) {
@@ -142,7 +148,7 @@ extension Model {
         }
         let result = try Scan.run(
           personal?.roots ?? [folder], inside: personal == nil, localOnly: true,
-          excludedFolders: excluded, skipDependencies: mode == .mac
+          excludedFolders: excluded, skipDependencies: mode == .mac, meter: self.meter(for: id)
         )
         try check(checked.connected, "The folder changed. Choose it again.")
         return result
@@ -158,6 +164,7 @@ extension Model {
           self.personalScan = mode == .personal
           self.macScan = mode == .mac
           self.scan = scan
+          self.saveInventory()
           self.compareLocalIfRequested()
         case .failure(let error): self.folderIssue = error.localizedDescription
         }
@@ -472,7 +479,17 @@ enum CleanupGroup: String, CaseIterable, Identifiable {
     }
   }
   var color: Color {
-    switch self {
+    if let series = FloppyStyle.artworkSeries {
+      return switch self {
+      case .large: FloppyStyle.colors.graph
+      case .copies: series.secondary
+      case .screenshots: series.deep
+      case .recordings: series.cool
+      case .downloads: series.tertiary
+      case .installers: series.soft
+      }
+    }
+    return switch self {
     case .large: Color(light: 0x2657C9, dark: 0x86B3FF)
     case .copies: Color(light: 0x7642BD, dark: 0xC99BFF)
     case .screenshots: Color(light: 0x027975, dark: 0x53DBCB)
@@ -499,5 +516,114 @@ enum CleanupGroup: String, CaseIterable, Identifiable {
   static func oldDownload(_ f: Item, now: Date) -> Bool {
     now.timeIntervalSince(f.modified) >= 90 * 86400
       && f.url.pathComponents.dropLast().contains("Downloads")
+  }
+}
+
+extension ScanMeter.Reading {
+  var spoken: String {
+    let amount = fraction.map { $0 >= 1 ? "Finishing. " : "About \(min(99, Int(($0 * 100).rounded()))) percent complete. " }
+    return (amount ?? "") + "\(files.formatted()) files. " + Core.bytes(bytes)
+      + (skipped > 0 ? ". \(skipped) skipped" : "")
+  }
+
+  var status: String {
+    let amount = fraction.map { $0 >= 1 ? "Finishing" : "≈\(min(99, Int(($0 * 100).rounded())))%" }
+    return [amount, "\(files.formatted()) files", Core.bytes(bytes),
+            skipped > 0 ? "\(skipped) skipped" : nil].compactMap { $0 }.joined(separator: " · ")
+  }
+}
+
+extension Model {
+  nonisolated func meter(for generation: Int, control: Control? = nil) -> ScanMeter {
+    ScanMeter { reading in
+      try control?.checkpoint()
+      try Task.checkCancellation()
+      DispatchQueue.main.async {
+        guard self.folderLoading, self.folderGeneration == generation else { return }
+        self.scanReading = reading
+      }
+    }
+  }
+
+  var spokenStatus: String {
+    var lines = [title]
+    if restoringSnapshots { lines.append("Opening saved scans") }
+    if let savedFileDate { lines.append("Saved files from " + savedFileDate.formatted() + ". Refresh to check for changes") }
+    if let savedDiskDate { lines.append("Storage measured " + savedDiskDate.formatted()) }
+    if let snapshotProblem { lines.append(snapshotProblem) }
+    if folderLoading {
+      lines.append(paused ? "Paused" : folderPhase?.label ?? "Checking files")
+      if folderPhase == .scanning { lines.append(scanReading.spoken) }
+    } else if let busy, !comparingManually { lines.append(busy + ". " + progress) }
+    else if selectionRoot != nil { lines.append("\(scan.files.count) scanned files. \(bytes(ideas.reviewBytes)) to review") }
+    if comparingLocal || comparingManually { lines.append(comparisonStatus) }
+    if diskTask != nil { lines.append("Disk measurement. " + diskUsage.progressText) }
+    if let mapMeasurement, !mapMeasurement.finished {
+      lines.append("Measuring " + mapMeasurement.request.name + ". " + mapMeasurement.status)
+    }
+    if checkingApps { lines.append("Measured \(appsChecked) of \(apps.count) apps") }
+    if let notice { lines.append(notice) }
+    if capacity > 0 { lines.append(bytes(free) + " free") }
+    return lines.joined(separator: ". ")
+  }
+
+  var viewingFiles: Bool {
+    route == .page(.clean) || route == .page(.organize) || route == .page(.overview)
+  }
+
+  var activeFileScan: Bool { folderLoading && (folderTask != nil || work != nil) }
+
+  func abortFileScan() {
+    if folderTask != nil {
+      stopStartupFolder()
+      notice = "Scan cancelled"
+    } else if folderLoading { cancel() }
+    if diskGeneration == linkedDiskGeneration, diskTask != nil { stopStorage() }
+  }
+
+  func requestStopScan() {
+    let generation = folderGeneration
+    guard activeFileScan, confirm("Abort this scan?", "The partial file list will be discarded. Your files will stay in place.",
+                                  "Abort Scan", destructive: true), activeFileScan, generation == folderGeneration else { return }
+    abortFileScan()
+  }
+
+  /// Centralize the decision for Back, View menu, sidebar, tray and deep links.
+  /// A continued scan is left alone until its workspace is visited again.
+  func leaveScan(closing: Bool = false) {
+    let files = activeFileScan && (closing || (viewingFiles && !backgroundScan))
+    let disk = diskTask != nil && (closing || route == .page(.spaceMap) || route == .page(.overview)
+                                  || (diskGeneration == linkedDiskGeneration && viewingFiles && !backgroundScan))
+    let compare = (comparingLocal || comparingManually) && (closing || viewingFiles)
+    let map = mapTask != nil && (closing || route == .page(.spaceMap))
+    let apps = appTask != nil && (closing || route == .page(.apps))
+    guard files || disk || compare || apps || map, let decide = scanDecision else { return }
+    let names = [files ? "File scan" : nil, disk ? "Disk measurement" : nil,
+                 map ? "Folder measurement" : nil,
+                 compare ? "Duplicate comparison" : nil, apps ? "Application scan" : nil].compactMap { $0 }
+    let mapID = mapMeasurement?.id
+    let generation = folderGeneration, diskID = diskGeneration, comparison = comparisonRevision
+    let job = control
+    guard decide(names.joined(separator: ", ")) else {
+      if files && generation == folderGeneration && activeFileScan { backgroundScan = true }
+      return
+    }
+    if files && generation == folderGeneration && activeFileScan { abortFileScan() }
+    if disk && diskID == diskGeneration && diskTask != nil { stopStorage() }
+    if map && mapID == mapMeasurement?.id && mapTask != nil { stopMapFolder() }
+    if compare && comparison == comparisonRevision {
+      if comparingLocal { cancelLocalComparison() }
+      if comparingManually && control === job { cancel() }
+    }
+    if apps && appTask != nil { stopApplications() }
+  }
+
+  var comparisonFraction: Double? {
+    comparisonTotal > 0 ? min(1, Double(comparisonBytes) / Double(comparisonTotal)) : nil
+  }
+  var comparisonStatus: String {
+    guard let fraction = comparisonFraction else { return "Finding files of matching sizes…" }
+    if fraction == 1 { return "Verifying matches…" }
+    return "\(Int(fraction * 100))% · \(bytes(comparisonBytes)) of \(bytes(comparisonTotal)) compared"
   }
 }

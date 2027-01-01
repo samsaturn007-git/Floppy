@@ -253,7 +253,7 @@ struct FileTools: View {
           }
           if matches.isEmpty { Text("No matching actions").foregroundStyle(.secondary) }
         }.padding(4)
-      }.scrollBounceBehavior(.basedOnSize).card(12)
+      }.scrollWhenNeeded().card(12)
     }
   }
   private var actions: some View {
@@ -278,7 +278,14 @@ struct FileTools: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 12) {
       HStack {
-        Picker("Tools", selection: $page) {
+        Picker("Tools", selection: Binding(get: { page }, set: { next in
+          if page == .find && next != .find && search.busy &&
+              confirm("Abort file search?", "Keep searching in the background or discard unfinished results.",
+                      "Abort Search", destructive: true, cancelLabel: "Continue in Background") {
+            search.forget()
+          }
+          page = next
+        })) {
           ForEach(Model.ToolPage.allCases, id: \.self) { item in Text(item.rawValue) }
         }.utilitySelector().fixedSize()
         Spacer()
@@ -303,7 +310,11 @@ struct FileTools: View {
         Text(note.isEmpty ? hint : note).font(.callout).foregroundStyle(FloppyStyle.muted).lineLimit(2)
           .help(note.isEmpty ? hint : note)
         Spacer()
-        Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).glassAction()
+        Button("Close") {
+          if !search.busy || confirm("Abort file search?", "Unfinished results will be discarded.", "Abort and Close", destructive: true) {
+            dismiss()
+          }
+        }.keyboardShortcut(.cancelAction).glassAction()
       }
     }.padding(20).frame(width: 712, height: 502)
       .onAppear {
@@ -319,6 +330,7 @@ struct FileTools: View {
       .onChange(of: m.busy) { if m.busy != nil { dismiss() } }
       .onChange(of: hub.searchableAccounts.map(\.id)) { if search.remote { search.forget() } }
       .onChange(of: m.storageExclusions) { search.forget(); select([]) }
+      .interactiveDismissDisabled(search.busy)
       .onDisappear { search.forget() }
       .sheet(item: $sheet) { command in panel(command).sheetStyle() }
   }

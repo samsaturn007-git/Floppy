@@ -157,16 +157,19 @@ struct SearchLibrary {
   var hits = [SearchHit]()
   var skipped = 0, read = 0, unreadable = 0
   static func load(_ folder: URL, contents: Bool, excluded: Set<String>,
+                   meter: ScanMeter? = nil, checked: (Int, Int) -> Void = { _, _ in },
                    progress: (Int) -> Void = { _ in }) throws -> Self {
     try LocalSelection.checkURL(folder, excluded: excluded, directory: true)
     let location = try Location(folder)
     let scan = try Scan.run([location.url], inside: true, localOnly: true, excludedFolders: excluded,
-                            skipDependencies: true)
+                            skipDependencies: true, meter: meter)
     var library = Self()
     library.skipped = scan.skipped
     let sorted = scan.files.sorted { $0.stamp.date > $1.stamp.date }
     let protected = ScanExclusions(excluded)
-    for file in sorted {
+    var last = Date.distantPast
+    for (index, file) in sorted.enumerated() {
+      if Date().timeIntervalSince(last) > 0.2 { checked(index, sorted.count); last = Date() }
       try Task.checkCancellation()
       guard !file.linked, !protectedCleanupName(file.url), FolderJob.stableType(file.url),
             !protected.covers(file.url.path) else { library.skipped += 1; continue }

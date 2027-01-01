@@ -1,15 +1,20 @@
-# Floppy for Windows x64 · 1.1.0 RC3
+# Floppy for Windows x64 · 1.1.0 RC4
 
-[Download the Windows RC3 installer](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Setup-x64.exe) and open Floppy from Start.
+[Download the Windows RC4 installer](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Setup-x64.exe) and open Floppy from Start.
 For a portable copy, extract the entire ZIP and run `Floppy.exe` from the extracted folder.
 
-[Release notes](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.3) · [Portable ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-x64.zip) · [Source ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-Source.zip) · [SHA-256 checksums](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/SHA256SUMS)
+[Release notes](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.4) · [Portable ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Windows-x64.zip) · [Source ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Windows-Source.zip) · [SHA-256 checksums](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/SHA256SUMS)
 
 This prerelease is unsigned. Start with disposable files and keep independent backups.
 Floppy does not require Node, Go or administrator access to run. Install
 [WinFsp](https://winfsp.dev/rel/) separately if you want to mount a drive letter.
 For per-account Cloud Files folders, use a fixed NTFS disk.
 See the [Windows user guide](../Windows/README.md) for setup and recovery.
+
+Press Ctrl+Shift+K to explore tools, Ctrl+Shift+Space to open the Action Ring
+and Ctrl+Shift+I to hear scan status. RC4 can reopen completed scans and
+show free space over time. The public build cannot add new Google Drive
+accounts. See the [keyboard and Narrator guide](../Windows/README.md#keyboard-and-narrator-guide).
 
 Use Ctrl O to scan a folder. Select files and choose Review Copy. After
 verification use Activity to restore into another folder. Ctrl K connects
@@ -35,11 +40,11 @@ Keep the separate data directory, vaults, recovery kits and backups.
 
 ## Test results
 
-RC3 passed 120 automated tests, three Electron suites and 6,600 simulated
-transfer interruptions on macOS. Physical Windows 10 and 11 testing and live
+RC4 passed 124 automated tests, five Electron suites and an upgrade and
+rollback drill from RC3 on macOS. Physical Windows 10 and 11 testing and live
 cloud account validation remain open.
 
-[RC3 integration and test report](Windows-Integration.md) · [All releases](https://github.com/samsaturn007-git/Floppy/releases)
+[RC4 integration and test report](Windows-Integration.md) · [All releases](https://github.com/samsaturn007-git/Floppy/releases)
 
 ## Windows differences
 

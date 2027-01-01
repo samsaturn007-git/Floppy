@@ -7,6 +7,9 @@ struct CloudDrivePage: View {
   @ObservedObject private var hub = CloudHub.shared
   @EnvironmentObject private var model: Model
   @Local private var adding = false
+  @Local private var server: DriveProvider?
+  @Local private var tab = 0
+  @Local private var showSpace = false
   @Local private var speedAccount: DriveAccount?
   @Local private var renewing: DriveAccount?
   @Local private var renaming = false
@@ -16,29 +19,20 @@ struct CloudDrivePage: View {
 
   var body: some View {
     WorkspacePage {
-      WorkspaceBanner(
-        identity: .page(.cloudDrive),
-        title: hub.accounts.isEmpty
-          ? "Cloud Drive" : hub.volume.name,
-        detail: hub.accounts.isEmpty ? "" : hub.connected ? "Mounted in Finder" : "Drive not mounted",
-        roomy: hub.accounts.isEmpty)
+      CloudDriveHeader(hub: hub, rename: { renaming = true }, add: { startAdding() })
       if !hub.accounts.isEmpty {
-        HStack {
+        HStack(spacing: 10) {
           Label(hub.status, systemImage: hub.needsAttention ? "exclamationmark.icloud.fill" : "icloud.fill")
-            .font(.callout.weight(.semibold))
+            .font(.body.weight(.semibold))
             .foregroundStyle(hub.needsAttention ? FloppyStyle.amber : FloppyStyle.link)
             .fixedSize(horizontal: false, vertical: true)
+            .accessibilityLabel("Sync status, " + hub.status)
           Spacer()
-          Button("Rename…", systemImage: "pencil") { renaming = true }.disabled(locked)
-          if hub.connected {
-            Button("Open in Finder", systemImage: "folder") { hub.openInFinder() }
-              .buttonStyle(WorkspaceAction()).disabled(hub.busy != nil)
-            Button("Eject", systemImage: "eject") { hub.eject() }.disabled(locked)
-          } else {
-            Button(hub.recovery.due != nil ? "Retry Now" : "Mount in Finder", systemImage: "externaldrive") { hub.connect() }
-              .buttonStyle(WorkspaceAction()).disabled(locked)
+          if hub.pending > 0 && tab != 0 {
+            Button("Review saves") { tab = 0 }.buttonStyle(.link)
           }
-        }
+          Button("Cloud space", systemImage: "chart.pie") { showSpace = true }.glassAction()
+        }.padding(.horizontal, 4)
       }
       if hub.localReserveLow {
         Label("This Mac is near the 1 GiB reserve. New saves can fail. Save a copy on another disk or remove clean downloads before retrying.",
@@ -118,41 +112,44 @@ struct CloudDrivePage: View {
           copies(cache.unsent)
         }.tint(FloppyStyle.amber).padding(14).card()
       }
-      accounts
       if hub.accounts.isEmpty {
+        accounts
+        if !hub.offlineCopies.isEmpty || !hub.downloads.isEmpty { offlineCopies }
         workspaces
-        HStack {
-          Label(hub.volume.name, systemImage: "externaldrive.badge.icloud")
-            .lineLimit(1).truncationMode(.middle)
-          Spacer()
-          Button("Rename…", systemImage: "pencil") { renaming = true }.disabled(locked)
-        }.padding(16).card()
-      }
-      if !hub.accounts.isEmpty {
-        ResponsiveColumns {
-          options
-          VStack(alignment: .leading, spacing: 14) {
-            cached
+      } else {
+        Picker("Cloud Drive sections", selection: $tab) {
+          Text("Accounts").tag(0)
+          Text("Local storage").tag(1)
+          Text("Finder & Spotlight").tag(2)
+          Text("Workspaces").tag(3)
+        }.utilitySelector()
+        switch tab {
+        case 1:
+          ResponsiveColumns {
             offlineCopies
-            if hub.connected {
-              VStack(alignment: .leading, spacing: 8) {
-                Label("Video", systemImage: "film").font(.headline)
-                Text("Stream a movie from Finder, trim a copy or open it in another editor.")
-                  .foregroundStyle(.secondary).font(.callout)
-                ActionRows {
-                  Button("Play Movie…", systemImage: "play.fill") { hub.chooseMovie(play: true) }
-                    .buttonStyle(WorkspaceAction())
-                  Button("Edit Movie…", systemImage: "scissors") { hub.chooseMovie() }
-                }.disabled(hub.busy != nil)
-              }.padding(16).card()
-            }
+            cached
           }
+        case 2: options
+        case 3:
+          workspaces
+          if hub.connected {
+            VStack(alignment: .leading, spacing: 8) {
+              Label("Video", systemImage: "film").font(.headline).accessibilityAddTraits(.isHeader)
+              Text("Stream a movie from Finder, trim a copy or open it in another editor.")
+                .foregroundStyle(.secondary).font(.callout)
+              ActionRows {
+                Button("Play Movie…", systemImage: "play.fill") { hub.chooseMovie(play: true) }
+                  .buttonStyle(WorkspaceAction())
+                Button("Edit Movie…", systemImage: "scissors") { hub.chooseMovie() }
+              }.disabled(hub.busy != nil)
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading).card()
+          }
+        default: accounts
         }
-        workspaces
-      } else if !hub.offlineCopies.isEmpty || !hub.downloads.isEmpty {
-        offlineCopies
       }
     }
+    .onChange(of: hub.accounts.isEmpty) { tab = 0 }
+    .sheet(isPresented: $showSpace) { CloudSpace(hub: hub).sheetStyle() }
     .onAppear { if !hub.accounts.isEmpty { hub.poll() } }
     .sheet(isPresented: $hub.showingWorkspaces) { WorkspacesPanel(hub: hub).sheetStyle() }
     .sheet(item: $labeling) { account in
@@ -176,7 +173,7 @@ struct CloudDrivePage: View {
     }
     .sheet(item: $speedAccount) { FolderSpeedPanel(hub: hub, account: $0).sheetStyle() }
     .sheet(item: $renewing) { AddCloudAccount(hub: hub, repair: $0).sheetStyle() }
-    .sheet(isPresented: $adding) { AddCloudAccount(hub: hub).sheetStyle() }
+    .sheet(isPresented: $adding) { AddCloudAccount(hub: hub, server: server).sheetStyle() }
     .sheet(item: $hub.editing) { ClipEditor(url: $0.id, autoplay: $0.autoplay).sheetStyle() }
     .sheet(item: $hub.preview) { copy in
       VStack(alignment: .leading, spacing: 12) {
@@ -196,7 +193,7 @@ struct CloudDrivePage: View {
       HStack(spacing: 12) {
         Tile(icon: "gamecontroller.fill", color: FloppyStyle.jade, size: 36)
         VStack(alignment: .leading, spacing: 3) {
-          Text("Games & projects").font(.headline)
+          Text("Games & projects").font(.headline).accessibilityAddTraits(.isHeader)
           Text("Stream a Mac game or run a coding project directly from a cloud folder.")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
@@ -206,40 +203,40 @@ struct CloudDrivePage: View {
       }.padding(.horizontal, 16).padding(.vertical, 11).card()
   }
 
-  private func sourceGroup(_ title: String, _ providers: String, icon: String, color: Color)
-    -> some View
-  {
-    HStack(alignment: .top, spacing: 12) {
-      Tile(icon: icon, color: color, size: 34)
-      VStack(alignment: .leading, spacing: 4) {
-        Text(title).font(.headline)
-        Text(providers).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
-      }
-    }.frame(maxWidth: .infinity, alignment: .leading)
+  private func startAdding(_ provider: DriveProvider? = nil) {
+    server = provider
+    adding = true
+  }
+
+  private func source(_ title: String, _ detail: String, icon: String, provider: DriveProvider? = nil) -> some View {
+    Button { startAdding(provider) } label: {
+      HStack(spacing: 12) {
+        Tile(icon: icon, color: Page.cloudDrive.scenery.palette.accent, size: 34)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title).font(.headline)
+          Text(detail).font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer()
+        Image(systemName: "chevron.forward").font(.callout).foregroundStyle(.secondary).accessibilityHidden(true)
+      }.padding(7)
+    }.buttonStyle(RowButton()).disabled(locked)
   }
 
   private var accounts: some View {
     VStack(alignment: .leading, spacing: 10) {
       if hub.accounts.isEmpty {
-        PanelHeading(
-          title: "Connect a cloud account",
-          detail:
-            "Open files on demand without syncing an entire drive. Floppy uploads changes as you save.",
-          icon: "externaldrive.badge.icloud", color: FloppyStyle.jade)
-        Divider().padding(.vertical, 4)
+        Text("Choose a connection").font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        source("Cloud service or sync folder", "Google Drive, Dropbox, OneDrive, Box or a local folder", icon: "cloud.fill")
+        Divider()
         ResponsiveColumns {
-          sourceGroup("Cloud services", "Google Drive, Dropbox, OneDrive and Box",
-                      icon: "cloud.fill", color: FloppyStyle.jade)
-          sourceGroup("Servers and folders", "Nextcloud, WebDAV and local sync folders",
-                      icon: "server.rack", color: FloppyStyle.jade)
+          source("Nextcloud", "Sign in with your server", icon: "server.rack", provider: .nextcloud)
+          source("WebDAV", "Use a server address", icon: "network", provider: .webDAV)
         }
-        .padding(.bottom, 8)
-        Button("Add Account…", systemImage: "plus") { adding = true }
-          .buttonStyle(WorkspaceAction()).controlSize(.large)
-          .disabled(locked)
+        Label("Changes in Finder sync both ways, including deletions.", systemImage: "arrow.left.arrow.right")
+          .foregroundStyle(FloppyStyle.muted).font(.callout)
       } else {
         HStack {
-          Text("Accounts").font(.system(size: 17, weight: .semibold))
+          Text("Accounts (\(hub.accounts.count))").font(.system(size: 17, weight: .semibold)).accessibilityAddTraits(.isHeader)
           Spacer()
           if hub.connected {
             Button(hub.refreshing ? "Refreshing…" : "Refresh Drive", systemImage: "arrow.clockwise")
@@ -248,7 +245,7 @@ struct CloudDrivePage: View {
             }.disabled(hub.refreshing || hub.busy != nil)
               .help("Check folders on next access, refresh account space and retry failed uploads.")
           }
-          Button("Add Account…", systemImage: "plus") { adding = true }.disabled(locked)
+          Button("Add Account…", systemImage: "plus") { startAdding() }.glassAction(primary: true).disabled(locked)
         }
         Text("Changes sync both ways, including deletions.").foregroundStyle(FloppyStyle.muted)
         DisclosureGroup("Finder support and limits") {
@@ -268,7 +265,11 @@ struct CloudDrivePage: View {
         HStack {
           Tile(icon: item.provider.symbol, color: item.provider.tint, size: 34)
           VStack(alignment: .leading, spacing: 4) {
-            Text(item.displayName).font(.headline).lineLimit(1).truncationMode(.middle)
+            Text(item.displayName).font(.headline).lineLimit(2).truncationMode(.middle)
+              .accessibilityAddTraits(.isHeader)
+            if hub.homeAccount == item {
+              Label("Opens by default", systemImage: "house").font(.caption).foregroundStyle(FloppyStyle.link)
+            }
             if item.label != nil {
               Text("Finder folder · " + item.name).lineLimit(1).truncationMode(.middle)
             }
@@ -331,9 +332,11 @@ struct CloudDrivePage: View {
             }
             Button("Disconnect…", role: .destructive) { hub.remove(item) }
           } label: {
-            Label("Account options", systemImage: "ellipsis.circle")
+            Label("Account options", systemImage: "ellipsis.circle").font(.title3)
           }
           .menuStyle(.borderlessButton).fixedSize().labelStyle(.iconOnly).disabled(locked)
+            .accessibilityLabel("Options for " + item.displayName)
+            .help("Rename, set default, sign in or disconnect " + item.displayName)
         }
       }
       if hub.connected, let time = hub.lastRecovery {
@@ -412,7 +415,7 @@ struct CloudDrivePage: View {
 
   private var options: some View {
     VStack(alignment: .leading, spacing: 12) {
-      Label("Finder & Spotlight", systemImage: "sidebar.left").font(.headline)
+      Label("Finder & Spotlight", systemImage: "sidebar.left").font(.headline).accessibilityAddTraits(.isHeader)
       Toggle("Show in Finder Favorites", isOn: $hub.showInSidebar)
       Toggle("Show drive alias on Desktop", isOn: $hub.showOnDesktop)
       if let issue = hub.linkIssue {
@@ -423,7 +426,11 @@ struct CloudDrivePage: View {
           .disabled(locked || (!hub.showInSidebar && !hub.showOnDesktop))
       }
       Toggle("Restore mounted drive at launch", isOn: $hub.restoreOnLaunch)
-      if hub.restoreOnLaunch { LoginOption() }
+      if hub.restoreOnLaunch {
+        Text("If Keychain needs your approval, use Mount in Finder to unlock the connection.")
+          .font(.callout).foregroundStyle(FloppyStyle.muted)
+        LoginOption()
+      }
       Text("Floppy retries interruptions while open. Eject pauses reconnection until your next manual mount.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       Divider()
@@ -491,7 +498,7 @@ struct CloudDrivePage: View {
   private var cached: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Label("Local cache", systemImage: "internaldrive").font(.headline)
+        Label("Local cache", systemImage: "internaldrive").font(.headline).accessibilityAddTraits(.isHeader)
         Spacer()
         Picker("Target", selection: $hub.limit) {
           ForEach([1, 2, 4, 8, 16, 32, 64, 128], id: \.self) { Text("\($0) GiB") }
@@ -514,7 +521,7 @@ struct CloudDrivePage: View {
       Text(hub.streamReads ? "Streaming new reads" : "Caching new reads").font(.headline)
       Button((hub.previousRoute == nil ? "Switch to " : "Switch back to ")
              + (hub.streamReads ? "cached reads…" : "streaming…")) { hub.changeRoute(model: model) }
-        .disabled(locked || hub.pending > 0 || !model.idle || !hub.downloads.isEmpty || model.outstandingPlacements > 0)
+        .disabled(locked || hub.pending > 0 || model.busy != nil || model.emptyingTrash || !hub.downloads.isEmpty || model.outstandingPlacements > 0)
       Text(
         "Streaming skips new read copies. Unused cache expires first. Floppy reserves 1 GiB for local storage and protects pending saves. Eject to change cache limits."
       )
@@ -532,12 +539,13 @@ struct CloudDrivePage: View {
   private var offlineCopies: some View {
     VStack(alignment: .leading, spacing: 10) {
       HStack {
-        Label("Offline copies", systemImage: "arrow.down.circle").font(.headline)
+        Label("Offline copies", systemImage: "arrow.down.circle").font(.headline).accessibilityAddTraits(.isHeader)
         Spacer()
         Picker("Budget", selection: Binding(get: { hub.offlineBudget }, set: hub.setOfflineBudget)) {
           ForEach([1, 2, 4, 8, 16, 32, 64, 128], id: \.self) { Text("\($0) GiB") }
         }.fixedSize().disabled(locked)
       }
+      UsageBar(fraction: Double(hub.offlineBytes) / Double(max(1, hub.offlineBudget) << 30), color: FloppyStyle.jade)
       Text("\(bytes(hub.offlineBytes)) stored on this Mac")
         .foregroundStyle(FloppyStyle.muted)
       Text("Read-only copies stay available after ejecting. Verification may download the file twice.")
@@ -676,7 +684,7 @@ struct AddCloudAccount: View {
       Grid(horizontalSpacing: 14, verticalSpacing: 12) {
         GridRow {
           BrowserSignInButton(service: .google) { connect(.google) }
-            .accessibilityHint("Connect Google Drive")
+            .accessibilityHint("Opens Google in your browser. Review full Drive access to connect your files in Finder.")
           BrowserSignInButton(service: .microsoft) { connect(.microsoft) }
             .accessibilityHint("Connect OneDrive")
         }
@@ -743,6 +751,7 @@ struct AddCloudAccount: View {
     VStack(alignment: .leading, spacing: 16) {
       Text(repair.map { "Sign in again to " + $0.name } ?? server.map { "Connect to " + $0.rawValue } ?? "Add an account")
         .font(.title2.bold()).lineLimit(2)
+        .accessibilityAddTraits(.isHeader)
       if work != nil {
         HStack(spacing: 12) {
           ProgressView().controlSize(.small)
@@ -806,6 +815,14 @@ struct AddCloudAccount: View {
         }
       }
     }.padding(22).frame(width: 480).interactiveDismissDisabled(work != nil)
+      .onChange(of: error) {
+        if let error { AccessibilityNotification.Announcement(error).post() }
+      }
+      .onChange(of: hub.busy) {
+        if work != nil, !cancelling, let message = hub.busy {
+          AccessibilityNotification.Announcement(message).post()
+        }
+      }
       .onDisappear { work?.cancel() }
   }
 }
@@ -959,5 +976,90 @@ struct FolderSpeedPanel: View {
       }.frame(height: 8).accessibilityHidden(true)
       Text(median.map(duration) ?? "—").monospacedDigit().frame(width: 92, alignment: .trailing)
     }.accessibilityElement(children: .combine)
+  }
+}
+
+private struct CloudDriveHeader: View {
+  @ObservedObject var hub: CloudHub
+  let rename: () -> Void
+  let add: () -> Void
+  @Environment(\.smallWorkspace) private var small
+  @Environment(\.accessibilityReduceTransparency) private var solid
+  @Environment(\.colorSchemeContrast) private var contrast
+  private var empty: Bool { hub.accounts.isEmpty }
+  private var locked: Bool { hub.busy != nil || hub.indexing }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 10) {
+        Image(systemName: "externaldrive.badge.icloud").font(.title).accessibilityHidden(true)
+        Text(empty ? "Cloud Drive" : hub.volume.name).font(FloppyStyle.display(small ? 25 : 30))
+          .lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
+        Spacer()
+        Button("Rename drive", systemImage: "pencil") { rename() }
+          .labelStyle(.iconOnly).buttonStyle(CloudHeaderAction(secondary: true)).disabled(locked).help("Rename " + hub.volume.name)
+      }
+      if empty {
+        Text("Open files on demand in Finder. Only the files you use need space on this Mac.")
+          .font(.body.weight(.medium)).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 370, alignment: .leading)
+        Button("Add Account…", systemImage: "plus", action: add)
+          .buttonStyle(CloudHeaderAction())
+          .controlSize(.large).disabled(locked)
+      } else {
+        HStack {
+          VStack(alignment: .leading, spacing: 3) {
+            Label(hub.connected ? "Mounted in Finder" : "Not mounted", systemImage: hub.connected ? "checkmark.circle.fill" : "eject")
+              .fontWeight(.semibold)
+            Text((hub.offlineBytes > 0 ? bytes(hub.offlineBytes) + " offline · " : "") + (hub.streamReads ? "Streaming files" : "Caching files"))
+              .font(.callout)
+          }.accessibilityElement(children: .combine)
+          Spacer()
+          if hub.connected {
+            Button("Open in Finder", systemImage: "folder") { hub.openInFinder() }
+              .buttonStyle(CloudHeaderAction()).disabled(hub.busy != nil)
+            Button("Eject", systemImage: "eject") { hub.eject() }
+              .buttonStyle(CloudHeaderAction(secondary: true)).disabled(locked)
+          } else {
+            Button(hub.recovery.due != nil ? "Retry Now" : "Mount in Finder", systemImage: "externaldrive") { hub.connect() }
+              .buttonStyle(CloudHeaderAction()).disabled(locked)
+          }
+        }
+      }
+    }.foregroundStyle(.white).padding(small ? 16 : 22).frame(maxWidth: .infinity, alignment: .leading)
+      .background {
+        let shade = Color(rgb: 0x10233D)
+        ZStack {
+          shade
+          if !solid && contrast != .increased, let art = Wallpaper.peaks.image {
+            GeometryReader { frame in
+              Image(nsImage: art).resizable().scaledToFill()
+                .frame(width: frame.size.width, height: frame.size.height).clipped()
+            }
+            LinearGradient(colors: [shade.opacity(0.93), shade.opacity(0.76), shade.opacity(0.16)],
+                           startPoint: .leading, endPoint: .trailing)
+          }
+        }.accessibilityHidden(true)
+      }
+      .clipShape(RoundedRectangle(cornerRadius: 19))
+  }
+}
+
+private struct CloudHeaderAction: ButtonStyle {
+  var secondary = false
+  @Environment(\.isEnabled) private var enabled
+  @ReducedMotion private var reduce: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    let navy = Color(rgb: 0x132E4D)
+    return configuration.label.font(.body.weight(.semibold))
+      .foregroundStyle(secondary ? Color.white : navy)
+      .padding(.horizontal, 13).frame(minHeight: 32)
+      .glassPlate(16, tint: secondary ? navy : .white, interactive: enabled)
+      .background((secondary ? navy : Color.white).opacity(0.92), in: Capsule())
+      .overlay(Capsule().strokeBorder(.white.opacity(0.48)).allowsHitTesting(false))
+      .contentShape(Capsule())
+      .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.55)
+      .scaleEffect(configuration.isPressed && !reduce ? 0.965 : 1)
+      .animation(reduce ? nil : FloppyStyle.response, value: configuration.isPressed)
   }
 }

@@ -239,6 +239,8 @@ function scan(
     limit = Infinity,
     includeSync = false,
     progress = () => {},
+    meter,
+    personal = false,
     first,
     exclude = [],
   } = {}
@@ -261,14 +263,35 @@ function scan(
   const seen = new Set(),
     items = [],
     folders = new Map(),
-    stack = [[root, null]],
+    stack = [[root, null, true]],
     groups = {},
     dev = fs.statSync(root, { bigint: true }).dev
   let skipped = 0,
     total = 0,
     count = 0
+  let branches = 0,
+    started = 0,
+    logical = 0,
+    last = 0
+  const report = (finished = false) => {
+    if (!meter) return
+    const now = Date.now()
+    if (!finished && now - last < 160) return
+    last = now
+    meter({
+      files: items.length,
+      bytes: logical,
+      skipped,
+      fraction: finished ? 1 : branches ? Math.min(0.99, started / branches) : 0,
+    })
+  }
   while (stack.length && items.length < limit) {
-    const [dir, group] = stack.pop()
+    const [dir, group, top] = stack.pop()
+    if (!dir) {
+      started++
+      continue
+    }
+    if (meter) report()
     let names
     try {
       if (fs.existsSync(p.join(dir, 'Floppy.v1')) || excluded.has(p.resolve(dir).toLowerCase())) {
@@ -280,7 +303,17 @@ function scan(
       skipped++
       continue
     }
+    if (top) branches = names.length
     for (const name of names) {
+      if (meter && count % 32 === 0) report()
+      if (top) started++
+      if (
+        personal &&
+        /^(?:AppData|Applications|node_modules|vendor|venv|__pycache__|NTUSER\..*|\..*)$/i.test(name)
+      ) {
+        skipped++
+        continue
+      }
       if (count++ % 512 === 0) progress(count, 0, 'Measuring')
       if (items.length >= limit) break
       if (/^(\.floppy-|.*\.floppykit$|.*\.part$|.*\.crdownload$)/i.test(name)) {
@@ -330,7 +363,12 @@ function scan(
           skipped++
           continue
         }
-        if (!shallow) stack.push([path, g])
+        // A top-level directory earns its share only after its subtree.
+        if (!shallow) {
+          if (top) started--
+          if (meter && top && names.length > 1) stack.push([null])
+          stack.push([path, g, top && names.length === 1])
+        }
         continue
       }
       if (!s.isFile() || (s.nlink > 1 && seen.has(s.ino))) continue
@@ -339,6 +377,7 @@ function scan(
         bytes = allocated ?? Number(s.size)
       total += bytes
       if (!disk) {
+        logical += Number(s.size)
         items.push(info(path, s, allocated))
         if (items.length === 32 && first) first(items)
       }
@@ -355,6 +394,7 @@ function scan(
       if (disk) groups[g] = (groups[g] || 0) + bytes
     }
   }
+  report(true)
   return {
     root,
     items,

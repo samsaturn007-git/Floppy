@@ -52,6 +52,10 @@ enum DriveRecoveryChecks {
       } while Date() < deadline
       throw Problem(reason + " · " + (hub.error ?? hub.status))
     }
+    try check(!hub.restoreOnLaunch, "A new installation must not auto-mount")
+    hub.restoreOnLaunch = true
+    hub.launch(allowRestore: false)
+    try check(!hub.connected && hub.busy == nil, "Setup started a cloud connection")
     hub.launch()
     try wait("Initial connection failed") { hub.connected && hub.busy == nil }
     let links = DriveLinks(disk: disk, desktop: desktop, name: "Fixture")

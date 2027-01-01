@@ -13,6 +13,70 @@ struct SystemReading {
   let available: Int64?
   var diskRead: UInt64?
   var diskWritten: UInt64?
+  var activeMemory, compressed: Int64?
+  var gpu: Double?
+  var load: [Double] = []
+  var cycles: Int?
+  var condition, power: String?
+  var health: Int?
+
+  static var memory: Int64 { Int64(ProcessInfo.processInfo.physicalMemory) }
+  var memoryFraction: Double? { activeMemory.map { Double($0) / Double(Self.memory) } }
+  var loadSummary: String? {
+    load.count == 3 ? load.map { String(format: "%.2f", $0) }.joined(separator: " / ") : nil
+  }
+  var thermal: String {
+    switch ProcessInfo.processInfo.thermalState {
+    case .nominal: "Normal"
+    case .fair: "Fair"
+    case .serious: "Serious"
+    case .critical: "Critical"
+    @unknown default: "Unknown"
+    }
+  }
+
+  // Registry fields vary by driver. Never infer GPU load from CPU or
+  // charge level, or turn a missing measurement into a zero reading.
+  static func gpuLoad() -> Double? {
+    var iterator: io_iterator_t = 0
+    guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iterator) == KERN_SUCCESS
+    else { return nil }
+    defer { IOObjectRelease(iterator) }
+    var peak: Double?
+    while true {
+      let service = IOIteratorNext(iterator)
+      guard service != 0 else { break }
+      defer { IOObjectRelease(service) }
+      guard let stats = property(service, "PerformanceStatistics") as? [String: Any],
+            let value = (stats["Device Utilization %"] as? NSNumber)?.doubleValue,
+            (0...100).contains(value) else { continue }
+      peak = max(peak ?? 0, value / 100)
+    }
+    return peak
+  }
+
+  private static func property(_ service: io_service_t, _ name: String) -> Any? {
+    IORegistryEntryCreateCFProperty(service, name as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
+  }
+
+  static func healthEstimate(full: Int?, design: Int?) -> Int? {
+    guard let full, let design, full > 100, design > 100, Double(full) <= Double(design) * 1.2 else { return nil }
+    return min(100, Int((Double(full) * 100 / Double(design)).rounded()))
+  }
+
+  private mutating func readBattery() {
+    let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
+    guard service != 0 else { return }
+    defer { IOObjectRelease(service) }
+    let data = Self.property(service, "BatteryData") as? [String: Any]
+    func number(_ key: String) -> Int? { (Self.property(service, key) ?? data?[key]) as? Int }
+    if let n = number("CycleCount"), n >= 0 { cycles = n }
+    let full = number("NominalChargeCapacity") ?? number("AppleRawMaxCapacity") ?? number("MaxCapacity")
+    health = Self.healthEstimate(full: full, design: number("DesignCapacity"))
+    if let external = Self.property(service, "ExternalConnected") as? Bool {
+      power = (Self.property(service, "IsCharging") as? Bool) == true ? "Charging" : external ? "Power adapter" : "Battery"
+    }
+  }
 
   static func diskCounters() -> (UInt64?, UInt64?) {
     var iterator: io_iterator_t = 0
@@ -64,6 +128,7 @@ struct SystemReading {
         outgoing = (outgoing ?? 0) + UInt64(data.ifi_obytes)
       }
     }
+    var condition: String?
     var charge: Int?
     if let info = IOPSCopyPowerSourcesInfo()?.takeRetainedValue(),
        let sources = IOPSCopyPowerSourcesList(info)?.takeRetainedValue() as? [CFTypeRef] {
@@ -72,17 +137,30 @@ struct SystemReading {
               values[kIOPSTypeKey] as? String == kIOPSInternalBatteryType,
               let capacity = values[kIOPSMaxCapacityKey] as? Int, capacity > 0,
               let now = values[kIOPSCurrentCapacityKey] as? Int, (0...capacity).contains(now) else { continue }
+        condition = values["BatteryHealth"] as? String
         charge = Int((100 * Double(now) / Double(capacity)).rounded())
       }
     }
     let home = FileManager.default.homeDirectoryForCurrentUser
     let free = try? home.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
     let disk = diskCounters()
-    return Self(when: ProcessInfo.processInfo.systemUptime,
+    var sample = Self(when: ProcessInfo.processInfo.systemUptime,
                 ticks: cpuResult == KERN_SUCCESS ? [ticks.0, ticks.1, ticks.2, ticks.3] : nil,
                 wired: vmResult == KERN_SUCCESS ? Int64(vm.wire_count) * Int64(vm_kernel_page_size) : nil,
                 received: incoming, sent: outgoing, battery: charge, available: free.map(Int64.init),
                 diskRead: disk.0, diskWritten: disk.1)
+    if vmResult == KERN_SUCCESS {
+      let page = Int64(vm_kernel_page_size)
+      sample.compressed = Int64(vm.compressor_page_count) * page
+      let pages = Int64(vm.active_count) + Int64(vm.wire_count) + Int64(vm.compressor_page_count)
+      sample.activeMemory = min(Self.memory, pages * page)
+    }
+    var values = [Double](repeating: 0, count: 3)
+    if getloadavg(&values, 3) == 3 { sample.load = values }
+    sample.gpu = gpuLoad()
+    sample.condition = condition
+    sample.readBattery()
+    return sample
   }
 
   func cpu(since older: Self) -> Double? {
@@ -128,7 +206,118 @@ struct PressureWatch {
   mutating func snooze(_ now: TimeInterval) { snoozedUntil = now + 900; started = nil }
 }
 
+/// A small, in-memory time series. Break the line when a sample is missing,
+/// after a pause, or if polling stalls. A missing GPU counter is not zero.
+struct LoadHistory {
+  enum Metric: String, CaseIterable {
+    case cpu = "CPU", gpu = "GPU", ram = "RAM"
+    var color: Color {
+      switch self {
+      case .cpu: FloppyStyle.colors.graph
+      case .gpu: FloppyStyle.artworkSeries?.deep ?? FloppyStyle.colors.storage.cool
+      case .ram: FloppyStyle.artworkSeries?.secondary ?? FloppyStyle.colors.storage.secondary
+      }
+    }
+  }
+  struct Sample: Identifiable {
+    let id: Double
+    let cpu, gpu, ram: Double?
+    let start: Bool
+    func value(_ metric: Metric) -> Double? {
+      switch metric { case .cpu: cpu; case .gpu: gpu; case .ram: ram }
+    }
+  }
+  struct Dot: Identifiable {
+    let id: Double, fraction: Double
+    let segment: Int
+  }
+  private(set) var samples = [Sample]()
+  mutating func add(_ reading: SystemReading, since prior: SystemReading?) {
+    let now = reading.when
+    samples.removeAll { $0.id <= now - 60 || $0.id >= now }
+    samples.append(.init(id: now, cpu: prior.flatMap { reading.cpu(since: $0) }, gpu: reading.gpu,
+      ram: reading.memoryFraction, start: prior == nil || now - (prior?.when ?? now) >= 6))
+  }
+  func series(_ metric: Metric) -> [Dot] {
+    var segment = 0
+    return samples.compactMap { sample in
+      if sample.start { segment += 1 }
+      guard let value = sample.value(metric), value.isFinite, (0...1).contains(value) else {
+        segment += 1
+        return nil
+      }
+      return Dot(id: sample.id, fraction: value, segment: segment)
+    }
+  }
+}
+
+struct LoadTrend: View {
+  let history: LoadHistory
+  let paused: Bool
+  @Local private var metric = LoadHistory.Metric.cpu
+  @Environment(\.colorSchemeContrast) private var contrast
+
+  private func percent(_ value: Double?) -> String {
+    value?.formatted(.percent.precision(.fractionLength(0))) ?? "—"
+  }
+
+  var body: some View {
+    let points = history.series(metric)
+    let lineColor = metric.color
+    let gridColor = FloppyStyle.ink.opacity(contrast == .increased ? 0.34 : 0.12)
+    let latest = history.samples.last?.value(metric)
+    let end = history.samples.last?.id ?? 0
+    let peak = points.map(\.fraction).max()
+    let title = paused ? "Paused" : "Last minute"
+    return VStack(alignment: .leading, spacing: 8) {
+      HStack {
+        Label(title, systemImage: paused ? "pause.fill" : "waveform.path.ecg")
+          .font(.callout.weight(.semibold)).foregroundStyle(FloppyStyle.muted)
+        Spacer()
+        Picker("Resource history", selection: $metric) {
+          ForEach(LoadHistory.Metric.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.labelsHidden().pickerStyle(.segmented).frame(width: 152)
+      }
+      Canvas { context, size in
+        let w = size.width - 8, h = size.height - 8
+        for fraction in [0.0, 0.5, 1.0] {
+          var grid = Path()
+          grid.move(to: CGPoint(x: 4, y: 4 + h * fraction))
+          grid.addLine(to: CGPoint(x: 4 + w, y: 4 + h * fraction))
+          context.stroke(grid, with: .color(gridColor),
+                         style: .init(lineWidth: 0.7, dash: [3, 3]))
+        }
+        for series in Dictionary(grouping: points, by: \.segment).values {
+          let xy = series.map { CGPoint(x: 4 + w * (1 - (end - $0.id) / 60), y: 4 + h * (1 - $0.fraction)) }
+          guard let last = xy.last else { continue }
+          var line = Path()
+          line.addLines(xy)
+          context.stroke(line, with: .color(lineColor.opacity(0.12)),
+                         style: .init(lineWidth: 6, lineCap: .round, lineJoin: .round))
+          context.stroke(line, with: .color(lineColor), style: .init(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+          context.fill(Path(ellipseIn: CGRect(x: last.x - 3, y: last.y - 3, width: 6, height: 6)), with: .color(lineColor))
+        }
+      }.frame(height: 52)
+        .overlay {
+          if points.isEmpty {
+            Text(history.samples.count < 2 && !paused ? "Measuring…" : "Reading unavailable")
+              .font(.callout).foregroundStyle(FloppyStyle.muted)
+          }
+        }.accessibilityHidden(true)
+      HStack {
+        Text(metric.rawValue + "  " + percent(latest)).font(.headline).foregroundStyle(FloppyStyle.link)
+        Spacer()
+        Text("Peak  " + percent(peak)).foregroundStyle(FloppyStyle.muted)
+      }.monospacedDigit().accessibilityElement(children: .ignore)
+        .accessibilityLabel(metric.rawValue + " over the last minute")
+        .accessibilityValue((latest == nil ? "Unavailable" : percent(latest)) +
+          (peak.map { ". Peak " + percent($0) } ?? "") + ". \(points.count) samples.")
+    }.padding(.horizontal, 12).padding(.vertical, 8)
+  }
+}
+
 struct LiveStatus: View {
+  @Local private var history = LoadHistory()
   @EnvironmentObject private var model: Model
   @Local private var current: SystemReading?
   @Local private var previous: SystemReading?
@@ -148,17 +337,26 @@ struct LiveStatus: View {
     let read = previous.flatMap { current?.rate(\.diskRead, since: $0) }
     let write = previous.flatMap { current?.rate(\.diskWritten, since: $0) }
     return VStack(spacing: 9) {
+      section("Processor & memory", "cpu")
       measurement("CPU usage", "cpu", cpu.map { $0.formatted(.percent.precision(.fractionLength(0))) })
+      measurement("GPU load", "display", current?.gpu?.formatted(.percent.precision(.fractionLength(0))))
+      measurement("Load · 1, 5, 15 minutes", "speedometer", current?.loadSummary)
+      measurement("Active, wired and compressed", "memorychip", current?.activeMemory.map(bytes))
       measurement("Wired memory", "memorychip", current?.wired.map { bytes($0) + " of " + bytes(Int64(ProcessInfo.processInfo.physicalMemory)) })
+      Divider()
+      section("Storage & network", "internaldrive")
       measurement("Free on home disk", "internaldrive", current?.available.map(bytes))
       measurement("Disk read", "arrow.down.doc", read.map { bytes($0) + "/s" })
       measurement("Disk write", "arrow.up.doc", write.map { bytes($0) + "/s" })
-      measurement("Battery charge", "battery.75percent", current?.battery.map { "\($0)%" })
-      Divider()
       measurement("Received", "arrow.down.circle", down.map { bytes($0) + "/s" })
       measurement("Sent", "arrow.up.circle", up.map { bytes($0) + "/s" })
       measurement("Floppy", "arrow.triangle.2.circlepath", model.busy ?? "\(model.pending.count + model.outstandingPlacements) pending transfers")
-      measurement("GPU load & temperature", "thermometer.medium", Self.sensorStatus)
+      Divider()
+      section("Power & battery", "bolt.fill")
+      measurement("Battery charge", "battery.75percent", current?.battery.map { "\($0)%" })
+      measurement("Battery cycles", "arrow.triangle.2.circlepath", current?.cycles.map(String.init))
+      measurement("Capacity vs. design", "battery.100percent", current?.health.map { "≈\($0)%" })
+      measurement("Thermal state", "thermometer.medium", current?.thermal)
     }.padding(16).card()
   }
 
@@ -205,10 +403,11 @@ struct LiveStatus: View {
         }.listSurface().overlay { if processes.isEmpty { Text("Process list unavailable") } }
       } else {
         ScrollView {
+          LoadTrend(history: history, paused: paused)
           values
           Text("Disk counters cover reporting drives. VPN traffic may count twice. Samples stay in memory. Unsupported counters are unavailable.")
             .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
-        }
+        }.scrollWhenNeeded()
       }
       Button("Inspect in Activity Monitor", systemImage: "arrow.up.right.square") {
         if let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.ActivityMonitor") {
@@ -228,6 +427,7 @@ struct LiveStatus: View {
           (SystemReading.read(), list ? (try? ProcessReading.sample()) ?? [] : [])
         }.value
         if Task.isCancelled { return }
+        history.add(reading, since: current)
         previous = current
         current = reading
         processes = rows
@@ -235,6 +435,11 @@ struct LiveStatus: View {
         do { try await Task.sleep(for: .seconds(2)) } catch { return }
       }
     }
+  }
+
+  private func section(_ title: String, _ icon: String) -> some View {
+    Label(title, systemImage: icon).font(.headline).foregroundStyle(FloppyStyle.link)
+      .frame(maxWidth: .infinity, alignment: .leading).accessibilityAddTraits(.isHeader)
   }
 
   private func measurement(_ title: String, _ icon: String, _ value: String?) -> some View {

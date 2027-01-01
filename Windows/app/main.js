@@ -48,8 +48,19 @@ let window,
   quitting = false,
   seq = 0,
   working = false
-let transferProgress, trayMenu
+let transferProgress, trayMenu, scanProgress, chartGroups, appAbort, popup
+const freeSpace = require('./free-space')
+const volume = test ? p.join(test, 'Disk') : p.parse(os.homedir()).root
+function sampleSpace() {
+  if (settings().recordSpace === false) return
+  try {
+    const st = fs.statfsSync(volume)
+    freeSpace.sample(db, native.volume(volume), st.bavail * st.bsize)
+  } catch {}
+}
 const notify = (data = { changed: true }) => {
+  if (data.scanMeter && scanSignals.has(data.scanMeter.request)) scanProgress = data.scanMeter
+  if (data.locked) popup?.dismiss()
   if (data.progress?.total && (drive.active() || storage.busy())) {
     const { label, done, total } = data.progress
     transferProgress = { label, done, total, time: Date.now() }
@@ -89,7 +100,8 @@ const stop = new Int32Array(new SharedArrayBuffer(4)),
 function worker(stopFlag = stop) {
   const w = new Worker(p.join(__dirname, 'engine.js'), { workerData: { root, stop: stopFlag } })
   w.on('message', (m) => {
-    if (m.progress) return notify(m)
+    if (m.progress && w === comparator) return notify({ comparison: m.progress })
+    if (m.progress || m.scanMeter) return notify(m)
     const task = pending.get(m.id)
     if (!task) return
     pending.delete(m.id)
@@ -98,6 +110,7 @@ function worker(stopFlag = stop) {
   })
   w.on('error', (e) => {
     if (scanEngine === w) scanEngine = null
+    if (comparator === w) comparator = null
     for (const [id, t] of pending) {
       if (t.worker !== w) continue
       pending.delete(id)
@@ -111,21 +124,35 @@ const engine = worker(),
   meter = worker()
 // Pausing a scan must never block navigation, copy verification or a disk measurement.
 let scanEngine
-const scanSignals = new Map()
+const scanSignals = new Map(),
+  measures = new Map()
+let comparator
+async function monitored(action, args) {
+  const key = action + ':' + (args.request || 0)
+  const flag = new Int32Array(new SharedArrayBuffer(4))
+  measures.set(key, flag)
+  try {
+    return await run(action, { ...args, flag })
+  } finally {
+    if (measures.get(key) === flag) measures.delete(key)
+  }
+}
 function run(action, args = {}) {
   return new Promise((resolve, reject) => {
     const id = ++seq
     const workerForTask =
-      action === 'disk'
-        ? meter
-        : action === 'scan' && args.signal
-          ? (scanEngine ??= worker(new Int32Array(new SharedArrayBuffer(4))))
-          : engine
+      action === 'duplicates' && args.flag
+        ? (comparator ??= worker(new Int32Array(new SharedArrayBuffer(4))))
+        : action === 'disk' || action === 'drill'
+          ? meter
+          : action === 'scan' && args.signal
+            ? (scanEngine ??= worker(new Int32Array(new SharedArrayBuffer(4))))
+            : engine
     pending.set(id, { resolve, reject, worker: workerForTask })
     workerForTask.postMessage({ id, action, args })
   })
 }
-function ps(action, args = {}) {
+function ps(action, args = {}, signal) {
   check(win, 'This action requires Windows.')
   return new Promise((resolve, reject) =>
     require('child_process').execFile(
@@ -144,6 +171,7 @@ function ps(action, args = {}) {
                 : '') + fs.readFileSync(p.join(__dirname, 'windows.ps1'), 'utf8'),
       ],
       {
+        signal,
         windowsHide: true,
         timeout:
           action === 'repair' || action === 'archive' || action === 'extract' || action === 'zipFiles'
@@ -274,7 +302,7 @@ async function putBack(id) {
       fs.chmodSync(target, 0o444)
       db.atomic(() => {
         db.put('activity', { ...snapshot, target, removed: false })
-        db.put('activity', { ...j, undone: true, restoredTo: target })
+        db.put('activity', { ...j, undone: true, restoredAt: Date.now(), restoredTo: target })
       })
     } else db.put('activity', { ...j, undone: true, restoredAt: Date.now(), restoredTo: target })
     shell.showItemInFolder(target)
@@ -400,6 +428,7 @@ const pc = require('./desktop')({
   db,
   root,
   assets,
+  ring: () => popup.toggle('ring'),
   window: () => window,
   show,
   notify,
@@ -466,6 +495,49 @@ async function moveReviewed({ id, items, checkSpace }) {
 const actions = {
   activation: require('./activation')({ db, safeStorage, config: activationConfig }),
   ...pc.actions,
+  reopenBrowser: () => drive.reopenBrowser(),
+  cancelSignIn: () => drive.cancelSignIn(),
+  activityFolder: () => shell.openPath(root),
+  privacySettings: () => shell.openExternal('ms-settings:privacy'),
+  ring: () => popup.toggle('ring'),
+  openTray: () => popup.toggle('tray'),
+  hideWindow: () => {
+    if (tray) window.hide()
+  },
+  chartUpdate: ({ groups }) => {
+    chartGroups = groups
+  },
+  freeHistory: ({ period }) => freeSpace.read(db, native.volume(volume) || '', period),
+  clearFreeHistory: () => {
+    const id = native.volume(volume)
+    if (id) db.drop('freeSpace', id)
+  },
+  leaveScan({ names }) {
+    return (
+      dialog.showMessageBoxSync(window, {
+        type: 'question',
+        message: 'Leave while work is in progress?',
+        detail: names.join(', ') + '. Aborting discards partial results. Your files will stay in place.',
+        buttons: ['Continue in Background', 'Abort and Leave'],
+        defaultId: 0,
+        cancelId: 0,
+      }) === 1
+    )
+  },
+  disk: (args) => monitored('disk', args),
+  drill: (args) => monitored('drill', args),
+  duplicates: (args) => monitored('duplicates', args),
+  abortMeter({ request, drill }) {
+    const flag = measures.get((drill ? 'drill' : 'disk') + ':' + request)
+    if (flag) Atomics.store(flag, 0, 1)
+  },
+  abortComparison() {
+    const flag = measures.get('duplicates:0')
+    if (flag) Atomics.store(flag, 0, 1)
+  },
+  abortApps() {
+    appAbort?.abort()
+  },
   pressure({ id, enabled, snooze }) {
     const disk = db.get('volumes', id)
     check(disk)
@@ -604,12 +676,13 @@ const actions = {
   },
   scanControl({ request, operation }) {
     const signal = scanSignals.get(request)
+    if (scanProgress?.request === request) scanProgress.paused = operation === 'pause'
     if (!signal || Atomics.load(signal, 0) === 2) return
     check(['pause', 'resume', 'cancel'].includes(operation))
     Atomics.store(signal, 0, { pause: 1, resume: 0, cancel: 2 }[operation])
     Atomics.notify(signal, 0)
   },
-  async scan({ path, drive, request }) {
+  async scan({ path, drive, request, personal }) {
     if (!drive) check(!scope.inside(path, root) || !!test, 'Choose a folder outside Floppy data.')
     let key
     if (!drive)
@@ -621,9 +694,10 @@ const actions = {
     const signal = new Int32Array(new SharedArrayBuffer(4))
     scanSignals.set(request, signal)
     try {
-      return await run('scan', { path, drive, key, signal })
+      return await run('scan', { path, drive, key, signal, request, personal })
     } finally {
       scanSignals.delete(request)
+      if (scanProgress?.request === request) scanProgress = null
     }
   },
   searchText({ query }) {
@@ -710,7 +784,7 @@ const actions = {
       ram: os.totalmem(),
       os: win ? os.version().match(/Windows (?:Server )?\d+/i)?.[0] || 'Windows' : os.type(),
       downloads: test || app.getPath('downloads'),
-      home: os.homedir(),
+      home: test ? p.join(test, 'Disk') : os.homedir(),
       name: win ? 'Windows (' + volume.slice(0, 2) + ')' : 'Local Disk',
       version: app.getVersion(),
       desktop: app.getPath('desktop'),
@@ -718,7 +792,11 @@ const actions = {
     }
   },
   async settings(args) {
-    if ('hotkey' in args) pc.hotkey(args.hotkey)
+    if ('hotkey' in args) {
+      pc.hotkey(args.hotkey)
+      if (!settings().hotkey && !settings().shortcutAction && !args.shortcutAction)
+        args.shortcutAction = 'Action Ring'
+    }
     if ('clips' in args) pc.watch(args.clips)
     if ('mount' in args) db.put('supervisor', { id: 'drive', wanted: !!args.mount })
     check(!('letter' in args), 'Use the drive letter review in Cloud Drive.')
@@ -742,7 +820,10 @@ const actions = {
     if ('login' in args && win) app.setLoginItemSettings({ openAtLogin: args.login, path: process.execPath })
     if (args.theme) nativeTheme.themeSource = args.theme
     const value = await run('settings', args)
+    if (args.recordSpace === false) actions.clearFreeHistory()
+    if (args.recordSpace === true) sampleSpace()
     desktop()
+    popup?.update()
     return value
   },
   storage: () => shell.openExternal('ms-settings:storagesense'),
@@ -786,7 +867,13 @@ const actions = {
 
   async apps() {
     if (!win && test) return []
-    return JSON.parse(await ps('apps'))
+    const abort = new AbortController()
+    appAbort = abort
+    try {
+      return JSON.parse(await ps('apps', {}, abort.signal))
+    } finally {
+      if (appAbort === abort) appAbort = null
+    }
   },
   async extract({ id, folder }) {
     const j = await run('verify', { id })
@@ -1093,12 +1180,31 @@ async function monitorSpace() {
     } catch {}
   }
 }
+let lastCpu
 function trayStatus() {
   if (!tray) return
   const v = db.get('volumes', settings().pinnedDisk || '') || db.list('volumes')[0]
   const jobs = db.list('uploads')
   let status = 'Floppy'
-  if (v)
+  const live = settings().trayValue
+  if (live === 'RAM') status += ' · RAM ' + Math.round(100 * (1 - os.freemem() / os.totalmem())) + '%'
+  else if (live === 'CPU') {
+    const current = os
+      .cpus()
+      .reduce(
+        (v, cpu) => ({
+          idle: v.idle + cpu.times.idle,
+          total: v.total + Object.values(cpu.times).reduce((a, b) => a + b, 0),
+        }),
+        { idle: 0, total: 0 }
+      )
+    if (lastCpu && current.total > lastCpu.total)
+      status +=
+        ' · CPU ' +
+        Math.round(100 * (1 - (current.idle - lastCpu.idle) / (current.total - lastCpu.total))) +
+        '%'
+    lastCpu = current
+  } else if (v && live !== 'Off')
     try {
       if (native.volume(v.path) === v.id) {
         const st = fs.statfsSync(v.path)
@@ -1136,7 +1242,11 @@ function desktop() {
   tray = new Tray(p.join(assets, 'icon.png'))
   tray.setToolTip('Floppy')
   trayStatus()
-  tray.on('click', () => show())
+  tray.on('click', () => popup.toggle('tray').catch((e) => notify({ error: e.message })))
+  tray.on('double-click', () => {
+    popup.dismiss()
+    show()
+  })
   tray.setContextMenu(
     (trayMenu = Menu.buildFromTemplate(
       ['Overview', 'Files', 'Starter', 'Cloud Drive', 'Organize', 'Activity', 'Agents', 'Settings']
@@ -1201,11 +1311,37 @@ else {
     window.on('close', (e) => {
       if (!quitting) {
         e.preventDefault()
-        if (tray) window.hide()
+        if (tray && (scanSignals.size || measures.size || appAbort)) notify({ closeRequested: true })
+        else if (tray) window.hide()
         else app.quit()
       }
     })
 
+    popup = require('./popup')({
+      settings,
+      show,
+      notify,
+      health: () => pc.actions.health({ compact: true }),
+      summary: () => {
+        const stat = fs.statfsSync(volume)
+        const activity = db.list('activity')
+        const pending =
+          activity.filter((x) => x.pending).length + db.ids('uploads').length + db.ids('transfers').length
+        return {
+          disk: { total: stat.blocks * stat.bsize, free: stat.bavail * stat.bsize },
+          groups: chartGroups,
+          scan: scanProgress,
+          pending,
+          progress: transferProgress,
+          requests: db.list('requests').filter((x) => !x.status).length,
+          recent: activity
+            .filter((x) => !x.pending)
+            .sort((a, b) => b.time - a.time)
+            .slice(0, 6)
+            .map(({ type, size, time }) => ({ type, size, time })),
+        }
+      },
+    })
     window.loadFile(p.join(__dirname, 'index.html'))
     desktop()
     pc.start()
@@ -1221,7 +1357,15 @@ else {
         if (!quitting && !storage.busy() && powerMonitor.getSystemIdleState(1) !== 'locked')
           drive.nativeRoot.track(access.busy).catch((e) => notify({ error: e.message }))
       }, 3000)
-    setInterval(trayStatus, 15000)
+    let tipTime = 0
+    setInterval(() => {
+      if (tray && Date.now() - tipTime >= (settings().trayRate || 5) * 1000) {
+        tipTime = Date.now()
+        trayStatus()
+      }
+    }, 1000)
+    sampleSpace()
+    setInterval(sampleSpace, 60000)
     setInterval(monitorSpace, 60000)
     setInterval(
       () =>
@@ -1280,6 +1424,7 @@ else {
         return
       if (drive.mounted()) await drive.eject()
       await drive.nativeRoot.close()
+      popup?.dismiss()
       pc.close()
       quitting = true
       app.quit()

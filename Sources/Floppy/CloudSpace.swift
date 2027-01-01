@@ -98,7 +98,7 @@ struct CloudSpace: View {
                 }
               }
             }.padding(.trailing, 6)
-          }
+          }.scrollWhenNeeded()
           Divider()
           ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -120,7 +120,7 @@ struct CloudSpace: View {
                 Text("For iCloud and sync folders, use the provider’s controls in Finder.").roomDetail()
               }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(.trailing, 6)
-          }.frame(width: 270)
+          }.scrollWhenNeeded().frame(width: 270)
         }
       } else {
         Spacer()

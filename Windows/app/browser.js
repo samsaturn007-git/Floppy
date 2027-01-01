@@ -1,4 +1,5 @@
-let gridView = false,
+let recentDrive,
+  gridView = false,
   activeScan,
   scanRequest = 0
 let selected = new Set(),
@@ -43,6 +44,12 @@ function scanView() {
     '<p>' +
     (paused ? 'Resume when you’re ready.' : 'Looking for files to review. Nothing will be moved.') +
     '</p>' +
+    '<div class="scanReading"><progress aria-label="Estimated scan progress" max="1" value="' +
+    (activeScan.reading?.fraction || 0) +
+    '"></progress><span>' +
+    scanSummary() +
+    '</span></div>' +
+    '<small>Estimated by top-level items. Large folders may take longer.</small>' +
     '<div class="row">' +
     btn(
       paused ? 'Resume' : 'Pause',
@@ -74,14 +81,33 @@ async function controlScan(operation, silent = false) {
   }
   await signal
 }
-async function readFolders(paths, { profile = false, drive = false, skipped = 0, background = false } = {}) {
+async function readFolders(
+  paths,
+  { profile = false, personal = false, drive = false, skipped = 0, background = false } = {}
+) {
   if (background && activeScan) return
+  if (comparison) await stopComparison()
   if (activeScan) controlScan('cancel', true).catch(fail)
   if ($('footer[data-scan-notice]')) $('footer').hidden = true
   const request = ++scanRequest
   const path = paths[0]
-  const label = profile ? 'your folders' : base(path)
-  activeScan = { request, label, paused: false, drive, path, background }
+  const label = personal ? 'This PC' : profile ? 'your folders' : base(path)
+  const epoch = snapshotEpoch
+  activeScan = {
+    request,
+    label,
+    paused: false,
+    drive,
+    path,
+    background,
+    count: paths.length,
+    index: 0,
+    files: 0,
+    bytes: 0,
+    skipped,
+    location: drive ? locationItem : null,
+  }
+  backgroundStatus()
   scanning = true
   const seen = new Set(),
     list = []
@@ -96,7 +122,11 @@ async function readFolders(paths, { profile = false, drive = false, skipped = 0,
     for (const folder of paths) {
       if (request !== scanRequest) return
       try {
-        data = await call('scan', { path: folder, drive, request })
+        data = await call('scan', { path: folder, drive, request, personal })
+        if (request !== scanRequest) return
+        activeScan.files += data.items.length
+        activeScan.bytes += data.items.reduce((sum, x) => sum + x.size, 0)
+        activeScan.skipped += data.skipped
         // A pause can cross a worker reply between two profile folders.
         if (activeScan?.request === request && activeScan.paused) await waitForResume()
         if (request !== scanRequest) return
@@ -112,10 +142,18 @@ async function readFolders(paths, { profile = false, drive = false, skipped = 0,
         if (!profile || /Stopped|Cancelled|Scan cancelled/i.test(e.message)) throw e
         skipped++
       }
+      if (request === scanRequest) activeScan.index++
     }
     if (request !== scanRequest) return
     if (profile) {
+      const folders = new Map()
+      for (const x of list) {
+        const path = dir(x.path).replace(/[\\/]$/, '')
+        if (!folders.has(path)) folders.set(path, { path, name: base(path), size: 0, folder: true })
+        folders.get(path).size += x.allocated
+      }
       data = {
+        folders: [...folders.values()].sort((a, b) => b.size - a.size),
         profile: true,
         roots: paths,
         root: sys.home,
@@ -125,15 +163,24 @@ async function readFolders(paths, { profile = false, drive = false, skipped = 0,
       }
     }
     if (drive) {
-      if (locationItem?.path !== path) return
+      if (locationItem?.path !== path) {
+        recentDrive = { path, data }
+        return
+      }
       driveData = data
     } else {
       if (state.keepers?.length) await refresh()
       if (!state.settings.id) await setting('measure', false)
-      if (!profile && state.settings.scan !== false && path.startsWith(sys.home)) await setting('last', path)
+      data.scope = personal ? 'This PC' : profile ? 'My files' : 'Last folder'
+      if (!profile && !personal && launchEnabled(state.settings)) await setting('last', path)
       if (activeScan?.request === request && activeScan.paused) await waitForResume()
       if (request !== scanRequest) return
       scanData = data
+      saveInventory(data.scope, data, epoch).then((token) => {
+        data.token = token
+        if (token && data.matches) saveGroups(data, data.matches).catch(fail)
+      })
+      if (state.settings.compareLocal) compareLocal(data)
     }
     if (drive || filePages.includes(page)) {
       selected = new Set(data.items.filter((x) => x.selected))
@@ -149,6 +196,7 @@ async function readFolders(paths, { profile = false, drive = false, skipped = 0,
     if (request === scanRequest) {
       activeScan = null
       scanning = false
+      backgroundStatus()
       if (
         $('#scanning') ||
         (completed &&
@@ -159,6 +207,7 @@ async function readFolders(paths, { profile = false, drive = false, skipped = 0,
   }
 }
 async function scanFolder(path, drive = false, background = false) {
+  if (!drive && scanData?.scope === 'This PC' && path === scanData.root) return scanPC(background)
   if (!drive && scanData?.profile && path === scanData.root)
     return scanProfileRoots(scanData.roots, 0, background)
   return readFolders([path], { drive, background })
@@ -173,9 +222,10 @@ async function quickScan() {
 async function chooseScan() {
   const folder = await pick()
   if (!folder) return
+  closeDialog()
   if (!['Free Up Space', 'Organize', 'Files'].includes(page)) await navigate('Free Up Space')
   resetBrowser()
-  await scanFolder(folder)
+  await readFolders([folder])
 }
 async function chooseCopy() {
   const paths = await pick('file', true)
@@ -465,6 +515,7 @@ function fileBrowser() {
       primary('Quick Scan', quickScan, 'scan', scanning) +
         btn('Choose Folder…', chooseScan, 'folder') +
         btn('Scan profile…', profileScan) +
+        btn('Scan This PC', () => scanPC(), 'monitor') +
         btn('Try samples', sampleFiles) +
         btn('Search saved text…', () => savedSearch(), 'search')
     )
@@ -484,13 +535,17 @@ function fileBrowser() {
   return (
     '<div class="browser">' +
     hero(
-      locationItem?.name || (data.profile ? 'Personal folders' : base(data.root)),
+      locationItem?.name ||
+        (data.scope === 'This PC' ? 'This PC' : data.profile ? 'Personal folders' : base(data.root)),
       '<b>' +
         bytes(size) +
         (items.some((x) => x.allocationKnown === false)
           ? ' estimated · includes logical sizes'
           : ' on disk') +
-        '</b>',
+        '</b>' +
+        (data.savedAt
+          ? ' · Saved ' + esc(new Date(data.savedAt).toLocaleString()) + ' · Refresh for changes'
+          : ''),
       true
     ) +
     '<div class="bar row">' +
@@ -525,6 +580,7 @@ function fileBrowser() {
           )
           .join('') +
         '</div>') +
+    (page === 'Free Up Space' && !subset ? suggestedSteps(items) : '') +
     (!organize && !locationItem && !subset ? cloudSuggestion(items) : '') +
     '<div class="row bar">' +
     select(['All', ...kinds], filter, (x) => {
@@ -865,120 +921,122 @@ function folders() {
   )
 }
 function duplicates() {
-  const files = subset || currentData().items
+  const data = currentData(),
+    files = subset || data.items,
+    full = !subset && !locationItem
   confirmAction(
     'Compare file contents?',
     '<p>Reading matching sizes can download synced files. Review each pair before removing anything.</p>',
     'Find Duplicates',
-    () =>
-      perform('duplicates', { files }, null, (groups) => {
-        const excluded = new Set()
-        let strategy = 'Oldest',
-          folder
-        const draw = () =>
-          panel(
-            'Duplicate files',
-            '<div class="row wrap">Keep ' +
-              select(['Oldest', 'Newest', 'In folder'], strategy, async (v) => {
-                if (v === 'In folder') {
-                  folder = await pick()
-                  if (!folder) return draw()
-                }
-                strategy = v
-                draw()
-              }) +
-              (folder && strategy === 'In folder' ? pathText(folder) : '') +
-              btn('Reset exclusions', () => {
-                excluded.clear()
-                draw()
-              }) +
-              '</div>' +
-              (groups
-                .map((g) => {
-                  const lock = state.keepers.find((k) => k.id === g[0].hash)
-                  const list = g
-                    .filter((x) => !excluded.has(x.identity))
-                    .sort((a, b) => (strategy === 'Newest' ? -1 : 1) * (a.modified - b.modified))
-                  const prefix = folder?.toLowerCase().replace(/[\\/]+$/, '') + '/'
-                  const inside = (x) => x.path.toLowerCase().replaceAll('\\', '/').startsWith(prefix)
-                  const keeper = lock
-                    ? list.find((x) => x.path === lock.path && x.identity === lock.identity)
-                    : strategy === 'In folder'
-                      ? list.find(inside)
-                      : list[0]
-                  return (
-                    '<div class="card indent"><b>' +
-                    list.length +
-                    ' copies · ' +
-                    bytes(g[0].size) +
-                    '</b>' +
-                    (lock
-                      ? line(
-                          'Locked · ' + pathText(lock.path),
-                          btn('Unlock', async () => {
-                            await call('lockKeeper', { hash: lock.hash, unlock: true })
-                            await refresh()
-                            draw()
-                          })
+    () => compareLocal(data, files, true, full)
+  )
+}
+function reviewDuplicates(groups) {
+  const excluded = new Set()
+  let strategy = 'Oldest',
+    folder
+  const draw = () =>
+    panel(
+      'Duplicate files',
+      '<div class="row wrap">Keep ' +
+        select(['Oldest', 'Newest', 'In folder'], strategy, async (v) => {
+          if (v === 'In folder') {
+            folder = await pick()
+            if (!folder) return draw()
+          }
+          strategy = v
+          draw()
+        }) +
+        (folder && strategy === 'In folder' ? pathText(folder) : '') +
+        btn('Reset exclusions', () => {
+          excluded.clear()
+          draw()
+        }) +
+        '</div>' +
+        (groups
+          .map((g) => {
+            const lock = state.keepers.find((k) => k.id === g[0].hash)
+            const list = g
+              .filter((x) => !excluded.has(x.identity))
+              .sort((a, b) => (strategy === 'Newest' ? -1 : 1) * (a.modified - b.modified))
+            const prefix = folder?.toLowerCase().replace(/[\\/]+$/, '') + '/'
+            const inside = (x) => x.path.toLowerCase().replaceAll('\\', '/').startsWith(prefix)
+            const keeper = lock
+              ? list.find((x) => x.path === lock.path && x.identity === lock.identity)
+              : strategy === 'In folder'
+                ? list.find(inside)
+                : list[0]
+            return (
+              '<div class="card indent"><b>' +
+              list.length +
+              ' copies · ' +
+              bytes(g[0].size) +
+              '</b>' +
+              (lock
+                ? line(
+                    'Locked · ' + pathText(lock.path),
+                    btn('Unlock', async () => {
+                      await call('lockKeeper', { hash: lock.hash, unlock: true })
+                      await refresh()
+                      draw()
+                    })
+                  )
+                : '') +
+              (!keeper ? '<p>Keeper outside this review or changed. Removal blocked.</p>' : '') +
+              list
+                .map((x) =>
+                  line(
+                    pathText(x.path) + date(x.modified) + (x === keeper ? ' · Keep' : ''),
+                    (lock && x !== keeper
+                      ? btn('Make keeper…', () =>
+                          confirmAction(
+                            'Change the protected copy?',
+                            pathText(lock.path) +
+                              '<p>The old copy will lose its keeper lock. Floppy will verify and protect this copy instead.</p>' +
+                              pathText(x.path),
+                            'Verify and change',
+                            async () => {
+                              await call('lockKeeper', {
+                                path: x.path,
+                                identity: x.identity,
+                                hash: lock.hash,
+                                replace: {
+                                  path: lock.path,
+                                  identity: lock.identity,
+                                  volume: lock.volume,
+                                },
+                              })
+                              await refresh()
+                              draw()
+                            }
+                          )
                         )
                       : '') +
-                    (!keeper ? '<p>Keeper outside this review or changed. Removal blocked.</p>' : '') +
-                    list
-                      .map((x) =>
-                        line(
-                          pathText(x.path) + date(x.modified) + (x === keeper ? ' · Keep' : ''),
-                          (lock && x !== keeper
-                            ? btn('Make keeper…', () =>
-                                confirmAction(
-                                  'Change the protected copy?',
-                                  pathText(lock.path) +
-                                    '<p>The old copy will lose its keeper lock. Floppy will verify and protect this copy instead.</p>' +
-                                    pathText(x.path),
-                                  'Verify and change',
-                                  async () => {
-                                    await call('lockKeeper', {
-                                      path: x.path,
-                                      identity: x.identity,
-                                      hash: lock.hash,
-                                      replace: {
-                                        path: lock.path,
-                                        identity: lock.identity,
-                                        volume: lock.volume,
-                                      },
-                                    })
-                                    await refresh()
-                                    draw()
-                                  }
-                                )
-                              )
-                            : '') +
-                            (keeper && x !== keeper && !(strategy === 'In folder' && inside(x))
-                              ? btn('Review Pair', () => pair(x, keeper))
-                              : '') +
-                            (lock?.identity === x.identity
-                              ? ''
-                              : btn(lock ? 'Reassign' : 'Lock', async () => {
-                                  await call('lockKeeper', x)
-                                  await refresh()
-                                  draw()
-                                })) +
-                            btn('Exclude', () => {
-                              excluded.add(x.identity)
-                              draw()
-                            })
-                        )
-                      )
-                      .join('') +
-                    '</div>'
+                      (keeper && x !== keeper && !(strategy === 'In folder' && inside(x))
+                        ? btn('Review Pair', () => pair(x, keeper))
+                        : '') +
+                      (lock?.identity === x.identity
+                        ? ''
+                        : btn(lock ? 'Reassign' : 'Lock', async () => {
+                            await call('lockKeeper', x)
+                            await refresh()
+                            draw()
+                          })) +
+                      btn('Exclude', () => {
+                        excluded.add(x.identity)
+                        draw()
+                      })
                   )
-                })
-                .join('') || 'No identical files found.'),
-            '',
-            800
-          )
-        draw()
-      })
-  )
+                )
+                .join('') +
+              '</div>'
+            )
+          })
+          .join('') || 'No identical files found.'),
+      '',
+      800
+    )
+  draw()
 }
 function pair(a, b) {
   panel(

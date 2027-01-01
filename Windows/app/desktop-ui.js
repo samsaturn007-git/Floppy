@@ -277,9 +277,12 @@ async function healthPanel(pin, live = false, prior) {
     '<div id="healthSample"></div>' +
       line('Memory available', bytes(s.available) + ' / ' + bytes(s.total)) +
       line('Processor', s.cpu == null ? 'Unavailable' : s.cpu + '%') +
-      line('Graphics', esc(s.gpu || 'Unavailable')) +
+      line('Graphics', esc(s.gpu || 'Unavailable') + (s.gpuLoad == null ? '' : ' · ' + s.gpuLoad + '%')) +
       line('Disk activity', s.disk == null ? 'Unavailable' : bytes(s.disk) + '/s') +
       line('Network', s.network == null ? 'Unavailable' : bytes(s.network) + '/s') +
+      line('Power', esc(s.power || 'Unavailable')) +
+      (s.batteryHealth == null ? '' : line('Estimated battery health', s.batteryHealth + '%')) +
+      (s.cycles == null ? '' : line('Battery cycles', s.cycles)) +
       line('Thermal zone', s.temperature == null ? 'Unavailable' : s.temperature + ' °C') +
       line('Battery', s.battery == null ? 'Unavailable' : s.battery + '%') +
       line('Windows Security · real-time protection', status(s.security?.RealTimeProtectionEnabled)) +

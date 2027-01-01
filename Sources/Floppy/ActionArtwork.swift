@@ -7,9 +7,9 @@ struct ActionArtwork: View {
 
     var tint: Color {
       switch self {
-      case .copy: FloppyStyle.jade
+      case .copy: FloppyStyle.colors.graph
       case .drive: FloppyStyle.greenMidtone
-      case .restore: FloppyStyle.amber
+      case .restore: FloppyStyle.artworkSeries?.secondary ?? FloppyStyle.amber
       }
     }
   }
@@ -58,7 +58,7 @@ struct ActionArtwork: View {
         .fill(
           .linearGradient(
             colors: [
-              FloppyStyle.greenHighlight, FloppyStyle.greenShadow,
+              FloppyStyle.colors.highlight, FloppyStyle.accent,
             ],
             startPoint: .top, endPoint: .bottom)
         )
@@ -67,7 +67,7 @@ struct ActionArtwork: View {
         )
         .frame(width: 44, height: 26)
         .shadow(color: .black.opacity(0.14), radius: 1, y: -0.5)
-        .rotation3DEffect(.degrees(lifted ? -27 : -5), axis: (1, 0, 0), anchor: .bottom)
+        .scaleEffect(x: lifted ? 1.05 : 1, y: lifted ? 0.79 : 1, anchor: .bottom)
     }.offset(y: 2)
   }
 
@@ -84,15 +84,15 @@ struct ActionArtwork: View {
         .fill(
           .linearGradient(
             colors: [
-              Color(rgb: 0x69C7AB), Color(rgb: 0xD5FFF0),
-              Color(rgb: 0x12967A),
+              FloppyStyle.greenMidtone, FloppyStyle.greenMidtone.mix(with: .white, by: 0.75, in: .device),
+              FloppyStyle.greenShadow,
             ],
             startPoint: .topLeading, endPoint: .bottomTrailing)
         )
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(.white.opacity(0.8)))
         .overlay(
           Image(systemName: "plus").font(.system(size: 15, weight: .bold))
-            .foregroundStyle(Color(rgb: 0x004934))
+            .foregroundStyle(FloppyStyle.colors.end)
         )
         .frame(width: 39, height: 31).offset(y: lifted ? -12 : -8)
       HStack(spacing: 10) {
@@ -108,8 +108,8 @@ struct ActionArtwork: View {
       Circle().fill(
         .linearGradient(
           colors: [
-            Color(rgb: 0xFFCA64),
-            Color(rgb: 0xD85A18),
+            FloppyStyle.artworkSeries?.secondary ?? Color(rgb: 0xFFCA64),
+            FloppyStyle.hasCustomSeries ? FloppyStyle.colors.end : Color(rgb: 0xD85A18),
           ],
           startPoint: .top, endPoint: .bottom)
       )
@@ -126,18 +126,18 @@ struct ActionArtwork: View {
 struct FileGlyph: View {
   let category: String
 
-  static func style(_ category: String) -> (symbol: String, color: Color) {
-    switch category {
-    case "Documents": ("doc.text.fill", FloppyStyle.jade)
-    case "Images": ("photo.fill", Color(light: 0xBB641F, dark: 0xF4AC67))
-    case "Videos": ("film.fill", Color(light: 0x7957AF, dark: 0xC3A0FB))
-    case "Audio": ("music.note", Color(light: 0xB34D68, dark: 0xF399B2))
-    case "Archives": ("doc.zipper", FloppyStyle.amber)
-    case "Installers": ("shippingbox.fill", Color(light: 0x489E94, dark: 0x63CEC1))
-    case "Developer":
-      ("chevron.left.forwardslash.chevron.right", Color(light: 0x2E76B0, dark: 0x87C4F2))
-    case "Caches & logs": ("clock.fill", FloppyStyle.muted)
-    default: ("doc.fill", FloppyStyle.muted)
+  static func style(_ category: String, palette: ThemeColors = FloppyStyle.colors) -> (symbol: String, color: Color) {
+    let series = palette.storage
+    return switch category {
+    case "Documents": ("doc.text.fill", series.cool)
+    case "Images": ("photo.fill", series.bright)
+    case "Videos": ("film.fill", series.secondary)
+    case "Audio": ("music.note", series.soft)
+    case "Archives": ("doc.zipper", series.tertiary)
+    case "Installers": ("shippingbox.fill", series.warm)
+    case "Developer": ("chevron.left.forwardslash.chevron.right", palette.graph)
+    case "Caches & logs": ("clock.fill", series.deep)
+    default: ("doc.fill", series.neutral)
     }
   }
 

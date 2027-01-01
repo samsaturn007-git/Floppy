@@ -54,6 +54,12 @@ function state(root) {
       const row = get.get(kind, id)
       if (row) return JSON.parse(row.data)
     },
+    ids(kind) {
+      return db
+        .prepare('SELECT id FROM records WHERE kind=? ORDER BY rowid DESC')
+        .all(kind)
+        .map((x) => x.id)
+    },
     list(kind) {
       return list.all(kind).map((x) => JSON.parse(x.data))
     },

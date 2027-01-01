@@ -219,14 +219,14 @@ struct CleanupSelection: Identifiable {
     let captures = groups.contains(.screenshots) || groups.contains(.recordings)
     for file in files {
       try Task.checkCancellation()
-      guard !file.linked, !file.url.isSync, !protectedCleanupName(file.url),
-        !keepFolder.covers(file.url.standardizedFileURL.path),
-        !["Developer", "Caches & logs"].contains(file.category),
+      guard !file.linked, !["Developer", "Caches & logs"].contains(file.category),
         (groups.contains(.large) && file.size >= 100_000_000)
           || (groups.contains(.copies) && matches[file.id] != nil)
           || (groups.contains(.installers) && file.category == "Installers")
           || (groups.contains(.downloads) && CleanupGroup.oldDownload(file, now: now))
           || (captures && CleanupGroup.capture(file).map(groups.contains) == true),
+        !file.url.isSync, !protectedCleanupName(file.url),
+        protected == nil || !keepFolder.covers(file.url.standardizedFileURL.path),
         seen.insert(file.stamp.key).inserted else { continue }
       items.append(file)
     }

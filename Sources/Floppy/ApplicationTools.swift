@@ -93,7 +93,7 @@ struct ArchivedApps: View {
             Button("Restore…") { m.restoreApp(a) }
           }.disabled(!a.archive.exists || m.busy != nil)
         }
-      }.frame(maxHeight: 115)
+      }.scrollWhenNeeded().frame(maxHeight: 115)
     }
   }
 }

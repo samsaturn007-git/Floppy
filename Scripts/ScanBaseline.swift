@@ -31,10 +31,12 @@ import Foundation
       let start = ProcessInfo.processInfo.systemUptime
       func elapsed() -> Double { (ProcessInfo.processInfo.systemUptime - start) * 1000 }
       var files = 0
+      var ticks = [ScanMeter.Reading]()
+      let meter = ScanMeter { ticks.append($0) }
       let scan: Scan
       do {
         scan = try Scan.run([root], inside: true, localOnly: true,
-                            excludedFolders: [excluded.path]) { batch in
+                            excludedFolders: [excluded.path], meter: meter) { batch in
           if files == 0 && !batch.isEmpty { first.append(elapsed()) }
           try check(!batch.contains(where: { $0.name == "Private.txt" }), "Protected file in batch")
           files += batch.count
@@ -44,6 +46,10 @@ import Foundation
         continue
       }
       full.append(elapsed())
+      try check(ticks.first?.fraction == 0 && ticks.last?.fraction == 1 && ticks.last?.files == count
+                && ticks.last?.skipped == scan.skipped && zip(ticks, ticks.dropFirst()).allSatisfy {
+                  $0.files <= $1.files && ($0.fraction ?? 0) <= ($1.fraction ?? 0)
+                }, "Incorrect scan progress")
       try check(scan.files.count == count && files == count && scan.skipped >= 3
                 && !scan.files.contains { $0.name == "Private.txt" }, "Unexpected scan coverage")
     }
@@ -56,7 +62,18 @@ import Foundation
       print("PASS R1 local results, cancellation, denied folder, exclusion and link")
       return
     }
-    print("PASS \(count) local files × 20 scans, denied folder, exclusion and link skipped")
+    let single = root.child("Wrapper")
+    let nested = single.child("Contents")
+    try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+    for i in 0..<256 { try Data().write(to: nested.child("File-\(i).txt")) }
+    var readings = [ScanMeter.Reading]()
+    _ = try Scan.run([single], meter: ScanMeter { readings.append($0) }) { _ in
+      // Ensure the next batch crosses the UI reporting interval.
+      if readings.count == 1 { Thread.sleep(forTimeInterval: 0.22) }
+    }
+    try check(readings.contains { $0.files > 0 && ($0.fraction ?? 0) > 0 && ($0.fraction ?? 1) < 1 },
+              "Missing intermediate progress for a single nested folder")
+    print("PASS nested folder progress, \(count) local files × 20 scans, denied folder, exclusion and link skipped")
     print("First batch p95 \(Int(first.sorted()[18])) ms · full scan p95 \(Int(full.sorted()[18])) ms")
   }
 }

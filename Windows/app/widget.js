@@ -14,6 +14,9 @@ window.addEventListener('DOMContentLoaded', () => {
             : Math.round(n / 1000) + ' KB') + unit
       : 'Unavailable'
   ipcRenderer.on('reading', (_, s) => {
+    const root = document.documentElement
+    for (const key of ['theme', 'lightTheme', 'darkTheme']) root.dataset[key] = s[key] || ''
+    root.dispatchEvent(new Event('widget-theme'))
     set('time', s.error ? 'Unavailable' : new Date().toLocaleTimeString())
     set('cpu', Number.isFinite(s.cpu) ? s.cpu + '%' : 'Unavailable')
     set('ram', bytes(s.available))

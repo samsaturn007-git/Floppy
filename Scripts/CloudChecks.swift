@@ -255,13 +255,11 @@ func reveal(_ url: URL) {}
     let host: String
     let client: String
     let scopes: Set<String>
-    let pkce: Bool
     var verified = false
-    init(_ host: String, _ client: String, scopes: Set<String> = [], pkce: Bool = false) {
+    init(_ host: String, _ client: String, scopes: Set<String> = []) {
       self.host = host
       self.client = client
       self.scopes = scopes
-      self.pkce = pkce
     }
     func open(_ url: URL) -> Bool {
       guard url.scheme == "http", url.host == "127.0.0.1", url.port == 53682, url.path == "/auth",
@@ -293,15 +291,16 @@ func reveal(_ url: URL) {}
         else { return false }
         func field(_ key: String) -> String? { target.queryItems?.first { $0.name == key }?.value }
         let box = host == "floppy-box-auth.ox-ervice.workers.dev"
-        let redirect = box ? "http://127.0.0.1:53682/" : "http://localhost:53682/"
+        let google = host == "accounts.google.com"
+        let redirect = box || google ? "http://127.0.0.1:53682/" : "http://localhost:53682/"
         verified =
           field("state") == state && field("response_type") == "code"
           && field("client_id") == client && field("client_secret") == nil
           && field("code_verifier") == nil
-          && (!pkce
-            || (field("code_challenge_method") == "S256"
-              && field("code_challenge")?.count == 43
-              && field("redirect_uri") == redirect))
+          && field("code_challenge_method") == "S256"
+          && field("code_challenge")?.count == 43
+          && field("redirect_uri") == redirect
+          && (!google || field("access_type") == "offline")
           && (host != "www.dropbox.com" || field("token_access_type") == "offline")
           && (!box || target.path == "/authorize")
           && (scopes.isEmpty
@@ -354,23 +353,27 @@ func reveal(_ url: URL) {}
     try check(try disk.accounts() == prior, "Missing Box client changed accounts")
     disk.clients = .registered
     print("PASS no shared Box fallback when the registration is invalid")
+    let googleID = try GoogleOAuth.bundled().clientID
+    let packaged = CommandLine.arguments.contains("--google-sign-in")
+    try check((googleID != "floppy-checks.apps.googleusercontent.com") == packaged,
+              "Unexpected desktop client for the Google Drive handoff test")
     let tests: [(DriveProvider, Redirect)] = [
       (
         .google,
         Redirect(
-          "accounts.google.com", "floppy-checks.apps.googleusercontent.com",
+          "accounts.google.com", googleID,
           scopes: ["https://www.googleapis.com/auth/drive"])
       ),
       (
         .microsoft,
         Redirect(
           "login.microsoftonline.com", microsoftID,
-          scopes: ["Files.ReadWrite", "offline_access"], pkce: true)
+          scopes: ["Files.ReadWrite", "offline_access"])
       ),
       (
         .box,
         Redirect(
-          "floppy-box-auth.ox-ervice.workers.dev", boxID, scopes: ["root_readwrite"], pkce: true)
+          "floppy-box-auth.ox-ervice.workers.dev", boxID, scopes: ["root_readwrite"])
       ),
       (
         .dropbox,
@@ -379,7 +382,7 @@ func reveal(_ url: URL) {}
           scopes: [
             "account_info.read", "files.metadata.read", "files.metadata.write",
             "files.content.read", "files.content.write",
-          ], pkce: true)
+          ])
       ),
     ]
     for (provider, probe) in tests {

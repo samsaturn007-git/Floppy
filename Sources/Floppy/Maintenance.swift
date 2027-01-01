@@ -175,7 +175,7 @@ struct MaintenanceEntry: Identifiable {
   }
 
   static func scan(_ scope: MaintenanceScope, home: URL, apps: [Installed], files: [Item],
-                   excluded: [URL], now: Date = Date()) throws -> [Self] {
+                   excluded: [URL], now: Date = Date(), progress: (Int, Int) -> Void = { _, _ in }) throws -> [Self] {
     var rows = [Self]()
     var targets = [(String, String, String?)]()
     switch scope {
@@ -192,7 +192,13 @@ struct MaintenanceEntry: Identifiable {
     case .system: targets = system.map { ($0.0, $0.1, nil) }
     }
     let device = try Stamp(home, directory: true).device
-    for (name, relative, bundle) in targets {
+    var last = Date.distantPast
+    for (index, target) in targets.enumerated() {
+      let (name, relative, bundle) = target
+      if Date().timeIntervalSince(last) > 0.18 {
+        progress(index, targets.count)
+        last = Date()
+      }
       try Task.checkCancellation()
       guard let url = try? home.safeChild(relative), (try? Stamp(url, directory: true).device) == device,
         !url.isSync, !url.inVault, !ScanExclusions.overlaps(url, excluded)
@@ -309,8 +315,11 @@ struct MaintenanceChart: View {
   @Binding var focus: URL?
   let scroll: (URL) -> Void
 
-  static let colors = [FloppyStyle.jade, CleanupGroup.large.color, CleanupGroup.copies.color,
-                       FloppyStyle.amber, CleanupGroup.recordings.color, FloppyStyle.slate]
+  static var colors: [Color] {
+    let palette = FloppyStyle.colors
+    let series = palette.storage
+    return palette.samples + [series.deep, series.soft, series.bright, series.pale]
+  }
   static func color(_ index: Int) -> Color { colors[index % colors.count] }
 
   var body: some View {
@@ -372,6 +381,14 @@ struct MaintenanceView: View {
   @Local private var focus: URL?
   @Local private var availableOnly = false
   @Local private var permanent = false
+  @Local private var progress = (done: 0, total: 0)
+  private var fraction: Double? {
+    progress.total > 0 ? Double(progress.done) / Double(progress.total) : nil
+  }
+
+  private func mayLeave() -> Bool {
+    !loading || confirm("Abort cache scan?", "Unfinished measurements will be discarded.", "Abort Scan", destructive: true)
+  }
 
   private func active(_ row: MaintenanceEntry) -> Bool {
     row.bundle.map { bundle in
@@ -398,7 +415,7 @@ struct MaintenanceView: View {
         }
         Button("Refresh", systemImage: "arrow.clockwise") { revision += 1 }.glassAction().disabled(loading)
       }
-      Picker("Location", selection: $scope) {
+      Picker("Location", selection: Binding(get: { scope }, set: { if mayLeave() { scope = $0 } })) {
         ForEach(MaintenanceScope.allCases, id: \.self) { Text($0.rawValue) }
       }.utilitySelector()
       Text(scope.detail + (scope == .system ? "" : " " + level.detail))
@@ -425,6 +442,7 @@ struct MaintenanceView: View {
       .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) {
         _ in refreshRunning()
       }
+      .interactiveDismissDisabled(loading)
       .onChange(of: scope) { availableOnly = false; permanent = false }
       .task(id: "\(scope.rawValue)-\(revision)") {
         await loadRows()
@@ -443,6 +461,13 @@ struct MaintenanceView: View {
               Label(bytes(available.reduce(0) { $0 + $1.size }) + " available to review", systemImage: "checkmark.shield")
                 .foregroundStyle(FloppyStyle.link).font(.callout)
               Spacer()
+              if let largest = available.first {
+                Button("Review largest") {
+                  availableOnly = true
+                  focus = largest.id
+                  DispatchQueue.main.async { reader.scrollTo(largest.id, anchor: .center) }
+                }.buttonStyle(.link).accessibilityHint(largest.title + ", " + bytes(largest.size))
+              }
               Toggle("Available only", isOn: $availableOnly)
                 .onChange(of: availableOnly) { focus = nil }
             }
@@ -454,8 +479,8 @@ struct MaintenanceView: View {
           .overlay {
             if loading {
               VStack(spacing: 8) {
-                ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.62).frame(height: 148)
-                Text("Measuring local folders…").foregroundStyle(FloppyStyle.muted)
+                ScanArtwork(fraction: fraction).frame(width: 222, height: 222).scaleEffect(0.62).frame(height: 148)
+                Text(fraction.map { "\(Int($0 * 100))% · \(progress.done) of \(progress.total) locations checked" } ?? "Finding local folders…").foregroundStyle(FloppyStyle.muted)
               }
             }
             else if rows.isEmpty { Text(error ?? "No matching folders were accessible.").foregroundStyle(.secondary) }
@@ -477,7 +502,7 @@ struct MaintenanceView: View {
           .font(.headline).monospacedDigit()
       }
       Spacer()
-      Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+      Button("Done") { if mayLeave() { dismiss() } }.keyboardShortcut(.cancelAction)
       if scope != .system {
         Button(permanent ? "Delete Permanently…" : "Move to Trash…", role: .destructive) {
           m.moveCaches(selection, level: level, permanent: permanent)
@@ -489,6 +514,7 @@ struct MaintenanceView: View {
 
   private func loadRows() async {
     loading = true
+    progress = (0, 0)
     permanent = false
     error = nil
     chosen = []
@@ -510,11 +536,16 @@ struct MaintenanceView: View {
       }
       loading = false
     #else
+    let token = revision
     let section = scope, home = m.home, files = m.scan.files, excluded = m.protectedLocations
     let worker = Task.detached(priority: .utility) {
       let apps = section == .apps
         ? try AppInventory.discover(in: AppInventory.folders, library: home.child("Library")) : []
-      let entries = try MaintenanceEntry.scan(section, home: home, apps: apps, files: files, excluded: excluded)
+      let entries = try MaintenanceEntry.scan(section, home: home, apps: apps, files: files, excluded: excluded) { done, total in
+        DispatchQueue.main.async {
+          if scope == section && revision == token && loading { progress = (done, total) }
+        }
+      }
       var busy = Set<URL>()
       if section == .tools {
         let processes = try CacheTool.processes()

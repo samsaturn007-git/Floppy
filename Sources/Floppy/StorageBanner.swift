@@ -1,6 +1,51 @@
 import Core
 import SwiftUI
 
+/// The menu extra and Overview use the same proportions, order and category key.
+struct CapacityBar: View {
+  let slices: [DiskSlice]
+  let capacity, free: Int64
+  let busy: Bool
+  var explore: ((DiskGroup) -> Void)? = nil
+  @ReducedMotion private var reduce: Bool
+
+  var body: some View {
+    GeometryReader { proxy in
+      let width = proxy.size.width
+      HStack(spacing: 0) {
+        if slices.isEmpty {
+          segment(max(0, capacity - free), width: width, color: FloppyStyle.colors.graph, title: "In use")
+        } else {
+          ForEach(slices) { slice in
+            let title = slice.label(busy)
+            let bar = segment(slice.size, width: width, color: slice.id.tint, title: title)
+            if let explore {
+              Button { explore(slice.id) } label: { bar }
+                .buttonStyle(.plain).accessibilityLabel(title)
+                .accessibilityValue(bytes(slice.size)).accessibilityHint("Explore in Space Map")
+            } else {
+              bar
+            }
+          }
+        }
+        FloppyStyle.colors.freeSpace.frame(maxWidth: .infinity).help(bytes(free) + " free")
+          .accessibilityHidden(true)
+      }.clipShape(Capsule())
+        .animation(reduce ? nil : .easeOut(duration: 0.22), value: slices.map(\.size))
+    }
+  }
+
+  private func segment(_ amount: Int64, width: CGFloat, color: Color, title: String) -> some View {
+    let size = width * Double(amount) / Double(max(1, capacity))
+    return RoundedRectangle(cornerRadius: 3).fill(.linearGradient(colors: [
+      color.mix(with: .white, by: 0.17, in: .device), color, color.mix(with: .black, by: 0.07, in: .device)
+    ], startPoint: .top, endPoint: .bottom))
+      .overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(.white.opacity(0.16)))
+      .padding(.trailing, min(explore == nil ? 1 : 2, size * 0.1)).frame(width: max(0, size))
+      .help(title + " · " + bytes(amount))
+  }
+}
+
 /// Physical capacity stays independent of scan estimates. APFS blocks can be
 /// shared, and a chosen folder may even live on a different disk.
 struct StorageBanner: View {
@@ -13,12 +58,6 @@ struct StorageBanner: View {
 
   private var used: Int64 { max(0, m.capacity - m.free) }
   private var fraction: Double { min(1, Double(used) / Double(max(1, m.capacity))) }
-  // The overview uses the same colors as the chart. If APFS estimates
-  // exceed physical usage, show only the actual used/free split.
-  private var breakdown: [DiskSlice] {
-    guard !cleanup, m.diskUsage.measured > 0, m.diskUsage.measured <= used else { return [] }
-    return m.diskUsage.slices(used: used).filter { $0.size > 0 }
-  }
 
   var body: some View {
     VStack(alignment: .leading, spacing: compact ? 10 : 14) {
@@ -34,27 +73,11 @@ struct StorageBanner: View {
         }
       }
       if m.capacity > 0 {
-        let slices = breakdown
-        GeometryReader { proxy in
-          let width = proxy.size.width
-          HStack(spacing: 0) {
-            if slices.isEmpty {
-              segment(used, width: width, color: DiskGroup.developer.tint, title: "In use")
-            } else {
-              ForEach(slices) { slice in
-                segment(slice.size, width: width, color: slice.id.tint, title: slice.label(m.diskUsage.current != nil))
-                  .onTapGesture {
-                    m.initialMapGroup = slice.id == .remainder ? nil : slice.id
-                    m.route = .page(.spaceMap)
-                  }
-              }
-            }
-            FloppyStyle.ink.opacity(0.115).frame(width: max(0, width * (1 - fraction)))
-              .help(bytes(m.free) + " free")
-          }
-          .clipShape(RoundedRectangle(cornerRadius: 7))
-          .animation(reduce ? nil : .easeOut(duration: 0.22), value: slices.map(\.size))
-        }.frame(height: compact ? 18 : 24).accessibilityHidden(true)
+        let slices = cleanup ? [] : m.diskUsage.capacitySlices(used: used)
+        CapacityBar(slices: slices, capacity: m.capacity, free: m.free, busy: m.diskUsage.current != nil) { id in
+          m.initialMapGroup = id == .remainder ? nil : id
+          m.route = .page(.spaceMap)
+        }.frame(height: compact ? 18 : 24).accessibilityHidden(slices.isEmpty)
         HStack(spacing: compact ? 12 : 18) {
           if slices.isEmpty {
             key("In use", used, DiskGroup.developer.tint)
@@ -64,10 +87,10 @@ struct StorageBanner: View {
               key(missing.label(m.diskUsage.current != nil), missing.size, missing.id.tint)
             }
           }
-          key("Free", m.free, FloppyStyle.ink.opacity(0.15))
+          key("Free", m.free, FloppyStyle.colors.freeSpace)
           Spacer(minLength: 0)
           if cleanup && !compact {
-            Text("Quick Scan checks six personal folders.").foregroundStyle(FloppyStyle.muted)
+            Text("Scan This Mac measures storage and reviews your files.").foregroundStyle(FloppyStyle.muted)
           } else if !cleanup {
             Button("Try Sample", systemImage: "play.circle") { sample = true }
               .buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
@@ -88,7 +111,7 @@ struct StorageBanner: View {
             .buttonStyle(.plain).foregroundStyle(FloppyStyle.link).fixedSize()
         }
       }
-    }.padding(compact ? 14 : 18).card(17)
+    }.padding(compact ? 14 : 18).glassPlate(19)
       .sheet(isPresented: $sample) { CleanupWalkthrough().sheetStyle() }
       .sheet(isPresented: $options) { ScanOptionsView().sheetStyle() }
       .onAppear { m.refreshCapacity() }
@@ -97,16 +120,9 @@ struct StorageBanner: View {
       }
   }
 
-  private func segment(_ amount: Int64, width: CGFloat, color: Color, title: String) -> some View {
-    let size = width * Double(amount) / Double(max(1, m.capacity))
-    return color.clipShape(RoundedRectangle(cornerRadius: 3))
-      .padding(.trailing, min(2, size * 0.1)).frame(width: max(0, size))
-      .help(title + " · " + bytes(amount))
-  }
-
   private func key(_ title: String, _ size: Int64, _ color: Color) -> some View {
     HStack(spacing: 5) {
-      RoundedRectangle(cornerRadius: 2).fill(color).frame(width: 9, height: 9)
+      Circle().fill(color).frame(width: 9, height: 9)
       Text(title).foregroundStyle(FloppyStyle.muted)
       Text(bytes(size)).fontWeight(.semibold).monospacedDigit()
     }.accessibilityElement(children: .combine)
@@ -116,6 +132,7 @@ struct StorageBanner: View {
     if m.capacity > 0 {
       HStack(alignment: .firstTextBaseline, spacing: 6) {
         Text(bytes(m.free)).font(FloppyStyle.amount(compact ? 26 : 31)).tracking(-0.65)
+          .foregroundStyle(FloppyStyle.ink)
           .contentTransition(reduce ? .opacity : .numericText(value: Double(m.free)))
         Text("free of " + bytes(m.capacity)).foregroundStyle(FloppyStyle.muted)
         Text("·")
@@ -130,17 +147,23 @@ struct StorageBanner: View {
   @ViewBuilder private var actions: some View {
     HStack(spacing: compact ? 11 : 16) {
       if m.folderLoading {
-        ScanIndicator()
-        Text(m.folderPhase?.label ?? "Scanning…").foregroundStyle(FloppyStyle.muted)
-        Button("Stop") { if m.selectionRoot == nil { m.stopStartupFolder() } else { m.cancel() } }
+        if m.paused {
+          Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(FloppyStyle.amber)
+        } else if m.folderPhase != .waiting {
+          ScanIndicator(fraction: m.scanReading.fraction)
+        }
+        Text(m.folderPhase == .scanning ? m.scanReading.status : m.folderPhase?.label ?? "Scanning…")
+          .monospacedDigit().foregroundStyle(FloppyStyle.link)
+          .accessibilityLabel(m.folderPhase == .scanning ? m.scanReading.spoken : m.folderPhase?.label ?? "Scanning")
+        Button("Stop") { m.requestStopScan() }
       } else {
         Button("Choose Folder…") { m.chooseScan() }.buttonStyle(.plain)
-        Button("Scan This Mac") { m.scanThisMac() }.buttonStyle(.plain)
-          .help("Measure storage and review " + LaunchScan.mac.detail.lowercased())
-        Button("Quick Scan", systemImage: "viewfinder") { m.scanPersonalFiles() }
-          .buttonStyle(WorkspaceAction()).controlSize(.large)
+        Button("Quick Scan") { m.scanPersonalFiles() }.buttonStyle(.plain)
           .help("Quick Scan · " + LaunchScan.personal.detail)
           .accessibilityHint(LaunchScan.personal.detail)
+        Button("Scan This Mac", systemImage: "viewfinder") { m.scanThisMac() }
+          .buttonStyle(WorkspaceAction()).controlSize(.large)
+          .help("Measure storage and review " + LaunchScan.mac.detail.lowercased())
         Button("Scan Options", systemImage: "slider.horizontal.3") { options = true }
           .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(FloppyStyle.muted)
           .help("Scan options and exclusions")
@@ -152,7 +175,7 @@ struct StorageBanner: View {
 struct SystemInfo: View {
   let compact: Bool
 
-  private static let chip: String? = {
+  static let chip: String? = {
     var length = 0
     let key = "machdep.cpu.brand_string"
     guard sysctlbyname(key, nil, &length, nil, 0) == 0, length > 0 else { return nil }

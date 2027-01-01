@@ -14,6 +14,15 @@ public struct Item: Identifiable, Hashable {
   // Path rules always take priority. Only the extension lookup is shared
   // across a scan, so a file in Caches cannot reclassify other files.
   fileprivate struct Classifier {
+    // A batch often contains thousands of files from the same day.
+    private var day: DateInterval?
+    private var dayText = ""
+    mutating func searchDate(_ date: Date) -> String {
+      if let day, date >= day.start, date < day.end { return dayText }
+      day = Calendar.current.dateInterval(of: .day, for: date)
+      dayText = date.formatted(date: .numeric, time: .omitted)
+      return dayText
+    }
     private var types: [String: String] = [:]
     private static let developmentPaths = [
       "node_modules", "DerivedData", "CoreSimulator", "Android/sdk", ".gradle", "DeviceSupport",
@@ -24,11 +33,13 @@ public struct Item: Identifiable, Hashable {
     mutating func category(path: String, ext: String) -> String {
       // These markers are fixed ASCII substrings. Avoid a Unicode search
       // and normalization pass for every marker on every file.
-      let developer = path.withCString { value in
-        Self.developmentPaths.contains { strstr(value, $0) != nil }
+      let specific: String? = path.withCString { value in
+        if Self.developmentPaths.contains(where: { strstr(value, $0) != nil }) { return "Developer" }
+        if strstr(value, "/Caches/") != nil || strstr(value, "/Logs/") != nil { return "Caches & logs" }
+        return nil
       }
-      if developer { return "Developer" }
-      if path.contains("/Caches/") || path.contains("/Logs/") || ext == "log" { return "Caches & logs" }
+      if let specific { return specific }
+      if ext == "log" { return "Caches & logs" }
       if let category = types[ext] { return category }
       let category = Self.type(ext)
       types[ext] = category
@@ -62,7 +73,7 @@ public struct Item: Identifiable, Hashable {
     try self.init(file, relative: relative, metadata: nil, classifier: &classifier)
   }
 
-  fileprivate init(_ file: URL, relative: String?, metadata: stat?, classifier: inout Classifier) throws {
+  fileprivate init(_ file: URL, relative: String?, metadata: stat?, resources: URLResourceValues? = nil, classifier: inout Classifier) throws {
     let path = file.path
     var s = metadata ?? stat()
     guard (metadata != nil || lstat(path, &s) == 0), s.st_mode & S_IFMT == S_IFREG else {
@@ -73,7 +84,8 @@ public struct Item: Identifiable, Hashable {
     self.relative = relative ?? file.name
     linked = s.st_nlink > 1
     allocated = Int64(s.st_blocks) * 512
-    used = try? file.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate
+    if let resources { used = resources.contentAccessDate }
+    else { used = try? file.resourceValues(forKeys: [.contentAccessDateKey]).contentAccessDate }
     category = classifier.category(path: path, ext: file.pathExtension)
     // Finder preserves the system capture tag when a screenshot is renamed.
     if (category == "Images" || category == "Videos") && !file.isSync
@@ -81,7 +93,7 @@ public struct Item: Identifiable, Hashable {
       screenCapture = getxattr(file.path, "com.apple.metadata:kMDItemIsScreenCapture",
                                nil, 0, 0, XATTR_NOFOLLOW) > 0
     }
-    searchText = (url.path + " " + category + " " + date.formatted(date: .numeric, time: .omitted))
+    searchText = (path + " " + category + " " + classifier.searchDate(date))
       .lowercased()
   }
   public func matches(_ query: String) -> Bool {
@@ -147,7 +159,8 @@ public struct Scan {
   public init() {}
   public static func run(
     _ roots: [URL], inside: Bool = false, localOnly: Bool = false,
-    excludedFolders: Set<String> = [], skipDependencies: Bool = false, progress: ([Item]) throws -> Void = { _ in }
+    excludedFolders: Set<String> = [], skipDependencies: Bool = false,
+    meter: ScanMeter? = nil, progress: ([Item]) throws -> Void = { _ in }
   ) throws -> Scan {
     var result = Scan()
     var classifier = Item.Classifier()
@@ -155,11 +168,19 @@ public struct Scan {
     var seen = Set<URL>()
     let keys: [URLResourceKey] = [
       .isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .isAliasFileKey, .isPackageKey,
-      .isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey, .contentAccessDateKey,
+      .isUbiquitousItemKey, .contentAccessDateKey,
     ]
+    // Ask about download state only for actual ubiquitous items. Prefetching
+    // this provider field for every local entry dominates directory enumeration.
+    func unavailable(_ url: URL, _ values: URLResourceValues) -> Bool {
+      guard values.isUbiquitousItem == true else { return false }
+      if localOnly { return true }
+      guard let status = try? url.resourceValues(forKeys: [.ubiquitousItemDownloadingStatusKey]) else { return true }
+      return status.ubiquitousItemDownloadingStatus == .notDownloaded
+    }
     let exclusions = ScanExclusions(excludedFolders)
     let resourceKeys = Set(keys)
-    for root in roots {
+    for (index, root) in roots.enumerated() {
       try Task.checkCancellation()
       if !excludedFolders.isEmpty && (exclusions.covers(root.standardizedFileURL.path)
         || exclusions.covers(root.resolvingSymlinksInPath().standardizedFileURL.path)) {
@@ -188,8 +209,7 @@ public struct Scan {
       }
       if (try? Stamp(root)) != nil {
         let v = try root.resourceValues(forKeys: resourceKeys)
-        if v.isAliasFile == true
-          || (v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded)
+        if v.isAliasFile == true || unavailable(root, v)
         {
           result.skipped += 1
           continue
@@ -197,6 +217,7 @@ public struct Scan {
         if seen.insert(root).inserted {
           let f = try Item(root)
           batch.append(f)
+          meter?.append(f)
           result.files.append(f)
         }
         continue
@@ -214,7 +235,14 @@ public struct Scan {
         result.skipped += 1
         continue
       }
+      try meter?.begin(root, index: index, roots: roots.count)
+      let base = root.path == "/" ? "/" : root.path + "/"
+      let baseLength = base.utf8.count
+      let standardRoot = excludedFolders.isEmpty || root.standardizedFileURL.path == root.path
+      let prefix = inside ? "" : root.name + "/"
       for case let url as URL in enumerator {
+        let level = enumerator.level
+        try meter?.visit(url, level: level, skipped: result.skipped)
         if Task.isCancelled { throw CancellationError() }
         do {
           let v = try url.resourceValues(forKeys: resourceKeys)
@@ -230,14 +258,14 @@ public struct Scan {
           }
           if url.pathExtension.lowercased() == "floppykit" || v.isAliasFile == true
             || v.isSymbolicLink == true
-            || v.isPackage == true || (localOnly && v.isUbiquitousItem == true)
-            || (v.isUbiquitousItem == true && v.ubiquitousItemDownloadingStatus == .notDownloaded)
+            || v.isPackage == true || unavailable(url, v)
           {
             if v.isDirectory == true && v.isSymbolicLink != true { enumerator.skipDescendants() }
             result.skipped += 1
             continue
           }
-          if !excludedFolders.isEmpty && exclusions.matches(url.standardizedFileURL.path) {
+          // Enumerated names cannot introduce . or .. path components.
+          if !excludedFolders.isEmpty && exclusions.matches(standardRoot ? url.path : url.standardizedFileURL.path) {
             if v.isDirectory == true { enumerator.skipDescendants() }
             result.skipped += 1
             continue
@@ -252,10 +280,16 @@ public struct Scan {
             }
             continue
           }
-          guard v.isRegularFile == true, seen.insert(url).inserted else { continue }
-          let relative = url.pathComponents.suffix(enumerator.level).joined(separator: "/")
-          let item = try Item(url, relative: inside ? relative : root.name + "/" + relative,
-                              metadata: localOnly ? info : nil, classifier: &classifier)
+          guard v.isRegularFile == true, roots.count == 1 || seen.insert(url).inserted else { continue }
+          // A single directory walk never follows links. Avoid retaining a
+          // second URL index and splitting every component of the same prefix.
+          let path = url.path
+          let relative = path.utf8.starts(with: base.utf8)
+            ? String(decoding: path.utf8.dropFirst(baseLength), as: UTF8.self)
+            : url.pathComponents.suffix(level).joined(separator: "/")
+          let item = try Item(url, relative: prefix + relative,
+                              metadata: localOnly ? info : nil, resources: v, classifier: &classifier)
+          meter?.append(item)
           result.files.append(item)
           batch.append(item)
         } catch {
@@ -270,9 +304,11 @@ public struct Scan {
       }
     }
     try progress(batch)
+    try meter?.finish(skipped: result.skipped)
     return result
   }
-  public static func duplicates(_ files: [Item], skipUnavailable: Bool = false, progress: ProgressHandler = { _, _ in }) throws
+  public static func duplicates(_ files: [Item], skipUnavailable: Bool = false,
+                                planned: ((Int64) -> Void)? = nil, progress: ProgressHandler = { _, _ in }) throws
     -> [URL: Int]
   {
     var groups = [URL: Int]()
@@ -280,8 +316,9 @@ public struct Scan {
     var seen = Set<String>()
     var total: Int64 = 0
     let unique = files.filter { !$0.linked && $0.size > 0 && seen.insert($0.stamp.key).inserted }
-    for candidates in Dictionary(grouping: unique, by: { $0.size }).values
-    where candidates.count > 1 {
+    let batches = Dictionary(grouping: unique, by: { $0.size }).values.filter { $0.count > 1 }
+    planned?(batches.reduce(0) { $0 + ($1.first?.size ?? 0) * Int64($1.count) })
+    for candidates in batches {
       var hashes = [String: [Item]]()
       for f in candidates {
         try Task.checkCancellation()
@@ -336,5 +373,58 @@ public struct ScanOptions: Codable, Identifiable {
   public var minimumBytes: Int64 { Int64(min(100, max(0, minimumMB ?? 0))) * 1_000_000 }
   public func excludes(_ url: URL) -> Bool {
     ScanExclusions(excluded).covers(url.standardizedFileURL.path)
+  }
+}
+
+// Local scan snapshots contain metadata only. Recreate derived search text
+// using the current locale without touching every file during startup.
+extension Item {
+  public struct Snapshot: Codable {
+    fileprivate let relative: String
+    fileprivate let stamp: Stamp
+    fileprivate let allocated: Int64
+    fileprivate let used: Date?
+    fileprivate let linked, capture: Bool
+    fileprivate let category: String
+    public init(_ item: Item) {
+      relative = item.relative
+      stamp = item.stamp
+      allocated = item.allocated
+      used = item.used
+      linked = item.linked
+      capture = item.screenCapture
+      category = item.category
+    }
+  }
+
+  private init(_ row: Snapshot, url: URL, classifier: inout Classifier) {
+    self.url = url
+    relative = row.relative
+    stamp = row.stamp
+    allocated = row.allocated
+    used = row.used
+    linked = row.linked
+    screenCapture = row.capture
+    category = row.category
+    searchText = (url.path + " " + category + " " + classifier.searchDate(date)).lowercased()
+  }
+
+  public static func restore(_ rows: [Snapshot], under root: URL, excluded: Set<String>) throws -> [Item] {
+    let base = root.path == "/" ? "/" : root.path + "/"
+    let exclusions = ScanExclusions(excluded)
+    var classifier = Classifier()
+    var seen = Set<String>()
+    seen.reserveCapacity(rows.count)
+    return try rows.map { row in
+      try Task.checkCancellation()
+      let path = base + row.relative
+      guard row.stamp.size >= 0, row.allocated >= 0, !row.relative.isEmpty,
+            !row.relative.hasPrefix("/"), !row.relative.utf8.contains(0),
+            !row.relative.split(separator: "/", omittingEmptySubsequences: false).contains(where: {
+              $0.isEmpty || $0 == ".." || $0 == "."
+            }), seen.insert(row.relative).inserted, !exclusions.covers(path)
+      else { throw Problem("Invalid scan snapshot. Scan this folder again.") }
+      return Item(row, url: URL(fileURLWithPath: path, isDirectory: false), classifier: &classifier)
+    }
   }
 }

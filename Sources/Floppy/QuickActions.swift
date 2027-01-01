@@ -218,7 +218,7 @@ struct QuickActions: View {
             }
           }
         }.padding(2)
-      }.scrollBounceBehavior(.basedOnSize)
+      }.scrollWhenNeeded()
       Button("Manage Cloud Drive…") { perform(.cloud) }
         .buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
     }.frame(maxWidth: .infinity, alignment: .leading)

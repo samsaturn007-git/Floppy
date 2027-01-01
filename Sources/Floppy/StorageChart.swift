@@ -2,18 +2,21 @@ import Core
 import SwiftUI
 
 extension DiskGroup {
-  var tint: Color {
-    switch self {
-    case .developer: Color(light: 0x00896E, dark: 0x38C297)
-    case .system: Color(light: 0xA183E3, dark: 0xB096FA)
-    case .support: Color(light: 0xEB9359, dark: 0xFFAC76)
-    case .home: Color(light: 0x4C97BB, dark: 0x6FB7D9)
-    case .apps: Color(light: 0xD46784, dark: 0xF793A5)
-    case .media: Color(light: 0xD8AB47, dark: 0xFFD36A)
-    case .caches: Color(light: 0xBF5C58, dark: 0xFA8983)
-    case .containers: Color(light: 0x6DAC63, dark: 0x90D389)
-    case .trash: Color(light: 0x7E75BB, dark: 0xB4A8F8)
-    case .remainder: Color(light: 0x979EAC, dark: 0x939BAB)
+  var tint: Color { color(in: FloppyStyle.colors) }
+
+  func color(in palette: ThemeColors) -> Color {
+    let series = palette.storage
+    return switch self {
+    case .developer: palette.graph
+    case .system: series.secondary
+    case .support: series.warm
+    case .home: series.cool
+    case .apps: series.tertiary
+    case .media: series.bright
+    case .caches: series.deep
+    case .containers: series.soft
+    case .trash: series.pale
+    case .remainder: series.neutral
     }
   }
 
@@ -94,8 +97,8 @@ struct StorageChart: View {
       {
         HStack(spacing: narrow ? 14 : 32) {
           SizeRing(wedges: [
-            SizeWedge(id: "used", title: "In use", size: used, color: DiskGroup.developer.tint),
-            SizeWedge(id: "free", title: "Free", size: m.free, color: DiskGroup.remainder.tint)
+            SizeWedge(id: "used", title: "In use", size: used, source: .used),
+            SizeWedge(id: "free", title: "Free", size: m.free, source: .free)
           ], value: bytes(used), caption: "In use", highlight: $hover) { _ in
             selected = .remainder
           }.frame(width: side)
@@ -112,7 +115,7 @@ struct StorageChart: View {
       } else {
         HStack(spacing: narrow ? 8 : 16) {
           SizeRing(wedges: data.filter { $0.size > 0 }.map { slice in
-            SizeWedge(id: slice.id.rawValue, title: slice.label(busy), size: slice.size, color: slice.id.tint)
+            SizeWedge(id: slice.id.rawValue, title: slice.label(busy), size: slice.size, source: .disk(slice.id))
           }, value: bytes(used), caption: total > used ? "Used · estimates" : "In use",
                    highlight: $hover) { selected = DiskGroup(rawValue: $0) }
             .frame(width: side).padding(.vertical, narrow ? 6 : 12)
@@ -132,7 +135,7 @@ struct StorageChart: View {
           }
         }.padding(.horizontal, narrow ? 6 : 14).frame(width: frame.size.width, height: height)
       }
-    }.frame(height: height).card()
+    }.frame(height: height)
       .sheet(item: $selected) { id in
         if id == .remainder {
           StorageCoverage().environmentObject(m)
@@ -187,10 +190,14 @@ struct StorageChart: View {
           if small {
             Circle().fill(color).frame(width: 8, height: 8)
           } else {
-            RoundedRectangle(cornerRadius: 3).fill(color).frame(width: 10, height: 10)
+            Circle().fill(color.gradient).frame(width: 10, height: 10)
           }
           Text(slice.label(busy)).fontWeight(.medium)
           Spacer(minLength: 1)
+          if !small {
+            Text(slice.percentage(of: total)).font(.callout.monospacedDigit()).foregroundStyle(FloppyStyle.muted)
+              .accessibilityHidden(true)
+          }
           Text(bytes(slice.size)).monospacedDigit().foregroundStyle(FloppyStyle.ink).fontWeight(
             .semibold
           )
@@ -200,7 +207,8 @@ struct StorageChart: View {
           UsageBar(fraction: slice.share(of: total), color: color).padding(.leading, 16)
         }
       }.padding(.horizontal, 8).frame(maxHeight: .infinity)
-        .background(focus ? color.opacity(0.11) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .background(focus ? color.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        .animation(reduce ? nil : FloppyStyle.response, value: focus)
         .contentShape(Rectangle())
     }.buttonStyle(.plain)
       .onHover { highlight($0, slice.id) }
@@ -275,7 +283,7 @@ private struct StorageExplorer: View {
               }
             }
           }.padding(6)
-        }.scrollBounceBehavior(.basedOnSize).card(14).id(group)
+        }.scrollWhenNeeded().card(14).id(group)
       } else {
         VStack(spacing: 12) {
           if busy {
@@ -456,7 +464,7 @@ struct StorageCoverage: View {
             }
           }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
-      }.scrollBounceBehavior(.basedOnSize).card(14).id(selection)
+      }.scrollWhenNeeded().card(14).id(selection)
       HStack {
         if denied > 0 {
           Button("Full Disk Access…", systemImage: "lock.shield") {

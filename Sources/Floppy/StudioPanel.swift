@@ -213,11 +213,11 @@ struct StudioPanel: View {
             .fixedSize(horizontal: false, vertical: true)
           if let missing { Text(missing).foregroundStyle(.red) }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(5)
-      }.frame(width: 304)
+      }.scrollWhenNeeded().frame(width: 304)
       Divider()
       ScrollView {
         StudioOptionsView(o: $options, count: files.count).padding(6)
-      }.id(recipe)
+      }.scrollWhenNeeded().id(recipe)
     }
   }
   private var privacy: some View {
@@ -267,7 +267,7 @@ struct StudioPanel: View {
           Text(recipe.warning).font(.callout).foregroundStyle(.secondary)
           if recipe == .redact || reading == nil { location }
         }.padding(5)
-      }.frame(width: 252)
+      }.scrollWhenNeeded().frame(width: 252)
     }
   }
 
@@ -322,7 +322,7 @@ struct StudioPanel: View {
             }
           }
         }.padding(4).frame(maxWidth: .infinity, alignment: .leading)
-      }.frame(width: 244)
+      }.scrollWhenNeeded().frame(width: 244)
     }
   }
 
@@ -460,7 +460,7 @@ private struct StudioPreview: View {
     if url.pathExtension == "pdf" {
       StudioPDF(url: url, password: password)
     } else if ["txt", "rtf"].contains(url.pathExtension) {
-      ScrollView { Text(text).textSelection(.enabled).padding() }
+      ScrollView { Text(text).textSelection(.enabled).padding() }.scrollWhenNeeded()
     } else if let image = NSImage(contentsOf: url) {
       if zoom, let rep = image.representations.first {
         ScrollView([.vertical, .horizontal]) {

@@ -2,7 +2,7 @@ import Core
 import Darwin
 import Foundation
 
-enum DiskGroup: String, CaseIterable, Identifiable {
+enum DiskGroup: String, CaseIterable, Identifiable, Codable {
   case developer = "Developer"
   case system = "System & Library"
   case support = "App data"
@@ -17,7 +17,7 @@ enum DiskGroup: String, CaseIterable, Identifiable {
   var id: Self { self }
 }
 
-struct DiskEntry: Identifiable {
+struct DiskEntry: Identifiable, Codable {
   var name: String
   var url: URL?
   var size: Int64
@@ -30,19 +30,43 @@ struct DiskEntry: Identifiable {
   var id: String { url?.path ?? name }
 }
 
+struct MapFolder {
+  let entry: DiskEntry
+  let omitted: Int
+  let changed: Bool
+}
+
+// Keep the breadcrumb trail with a running measurement. The map can be
+// dismissed while the task runs, then pick up the result exactly once.
+struct MapMeasurement {
+  let id = UUID()
+  let request: DiskEntry
+  let group: DiskGroup?
+  var folders: [MapFolder]
+  var measured: Int64 = 0
+  var finished = false
+  var fraction: Double? {
+    request.size > 0 ? min(0.99, Double(measured) / Double(request.size)) : nil
+  }
+  var status: String {
+    let percent = fraction.map { "About \(Int($0 * 100))% of previous size. " } ?? ""
+    return percent + bytes(measured) + " measured"
+  }
+}
+
 struct DiskSlice: Identifiable {
   let id: DiskGroup
   let size: Int64
   let entries: [DiskEntry]
 }
 
-struct DiskAccounting {
+struct DiskAccounting: Codable {
   var volumes: [DiskEntry] = []
   var dataBytes: Int64?
   var snapshots: Int?
 }
 
-struct DiskUsage {
+struct DiskUsage: Codable {
   var entries: [DiskGroup: [DiskEntry]] = [:]
   var accounting = DiskAccounting()
   // Counts are per location, never byte estimates for unreadable files.
@@ -58,9 +82,23 @@ struct DiskUsage {
       errors += 1
     }
   }
+  var locations = 0, completed = 0
+  var fraction: Double? { locations > 0 ? Double(completed) / Double(locations) : nil }
+  var progressText: String {
+    guard let fraction else { return "Finding locations…" }
+    return "\(Int(100 * fraction))% · \(completed) of \(locations) locations"
+  }
   var current: String?
   var finished: Date?
   var interrupted = false
+
+  // Shared APFS blocks can make estimates exceed physical usage. In that case
+  // capacity bars show the true used/free split and leave estimates to the chart.
+  func capacitySlices(used: Int64) -> [DiskSlice] {
+    let amount = measured
+    guard amount > 0, amount <= used else { return [] }
+    return slices(used: used).filter { $0.size > 0 }
+  }
 
   func slices(used: Int64) -> [DiskSlice] {
     let groups = entries
@@ -171,7 +209,7 @@ struct DiskMeter {
   }
 
   static func folder(
-    _ url: URL, home: URL, excluding exclusions: Set<String>
+    _ url: URL, home: URL, excluding exclusions: Set<String>, progress: (Int64) -> Void = { _ in }
   ) throws -> (entry: DiskEntry, omitted: Int) {
     var homeInfo = stat(), info = stat()
     guard lstat(home.path, &homeInfo) == 0, lstat(url.path, &info) == 0,
@@ -181,7 +219,7 @@ struct DiskMeter {
     else { throw Problem("This folder is unavailable or outside the storage scan.") }
     var meter = DiskMeter()
     meter.excluded = exclusions
-    try meter.measure(url, group: .home, device: homeInfo.st_dev, allChildren: true)
+    try meter.measure(url, group: .home, device: homeInfo.st_dev, allChildren: true) { progress($0.measured) }
     try Task.checkCancellation()
     let result = meter.usage
     let omitted = result.blocked.values.reduce(0, +) + result.skipped.values.reduce(0, +)
@@ -481,7 +519,9 @@ struct DiskMeter {
     roots.sort { priority($0) < priority($1) }
     var last = Date.distantPast
     var seenRoots = Set<FileID>()
+    usage.locations = roots.count
     for target in roots {
+      defer { usage.completed += 1 }
       let root = target.url
       var targetInfo = stat()
       if lstat(root.path, &targetInfo) == 0 {
@@ -516,13 +556,61 @@ extension Model {
     Set(managedRoots.map { $0.standardizedFileURL.path }).union(scanOptions.excluded)
   }
   var automaticStorage: Bool {
-    UserDefaults.standard.object(forKey: "autoMeasureStorage") as? Bool ?? true
+    UserDefaults.standard.object(forKey: "autoMeasureStorage") as? Bool ?? false
   }
+  func measureMapFolder(_ request: DiskEntry, group: DiskGroup?, folders: [MapFolder]) {
+    guard mapTask == nil, let url = request.url else { return }
+    let scan = MapMeasurement(request: request, group: group, folders: folders)
+    mapMeasurement = scan
+    let home = home, exclusions = storageExclusions
+    mapTask = Task.detached(priority: .userInitiated) {
+      let result = Result {
+        try DiskMeter.folder(url, home: home, excluding: exclusions) { measured in
+          DispatchQueue.main.async {
+            guard self.mapMeasurement?.id == scan.id, self.mapTask != nil else { return }
+            self.mapMeasurement?.measured = measured
+          }
+        }
+      }
+      await MainActor.run {
+        guard !Task.isCancelled, self.mapMeasurement?.id == scan.id else { return }
+        self.mapTask = nil
+        switch result {
+        case .success(let folder):
+          var finished = scan
+          finished.folders.append(MapFolder(entry: folder.entry, omitted: folder.omitted, changed: folder.entry.size != request.size))
+          finished.finished = true
+          self.mapMeasurement = finished
+        case .failure(let error):
+          self.mapMeasurement = nil
+          self.alert = error.localizedDescription
+        }
+      }
+    }
+  }
+
+  func stopMapFolder() {
+    mapTask?.cancel()
+    mapTask = nil
+    mapMeasurement = nil
+  }
+
+  func mayLeaveMapFolder() -> Bool {
+    guard let scan = mapMeasurement, mapTask != nil else { return true }
+    guard confirm("Abort folder measurement?", "This stops measuring \(scan.request.name). Your files stay in place.",
+                  "Abort Measurement", destructive: true) else { return false }
+    if mapMeasurement?.id == scan.id { stopMapFolder() }
+    return true
+  }
+
   func measureStorage() {
     guard diskTask == nil else { return }
+    guard mayLeaveMapFolder() else { return }
+    mapMeasurement = nil
     refreshCapacity()
     let home = home
     let exclusions = storageExclusions
+    savedDiskDate = nil
     diskGeneration &+= 1
     let generation = diskGeneration
     diskUsage = DiskUsage(current: fm.displayName(atPath: "/"))
@@ -540,6 +628,7 @@ extension Model {
           guard !Task.isCancelled else { return }
           self.diskTask = nil
           self.diskUsage = result
+          self.saveSnapshot(.disk) { result }
           self.refreshCapacity()
         }
       } catch {

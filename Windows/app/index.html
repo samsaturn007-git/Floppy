@@ -11,6 +11,8 @@
     <link rel="stylesheet" href="ui.css" />
     <script defer src="assets/icons.js"></script>
     <script defer src="assets/d3.js"></script>
+    <link rel="stylesheet" href="skin.css" />
+    <script defer src="appearance.js"></script>
     <script defer src="ui.js"></script>
     <script defer src="space-plan.js"></script>
     <script defer src="image-export.js"></script>
@@ -22,14 +24,18 @@
     <script defer src="studio-ui.js"></script>
     <script defer src="desktop-ui.js"></script>
     <script defer src="browser.js"></script>
+    <script defer src="explore.js"></script>
+    <script defer src="insights.js"></script>
     <script defer src="tools.js"></script>
   </head>
   <body>
     <header id="caption" aria-hidden="true"><span class="bird"></span>Floppy</header>
     <aside></aside>
     <main></main>
+    <div id="backgroundWork" class="row wrap" hidden></div>
     <footer role="status" hidden></footer>
     <dialog></dialog>
+    <div id="spoken" class="srOnly" role="status" aria-atomic="true"></div>
     <div id="drop" hidden>Drop files to review a copy</div>
   </body>
 </html>

@@ -1,21 +1,76 @@
-# Floppy for Windows x64 · 1.1.0-rc.3
+# Floppy for Windows x64 · 1.1.0-rc.4
 
 Use Floppy-Setup-x64.exe for a per-user installation or extract the entire
 Floppy-Windows-x64.zip and open Floppy.exe in its folder. Keep the other
 files beside it. The desktop app requires neither Node nor Go. This is a
-local integration candidate. This build is unsigned and has not been qualified
+release candidate. This build is unsigned and has not been qualified
 on physical Windows PCs or live cloud accounts. Try generated files and
 keep independent backups. Billing and online activation are disabled in this build.
+
+## Keyboard and Narrator guide
+
+Press **Ctrl+Shift+K** or choose **Explore Floppy** to browse tools by heading.
+Type a task such as “duplicates”, “battery”, “theme” or “PDF”. Narrator can
+read the result count and first match. Enter opens that result. Escape
+closes the guide. **Ctrl+Shift+I** announces the current page, scan progress,
+saved scan dates and available space.
+
+**Ctrl+,** opens Settings in the current window. Use the arrow keys to switch
+sections. Choose **Done** or press **Ctrl+[** to return. Appearance follows
+Windows by default, with **Retro Beige** in light mode and **Emerald** on black
+in dark mode. Choose Edit light theme or Edit dark theme to set either palette
+independently. Use the arrows and Space to choose Emerald, Ocean, Jade, Iris,
+Pastel, Rosewater, Classic or Retro Beige. On the disk chart, arrow keys select
+a category and Enter opens it. Settings → Storage controls graph depth, bars
+and the Space Map view.
+
+Press **Ctrl+Shift+Space** while Floppy runs to open the Action Ring on the
+display with the pointer. Tab switches between Quick Actions and Desktop
+Utilities. Use the arrows and Enter or keys 1–8. Escape or the shortcut
+dismisses it. You can also drop local files on the ring. Use Settings →
+Desktop to change or disable the shortcut. Earlier shortcut choices are
+preserved.
+
+Select the system tray icon for **Shortcuts**, **Activity** and **This PC**.
+Use the arrow keys on a tab. Activity lists pending work, requests and up to
+six recent actions. In All Activity, filter completed records by 7 days,
+30 days or all time. Unfinished work stays visible. This PC shows available
+sensor readings and a minute of CPU, GPU and RAM trends while open.
+Pause holds the current readings. GPU figures use available 3D engine
+counters. Some PCs do not report these or battery health. Customize the
+opening tab, gauges, update interval, tooltip and shortcuts under Settings →
+System tray. Right-click the icon for the native menu and Quit.
+
+**Free space history** is available in tray Activity or Settings → Storage.
+Switch between minute, hourly and daily views. Daily bars span the low and
+high with a dot for the last reading. Focus the graph and use the arrow keys
+or the reading buttons. Read summary repeats the change and selected value.
+Gaps indicate missing readings. Turning recording off clears this local
+history. Saved scans and activity receipts have separate controls.
 
 ## First steps
 
 - Choose **Quick Scan** to review local files in Desktop, Documents, Downloads,
   Pictures, Videos and Music. Excluded and known cloud folders are skipped.
-  Pause or resume from the scan view, or press Esc to cancel. Use **Scan profile**
-  to pick a subset or Ctrl+O to choose one folder.
-- In **Settings → Desktop**, choose System, Light Mode or Dark Mode. Dark Mode
-  uses a black canvas. On supported Windows 11 PCs, the window uses Mica
-  when transparency is enabled. Floppy follows Windows motion and contrast settings.
+  Use **Scan profile** to pick a subset or Ctrl+O to choose one folder.
+  **Scan This PC** covers accessible folders in your user profile, including
+  custom folders. It skips app data, hidden dot folders and common dependencies.
+  Progress estimates weight top-level entries and can pause on a large folder.
+  Pause, resume or press Escape to cancel. When leaving a scan, choose
+  Continue in Background or Abort and Leave. Check **Suggested next steps**
+  in Free Up Space before deciding what to do.
+- Under **Settings → Files**, choose a launch scope and whether to compare
+  matching local files. Completed scans reopen by default. Each scope has a
+  separate snapshot, including duplicate groups. Floppy also keeps the last
+  disk measurement and app inventory. These snapshots store paths, dates,
+  sizes and results under your local Floppy profile. They exclude file contents,
+  OCR text, clipboard data and previews. A saved result may be out of date.
+  Choose **Refresh scans** to measure again. Clear saved scans or turn off
+  reopening to remove the snapshots. Existing activity receipts, change
+  history and the optional search library are separate.
+- In **Settings → Appearance**, choose System, Light Mode or Dark Mode.
+  Floppy follows Windows motion and contrast settings. Settings → Desktop
+  also has a Reduce motion control.
 - Open **Starter** for clipboard, capture, focus and playback controls, **Studio**
   for documents and media, or **PC care** for system status and storage review.
   Search with Ctrl+F, open commands with Ctrl+Shift+P or connect a folder or vault with Ctrl+K.
@@ -43,7 +98,7 @@ keep independent backups. Billing and online activation are disabled in this bui
   Use Ctrl+C and Ctrl+V for up to 20 local files. Review the destination
   before copying. Ctrl+Shift+N creates a folder after a name check. Escape
   clears a selection. A folder sent to Quick Actions is scanned only if
-  you choose Open in Files. The optional global shortcut can open Commands,
+  you choose Open in Files. The global shortcut can also open Commands,
   Starter or the foreground Explorer selection. The last option asks Explorer
   for up to 20 items only when pressed. An empty selection opens Starter.
 - Start with Review Copy. In Activity, restore the verified copy to another
@@ -69,6 +124,16 @@ This local unsigned candidate includes the classic menu, Send to and
 Explorer selection controls. It omits the signed extension.
 
 ## Cloud Drive and recovery
+
+The public RC4 package omits the Google desktop client, so it cannot add
+new Google Drive accounts. Existing connections are unchanged.
+
+Choose **Add Account** and a provider. In builds configured for Google Drive, confirm the
+account name and review full Drive access in your browser. You can reopen
+the browser or cancel during sign-in. After connecting, use **Accounts**
+to manage providers, **Local storage** for cache and offline copies,
+**Explorer & search** for drive letters and search, and **Workspaces**
+for media and project tools. Check pending saves before ejecting.
 
 In Review plan, compare eligible destinations by preference, matching prior
 receipts, recent verification, estimated time and room after reservations.

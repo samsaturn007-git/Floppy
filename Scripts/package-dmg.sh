@@ -21,12 +21,29 @@ cmp "$destination/floppy-agent" "$app/Contents/MacOS/floppy-agent"
 version=$(plutil -extract CFBundleShortVersionString raw Scripts/Info.plist)
 name="Floppy-$version.dmg"
 work=$(mktemp -d)
-trap 'if [[ -d "$work/mounted/Floppy.app" ]]; then hdiutil detach "$work/mounted" || exit 1; fi; rm -rf "$work"' EXIT
-mkdir "$work/source" "$work/mounted"
+cleanup() {
+    if [[ -d "$work/mounted/Floppy.app" ]]; then
+        hdiutil detach "$work/mounted" || return 1
+    fi
+    rm -rf "$work"
+}
+trap cleanup EXIT
+python3 -m venv "$work/tools"
+python="$work/tools/bin/python"
+"$python" -m pip install --disable-pip-version-check --quiet --only-binary=:all: --require-hashes -r Scripts/installer-requirements.txt
+mkdir -p "$work/source/.background" "$work/mounted"
+swift Scripts/InstallerArt.swift "$work/source/.background/Install.tiff"
 ditto "$app" "$work/source/Floppy.app"
 ln -s /Applications "$work/source/Applications"
-hdiutil create -quiet -fs HFS+ -format UDZO -volname "Floppy $version" \
-    -srcfolder "$work/source" "$work/$name"
+cp "$app/Contents/Resources/Floppy.icns" "$work/source/.VolumeIcon.icns"
+# Write aliases on the actual volume so their file IDs survive compression.
+hdiutil create -quiet -fs HFS+ -format UDRW -volname "Floppy $version" \
+    -srcfolder "$work/source" "$work/edit.dmg"
+hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$work/mounted" "$work/edit.dmg"
+SetFile -a C "$work/mounted"
+"$python" Scripts/installer-layout.py "$work/mounted" write
+hdiutil detach -quiet "$work/mounted"
+hdiutil convert -quiet "$work/edit.dmg" -format UDZO -o "$work/$name"
 if [[ -n ${FLOPPY_DEVELOPER_ID:-} ]]; then
     [[ "$FLOPPY_DEVELOPER_ID" == "Developer ID Application: "* ]] || exit 1
     codesign --force --sign "$FLOPPY_DEVELOPER_ID" --timestamp --identifier local.floppy.mac.dmg "$work/$name"
@@ -35,6 +52,7 @@ fi
 hdiutil verify -quiet "$work/$name"
 hdiutil attach -quiet -readonly -nobrowse -mountpoint "$work/mounted" "$work/$name"
 codesign --verify --deep --strict --all-architectures "$work/mounted/Floppy.app"
+"$python" Scripts/installer-layout.py "$work/mounted" verify
 diff -qr "$app" "$work/mounted/Floppy.app"
 [[ "$(readlink "$work/mounted/Applications")" == /Applications ]]
 hdiutil detach -quiet "$work/mounted"

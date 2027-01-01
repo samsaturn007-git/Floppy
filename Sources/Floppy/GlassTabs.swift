@@ -71,8 +71,7 @@ private struct GlassLens: View, Animatable {
         Capsule().fill(FloppyStyle.surface)
           .overlay(Capsule().strokeBorder(FloppyStyle.link))
       } else {
-        Capsule().fill(FloppyStyle.surface.opacity(0.65))
-          .glassEffect(.regular, in: Capsule())
+        Capsule().fill(FloppyStyle.selected).glassPlate(15, tint: FloppyStyle.selected)
       }
     }
     .frame(width: max(0, width), height: 30)

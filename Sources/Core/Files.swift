@@ -28,8 +28,12 @@ extension URL {
       Int64.init) ?? -1
   }
   public var isSync: Bool {
-    path.contains("/Library/CloudStorage/") || path.contains("/Library/Mobile Documents/")
-      || pathComponents.contains(where: { $0.hasPrefix("Dropbox") || $0.hasPrefix("OneDrive") })
+    // The markers are ASCII path-component prefixes. Avoid allocating a
+    // pathComponents array and four normalized Unicode strings per file.
+    path.withCString { value in
+      strstr(value, "/Library/CloudStorage/") != nil || strstr(value, "/Library/Mobile Documents/") != nil
+        || strstr(value, "/Dropbox") != nil || strstr(value, "/OneDrive") != nil
+    }
   }
   public func within(_ root: URL) -> Bool {
     let a = resolvingSymlinksInPath().standardizedFileURL.pathComponents

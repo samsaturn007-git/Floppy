@@ -1,4 +1,6 @@
 import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
 import pngToIco from 'png-to-ico'
 const dir = 'app/assets/'
 fs.rmSync(dir, { recursive: true, force: true })
@@ -20,10 +22,24 @@ for (const [path, name] of Object.entries({
   'node_modules/d3-hierarchy/LICENSE': 'D3-LICENSE.txt',
 }))
   fs.copyFileSync(path, dir + name)
-if (process.env.FLOPPY_GOOGLE_DESKTOP_CLIENT) {
-  const { client_id, client_secret } = JSON.parse(
-    fs.readFileSync(process.env.FLOPPY_GOOGLE_DESKTOP_CLIENT)
-  ).installed
+const defaultClient = path.join(
+  os.homedir(),
+  'Library',
+  'Application Support',
+  'Floppy Developer',
+  'GoogleDesktop.json'
+)
+const client =
+  process.env.FLOPPY_GOOGLE_DESKTOP_CLIENT ??
+  (process.platform === 'darwin' && fs.existsSync(defaultClient) ? defaultClient : '')
+if (client) {
+  const { client_id, client_secret } = JSON.parse(fs.readFileSync(client)).installed || {}
+  if (
+    !/^[A-Za-z0-9_-]{1,220}\.apps\.googleusercontent\.com$/.test(client_id) ||
+    typeof client_secret !== 'string' ||
+    !/^[ -~]{1,2047}$/.test(client_secret)
+  )
+    throw Error('Expected Google desktop application credentials.')
   fs.writeFileSync(dir + 'GoogleDesktop.json', JSON.stringify({ installed: { client_id, client_secret } }))
 }
 fs.writeFileSync(dir + 'Floppy.ico', await pngToIco('artwork/icon.png'))

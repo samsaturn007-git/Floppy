@@ -3,12 +3,13 @@
 </p>
 
 <p align="center">
-  <strong>macOS 26.2+</strong> &nbsp;·&nbsp; Apple silicon and Intel &nbsp;·&nbsp; <strong>Windows x64</strong> &nbsp;·&nbsp; RC3
+  <strong>macOS 26.2+</strong> &nbsp;·&nbsp; Apple silicon and Intel &nbsp;·&nbsp; <strong>Windows x64</strong> &nbsp;·&nbsp; RC4
 </p>
 
 <p align="center">
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg"><strong>Download DMG</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Setup-x64.exe"><strong>Download Windows RC3 (EXE)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg"><strong>Mac 1.4.0 (DMG)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.2/Floppy-1.5.0.dmg"><strong>Mac RC2 (DMG)</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Setup-x64.exe"><strong>Download Windows RC4 (EXE)</strong></a> &nbsp;·&nbsp;
   <a href="#mac-demo">Watch demo</a> &nbsp;·&nbsp;
   <a href="#features">Features</a> &nbsp;·&nbsp;
   <a href="#install">Install</a> &nbsp;·&nbsp;
@@ -108,6 +109,12 @@ Choose **Cloud Drive → Workspaces → Run from Cloud** to run code or stream a
 
 Open **Cloud Drive → Workspaces** to add a Mac game folder, clone a Git repository onto an SSD or open a project in Terminal or your editor. Active files stay on your chosen disk. Save manual backups to a cloud account and restore a verified copy when you need it. [Workspaces guide and compatibility](Docs/CloudDrive.md#games-and-projects)
 
+## New in Mac 1.5.0 RC2 and Windows 1.1.0 RC4
+
+Pause a scan, let it continue in the background or reopen the last completed results. Check how much free space has changed in **Activity**. Open **Explore Floppy** to find a tool by name or task, and set separate light and dark themes in **Settings → Appearance**.
+
+[Mac keyboard and VoiceOver guide](Docs/VoiceOver.md) · [Windows keyboard and Narrator guide](Windows/README.md#keyboard-and-narrator-guide)
+
 ## New in Floppy 1.4.0 for Mac
 
 **Scan This Mac** measures disk usage and reviews visible files across your home folder. Choose a duplicate size limit, compare matching files and filter the final review by path. The menu bar shows an hour of free-space readings. **Activity → Last Four Weeks** shows what moved to Trash, what came back and which caches were permanently removed.
@@ -129,7 +136,7 @@ Choose **Cloud Drive → Rename** to name the Finder volume. Manage the sidebar 
 ### More ways to use Floppy
 
 - **Work from the cloud.** Connect Google Drive, Dropbox, OneDrive, Box, Nextcloud, or WebDAV. Access account folders in Finder or File Explorer. [Verified offload](Docs/CloudDrive.md#finder-editing-and-recovery) checks the uploaded file before replacing an eligible original with a shortcut.
-- **Take files offline.** Keep read-only snapshots for a trip. On Mac, search cloud filenames in Spotlight, play movies on demand, and trim a clip. Windows RC3 records clips in WebM.
+- **Take files offline.** Keep read-only snapshots for a trip. On Mac, search cloud filenames in Spotlight, play movies on demand, and trim a clip. Windows RC4 records clips in WebM.
 - **Tidy Downloads.** Review newly arrived files, preview rules by kind, extension, or month, and undo eligible moves in Activity. Automatic moves require a separate opt-in.
 - **Protect earlier versions.** Keep versions in an encrypted vault. Use the [offline reader or command-line tool](Docs/Recovery.md) with the matching recovery kit.
 - **Move to a new computer.** Plan a migration, archive applications, and back up supported editor settings. The [Windows guide](Docs/Windows.md#windows-differences) explains installation and restore limits.
@@ -140,17 +147,19 @@ Choose **Cloud Drive → Rename** to name the Finder volume. Manage the sidebar 
 <p align="center">
   <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg"><img src="Docs/Media/mac.png" width="332" alt="Download Floppy 1.4.0 for Mac · Universal DMG"></a>
   &nbsp;
-  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.svg" width="332" alt="Download Floppy for Windows · x64 EXE · RC3"></a>
+  <a href="https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Setup-x64.exe"><img src="Docs/Media/windows.svg" width="332" alt="Download Floppy for Windows · x64 EXE · RC4"></a>
 </p>
 
 **[Mac 1.4.0](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.4.0)** · Open the DMG and drag Floppy into Applications. Requires macOS 26.2 or later. The app is ad hoc signed and lacks Apple notarization. [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.4.0/Floppy-1.4.0.dmg.sha256).
 
-**[Windows x64 · 1.1.0 RC3](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.3)** · This prerelease is unsigned. Run the [installer](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Setup-x64.exe) and open Floppy from Start, or extract the portable ZIP and open `Floppy.exe`. Install [WinFsp](https://winfsp.dev/rel/) only if you want a drive letter.
+**[Mac 1.5.0 RC2 · build 38](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.5.0-mac-rc.2)** · [Download the universal DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.2/Floppy-1.5.0.dmg) · [Verify the DMG](https://github.com/samsaturn007-git/Floppy/releases/download/v1.5.0-mac-rc.2/Floppy-1.5.0.dmg.sha256). This prerelease is ad hoc signed and has no Apple notarization. Use a separate macOS user to keep your existing profile intact.
 
-[Portable ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-x64.zip) · [Source ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/Floppy-Windows-Source.zip) · [SHA-256 checksums](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.3/SHA256SUMS)
+**[Windows x64 · 1.1.0 RC4](https://github.com/samsaturn007-git/Floppy/releases/tag/v1.1.0-windows-rc.4)** · This prerelease is unsigned. Run the [installer](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Setup-x64.exe) and open Floppy from Start, or extract the portable ZIP and open `Floppy.exe`. Install [WinFsp](https://winfsp.dev/rel/) only if you want a drive letter.
+
+[Portable ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Windows-x64.zip) · [Source ZIP](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/Floppy-Windows-Source.zip) · [SHA-256 checksums](https://github.com/samsaturn007-git/Floppy/releases/download/v1.1.0-windows-rc.4/SHA256SUMS)
 
 > [!IMPORTANT]
-> Start with disposable files and keep independent backups. Deleting a file on a mounted drive can delete it from the provider too. Wait for uploads before ejecting. Store recovery kits and share keys separately from the files they unlock.
+> Neither prerelease can add new Google Drive accounts. Start with disposable files and keep independent backups. Deleting a file on a mounted drive can delete it from the provider too. Wait for uploads before ejecting. Store recovery kits and share keys separately from the files they unlock.
 
 ### Try a restore
 
@@ -164,6 +173,9 @@ For an encrypted example, try the [sample vault and recovery kit](Samples/Restor
 
 | Action | Mac | Windows |
 | --- | --- | --- |
+| Explore Floppy | ⌘ Shift K | Ctrl Shift K |
+| Open the Action Ring | Control Shift Space | Ctrl Shift Space |
+| Read current status | ⌘ Shift I | Ctrl Shift I |
 | Scan a folder | <kbd>⌘</kbd> <kbd>O</kbd> | <kbd>Ctrl</kbd> <kbd>O</kbd> |
 | Connect a drive | <kbd>⌘</kbd> <kbd>K</kbd> | <kbd>Ctrl</kbd> <kbd>K</kbd> |
 | Copy files | <kbd>⌘</kbd> <kbd>U</kbd> | <kbd>Ctrl</kbd> <kbd>U</kbd> |
@@ -175,7 +187,7 @@ For an encrypted example, try the [sample vault and recovery kit](Samples/Restor
 
 [Mac PRD](Docs/PRD-Mac.md) · [Windows PRD](Docs/PRD-Windows.md) · [Competitive research and shared requirements](Docs/ProductResearch.md) · [Build 35 milestones](Docs/Milestones.md)
 
-**Mac 1.5.0 RC1 (build 37)** is the current [release candidate](Docs/Mac-M9.md). The Mac download above is 1.4.0 (build 35). Test the candidate with a separate macOS user and disposable files. It shares the installed app’s profile and omits the Google sign-in client.
+**Mac 1.5.0 RC2 (build 38)** is the current [release candidate](Docs/Mac-M9.md). The stable Mac download is 1.4.0 (build 35). Test the candidate with a separate macOS user and disposable files. It shares the installed app’s profile and omits the Google sign-in client.
 
 On Mac, [M5 file search and Quick Actions](Docs/Mac-M5.md) adds on-device text search, Finder Services, a persistent file shelf and reviewed CLI proposals. [M6 local tools](Docs/Mac-M6.md) adds image redaction, PDFs, video and audio conversion, print layouts, QR codes and invoices. [M7 System Tools](Docs/Mac-M7.md) adds file explanations, local history auditing, Docker review, reset and repair, update checks and process monitoring. In M7, schedules default to dry runs. Only verified Go build archives can move automatically, always to Trash.
 
@@ -190,6 +202,6 @@ Follow a copy from the [Mac review sheet](Sources/Floppy/Connect.swift) to the [
 | Platform | Build | Test coverage |
 | --- | --- | --- |
 | [Mac](Sources/) | [Swift build and checks](Docs/Mac.md#build-and-verify) | [Tested on Apple silicon](Docs/Mac.md#compatibility-and-testing). Physical Intel hardware and other Macs still need testing. Google verification and Dropbox production review are pending. |
-| [Windows](Windows/) | [Build and verify on macOS](Windows/BUILD.md) | [RC3 passed 120 automated tests and three Electron suites](Docs/Windows-Integration.md#local-evidence) on macOS. Windows 10 and 11 desktops and live hosted accounts still need testing. |
+| [Windows](Windows/) | [Build and verify on macOS](Windows/BUILD.md) | [RC4 passed 124 automated tests and five Electron suites](Docs/Windows-Integration.md#local-evidence) on macOS. Windows 10 and 11 desktops and live hosted accounts still need testing. |
 
 [Cloud Drive tests](Docs/CloudDrive.md#verification) · [Transfer results](Docs/Cloud.md#observed-on-18-december-2026) · [Mac privacy and removal](Docs/Mac.md#privacy-upgrades-and-removal) · [Artwork credits](Docs/Mac.md#artwork-and-credits) · [Report an issue](https://github.com/samsaturn007-git/Floppy/issues/new/choose)

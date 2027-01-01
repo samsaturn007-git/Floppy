@@ -37,7 +37,7 @@ struct ReleasePilot: View {
           else if tab == .seats { TimelineView(.periodic(from: .now, by: 30)) { time in seats(time.date) } }
           else { TimelineView(.periodic(from: .now, by: 30)) { time in trial(time.date) } }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(4)
-      }.disabled(!ready)
+      }.scrollWhenNeeded().disabled(!ready)
       Divider()
       HStack {
         Text(note.isEmpty ? "Preview only. No billing, analytics or changes to file access." : note)

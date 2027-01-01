@@ -34,6 +34,8 @@ private struct FileAction: View {
         .frame(maxWidth: .infinity)
     }
     .buttonStyle(RowButton(radius: 14))
+    .background(.linearGradient(colors: [art.tint.opacity(hovered ? 0.17 : 0.085), .clear], startPoint: .leading, endPoint: .trailing),
+                in: RoundedRectangle(cornerRadius: 14))
     .glassPlate(14, interactive: true)
     .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(art.tint.opacity(hovered ? 0.45 : 0)))
     .onHover { hovered = $0 }
@@ -58,10 +60,26 @@ struct Overview: View {
     GeometryReader { frame in
       let compact = frame.size.width < 710
       let short = frame.size.height < 638
-      let inset: CGFloat = short ? 11 : compact ? 14 : 20
-      let spacing: CGFloat = short ? 10 : 14
+      let hasScanStatus = m.savedDiskDate != nil || m.savedFileDate != nil || m.restoringSnapshots || m.snapshotProblem != nil
+      let tight = short && hasScanStatus
+      let inset: CGFloat = tight ? 7 : short ? 11 : compact ? 14 : 20
+      let spacing: CGFloat = tight ? 7 : short ? 10 : 14
+      let showSystem = !compact && frame.size.height >= (m.selectionRoot == nil ? 695 : 790)
       ScrollView {
         VStack(alignment: .leading, spacing: spacing) {
+          if let message = m.snapshotProblem {
+            Label(message, systemImage: "exclamationmark.triangle").foregroundStyle(FloppyStyle.amber)
+          } else if m.restoringSnapshots {
+            Label("Opening saved scans…", systemImage: "clock.arrow.circlepath").foregroundStyle(FloppyStyle.muted)
+          } else if let date = m.savedDiskDate ?? m.savedFileDate {
+            HStack {
+              Label((m.savedDiskDate != nil ? "Saved disk usage · " : "Saved files · ") + date.formatted(),
+                    systemImage: "clock.arrow.circlepath").foregroundStyle(FloppyStyle.muted)
+              Spacer()
+              Button("Refresh scans", systemImage: "arrow.clockwise") { m.refreshPage() }
+                .buttonStyle(.plain).foregroundStyle(FloppyStyle.link).disabled(m.busy != nil || m.diskTask != nil || m.folderLoading)
+            }.font(.callout)
+          }
           if cloud.pending > 0 || cloud.needsAttention {
             Button {
               m.route = .page(.cloudDrive)
@@ -90,20 +108,24 @@ struct Overview: View {
             }.buttonStyle(RowButton()).card()
           }
           HStack {
-            Text(fm.displayName(atPath: "/")).font(FloppyStyle.display(short ? 25 : 30))
+            Text(fm.displayName(atPath: "/")).font(FloppyStyle.display(short ? 25 : 30)).foregroundStyle(FloppyStyle.ink)
               .tracking(-0.45).lineLimit(1).truncationMode(.middle).accessibilityAddTraits(.isHeader)
             Spacer()
             RoomEntryPoint()
           }
           StorageBanner(compact: compact || short)
-          let height = min(300, max(183, frame.size.height - (short ? 335 : 416)))
+          // Leave room for the snapshot row and footer before sizing the graph.
+          let reserved: CGFloat = short ? 335 : 416
+          let status: CGFloat = hasScanStatus ? (short ? 14 : 36) : 0
+          let footer: CGFloat = showSystem ? 15 : 0
+          let height = min(300, max(183, frame.size.height - reserved - status - footer))
           VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
               Picker("Overview section", selection: $section) {
                 Text("Disk usage").tag(0)
                 Text("Scan details").tag(1)
                 Text("Suggestions").tag(2)
-              }.pickerStyle(.segmented).labelsHidden().fixedSize()
+              }.utilitySelector().fixedSize()
               Spacer(minLength: 0)
               Button("Free space history", systemImage: "chart.xyaxis.line") {
                 m.showingSpaceHistory = true
@@ -113,12 +135,8 @@ struct Overview: View {
                 storageStatus(compact: compact)
                 Button("Space Map", systemImage: "circle.hexagongrid") { m.route = .page(.spaceMap) }
                   .labelStyle(CompactLabel(iconOnly: compact)).buttonStyle(.plain).foregroundStyle(FloppyStyle.link).help("Space Map")
-                Button(bars ? "Show ring chart" : "Compare sizes as bars",
-                       systemImage: bars ? "chart.pie" : "chart.bar.xaxis") { bars.toggle() }
-                  .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(FloppyStyle.link)
-                  .help(bars ? "Show ring chart" : "Compare sizes as bars")
               }
-            }.frame(height: 26)
+            }.frame(height: 28)
             switch section {
             case 1: StorageDetails()
             case 2: Recommendations()
@@ -127,7 +145,7 @@ struct Overview: View {
           }
           quickActions(
             compact: frame.size.width < 810 || short, showHeading: frame.size.height >= 800)
-          if !compact && frame.size.height >= (m.selectionRoot == nil ? 695 : 790) { SystemInfo(compact: false) }
+          if showSystem { SystemInfo(compact: false) }
           if !m.receipts.isEmpty { activity }
           if !m.drives.isEmpty { locations }
           if !m.pins.isEmpty { OfflineList() }
@@ -139,14 +157,15 @@ struct Overview: View {
       }
       .sheet(isPresented: $showingCoverage) { StorageCoverage().environmentObject(m) }
       .sheet(isPresented: $m.showingSpaceHistory) { SpaceHistoryView(monitor: m.space).sheetStyle() }
-      .scrollBounceBehavior(.basedOnSize)
+      .scrollWhenNeeded()
     }
   }
 
   @ViewBuilder private func storageStatus(compact: Bool) -> some View {
     if let path = m.diskUsage.current {
-      ScanIndicator()
-      Text(compact ? "Measuring…" : "Measuring " + path + "…")
+      ScanIndicator(fraction: m.diskUsage.fraction)
+      Text(m.diskUsage.fraction.map { "\(Int($0 * 100))%" + (compact ? "" : " · " + path) } ?? "Measuring…")
+        .accessibilityLabel("Measuring " + path + ", " + m.diskUsage.progressText)
         .help(
           "Measuring " + path + ". If macOS asks for access, respond to the prompt to continue."
         )
@@ -160,7 +179,7 @@ struct Overview: View {
         "Stop measuring Mac storage")
     } else if m.checkingApps {
       ScanIndicator()
-      Text("Checking apps…").font(.callout).foregroundStyle(.secondary)
+      Text(m.apps.isEmpty ? "Checking apps…" : "\(m.appsChecked) of \(m.apps.count) apps").font(.callout).foregroundStyle(.secondary)
     } else if m.diskUsage.finished != nil || m.diskUsage.interrupted {
       HStack(spacing: 6) {
         if m.diskUsage.interrupted {
@@ -319,16 +338,17 @@ private struct StorageDetails: View {
     let waiting = m.folderPhase == .waiting
     let retry = m.folderIssue != nil || waiting
     let detail =
-      m.folderPhase?.label ?? m.folderIssue
+      (m.folderPhase == .scanning ? m.scanReading.status : m.folderPhase?.label) ?? m.folderIssue
       ?? (m.selectionRoot != nil ? summary : "Choose a folder to scan")
     let size = m.selectionRoot == nil || m.folderLoading || measuring ? "" : bytes(total)
     return OverviewRow(
       title: m.selectionRoot == nil ? (m.folderTarget?.name ?? "Folder scan") : m.scanTitle,
       icon: retry ? "folder.badge.questionmark" : "folder.fill",
-      color: retry ? FloppyStyle.amber : Color(light: 0x2074B6, dark: 0x73C3FF),
+      color: retry ? FloppyStyle.amber : FloppyStyle.link,
       detail: m.paused && m.folderLoading ? "Scan paused" : detail,
       value: retry && m.busy == nil ? "Choose…" : size,
-      warning: retry, loading: (m.folderLoading || measuring) && !retry && !m.paused
+      warning: retry, loading: (m.folderLoading || measuring) && !retry && !m.paused,
+      fraction: m.folderLoading ? m.scanReading.fraction : nil
     ) {
       if m.selectionRoot == nil { m.chooseScan(stay: true) } else { m.route = .page(.clean) }
     }.help(
@@ -348,7 +368,7 @@ private struct StorageDetails: View {
       : measured ? summary : "\(sizes.count) of \(count) apps measured"
     return OverviewRow(
       title: "Applications", icon: "square.grid.2x2.fill",
-      color: Color(light: 0x7957AF, dark: 0xC3A0FB), detail: detail,
+      color: FloppyStyle.artworkSeries?.deep ?? Color(light: 0x7957AF, dark: 0xC3A0FB), detail: detail,
       value: m.checkingApps || sizes.isEmpty ? "" : bytes(sizes.reduce(0, +)),
       loading: m.checkingApps,
       fraction: count > 0 && m.appsChecked > 0 ? Double(m.appsChecked) / Double(count) : nil

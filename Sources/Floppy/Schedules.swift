@@ -112,7 +112,7 @@ extension Model {
     } catch { alert = error.localizedDescription }
   }
   func pollJobs() {
-    guard busy == nil, !jobs.isEmpty, panel == nil, !polling else { return }
+    guard !welcome, busy == nil, !jobs.isEmpty, panel == nil, !polling else { return }
     let jobs = self.jobs.filter { job in
       !job.paused && (job.parent == nil || drives.contains(where: { d in d.id == job.parent }))
     }

@@ -4,10 +4,16 @@
 -				fallthrough
 +				// Preserve a typed signal through the OAuth transport to the save queue.
 +				return fshttp.ErrFloppySignIn
-@@ -530,6 +531,27 @@
+@@ -530,6 +531,33 @@
  		}
  		changed = true
  	}
++	// Google desktop registrations include a client secret. Bind each
++	// authorization code to this helper without changing refresh behavior.
++	if ClientID != "" && newConfig.AuthURL == "https://accounts.google.com/o/oauth2/auth" &&
++		newConfig.TokenURL == "https://oauth2.googleapis.com/token" {
++		newConfig.UsePKCE = true
++	}
 +	// Only request file operations for the registered Box client. Keep
 +	// its confidential-client exchange separate from public-client PKCE.
 +	if ClientID != "" && strings.HasPrefix(newConfig.AuthURL, "https://app.box.com/") {

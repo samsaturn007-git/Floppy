@@ -1,8 +1,8 @@
 {
   "name": "floppy-windows",
   "productName": "Floppy",
-  "windowsVersion": "1.1.0.8",
-  "version": "1.1.0-rc.3",
+  "windowsVersion": "1.1.0.9",
+  "version": "1.1.0-rc.4",
   "private": true,
   "main": "app/main.js",
   "scripts": {
@@ -17,7 +17,7 @@
     "scale": "node tests/scale.js",
     "matrix": "node tests/restart-matrix.js 100",
     "restarts": "node tests/restart.js 100",
-    "check": "npm test && node tests/layout.js && node tests/quick-scan.js && node tests/workspaces.js && node tests/installed.js"
+    "check": "npm test && node tests/layout.js && node tests/quick-scan.js && node tests/parity.js && node tests/workspaces.js && node tests/installed.js"
   },
   "devDependencies": {
     "@fontsource/noto-sans": "5.3.1",

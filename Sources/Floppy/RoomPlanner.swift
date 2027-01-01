@@ -208,7 +208,7 @@ struct RoomPlanner: View {
           Text("Choose a folder on this disk to look for finished work.").roomDetail()
         }
       }.padding(.trailing, 6)
-    }.scrollBounceBehavior(.basedOnSize)
+    }.scrollWhenNeeded()
   }
 
   private func groupRows(_ group: RoomInventory.Group) -> some View {
@@ -309,7 +309,7 @@ struct RoomPlanner: View {
           transferDetails(estimate)
         }
       }.padding(.trailing, 6)
-    }
+    }.scrollWhenNeeded()
   }
 
   private func accountRow(_ option: RoomChoice, best: RoomChoice?) -> some View {
@@ -596,7 +596,7 @@ struct RoomPolicyPanel: View {
             }
           }
         }.padding(8)
-      }
+      }.scrollWhenNeeded()
       Text("Use a lower limit if your plan restricts file size. The provider can still refuse a transfer. Unknown accounts require manual selection outside this planner.").roomDetail()
       HStack {
         Button("Reset hidden files") { m.changeRoomPolicy { $0.ignored.removeAll() } }

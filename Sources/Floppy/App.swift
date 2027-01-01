@@ -12,9 +12,24 @@ final class Delegate: NSObject, NSApplicationDelegate {
 
   @MainActor func applicationDidFinishLaunching(_ notification: Notification) {
     let m = Model.shared
+    m.scanDecision = { scans in
+      let alert = NSAlert()
+      alert.messageText = "Keep scanning after leaving?"
+      alert.informativeText = scans + ". Continue in the background or abort unfinished scans. Your files will stay in place."
+      alert.addButton(withTitle: "Continue in Background")
+      let abort = alert.addButton(withTitle: "Abort and Leave")
+      abort.hasDestructiveAction = true
+      return alert.runModal() == .alertSecondButtonReturn
+    }
+    NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { note in
+      MainActor.assumeIsolated {
+        guard (note.object as? NSWindow)?.identifier?.rawValue == "main" else { return }
+        m.leaveScan(closing: true)
+      }
+    }
     let presence = DesktopPresence.shared
     presence.select(presence.mode)
-    if presence.mode == .menu {
+    if presence.mode == .menu && !m.welcome {
       // SwiftUI can still present the primary window on a normal app launch.
       // Only dismiss that initial presentation, never a later menu-bar open.
       DispatchQueue.main.async {
@@ -23,13 +38,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
       }
     }
     NSApp.servicesProvider = self
-    CloudHub.shared.launch()
-    m.loadApplications()
+    CloudHub.shared.launch(allowRestore: !m.welcome)
     if !m.welcome {
-      m.prepareStartupFolder()
-      if m.automaticStorage { m.measureStorage() }
+      m.connectedFolders = CloudHub.shared.accounts.compactMap(\.source)
+      m.restoreScans()
     }
     DropTray.shared.start()
+    GlobalFind.shared.toggleRing = { ActionRing.shared.toggle() }
+    GlobalFind.shared.configureRing(.saved)
     GlobalFind.shared.configure(UserDefaults.standard.string(forKey: "findAnywhere") ?? "")
     m.checkStorage()
     ConnectionMonitor.shared.start { CloudHub.shared.networkChanged(online: $0) }
@@ -138,7 +154,13 @@ final class Delegate: NSObject, NSApplicationDelegate {
       alert.runModal()
       return .terminateCancel
     }
-    if Model.shared.busy != nil {
+    let model = Model.shared
+    if model.activeFileScan || model.diskTask != nil || model.mapTask != nil ||
+        model.comparingLocal || model.comparingManually || model.appTask != nil {
+      guard confirm("Abort scans and quit?", "Unfinished scans will stop. Completed results in Activity stay in place.",
+                    "Abort and Quit", destructive: true) else { return .terminateCancel }
+    }
+    if Model.shared.busy != nil && !(model.activeFileScan && model.selectionRoot != nil) && !model.comparingManually {
       if !confirm(
         "Stop the current operation?",
         "Completed copies remain. Interrupted work may need to restart in Activity.", "Quit")
@@ -149,6 +171,14 @@ final class Delegate: NSObject, NSApplicationDelegate {
     }
     let mounted = CloudHub.shared.connected
     guard CloudHub.shared.prepareQuit() else { return .terminateCancel }
+    model.scanDecision = nil
+    if model.activeFileScan { model.abortFileScan() }
+    if model.comparingManually { model.cancel() }
+    if model.comparingLocal { model.cancelLocalComparison() }
+    if model.diskTask != nil { model.stopStorage() }
+    if model.mapTask != nil { model.stopMapFolder() }
+    if model.appTask != nil { model.stopApplications() }
+    model.snapshots.flush()
     Model.shared.stopStream()
     guard mounted else { return .terminateNow }
     // Give Finder time to remove managed links without blocking AppKit on
@@ -204,8 +234,15 @@ struct FloppyApp: App {
   @NSApplicationDelegateAdaptor(Delegate.self) var delegate
   @Environment(\.openWindow) private var openWindow
   @StateObject var m = Model.shared
+  @AppStorage("menuDownloadBadge") private var badge = true
+  @AppStorage("menuValue") private var menuValue = MenuValue.none
+  @StateObject private var monitor = MenuValueMonitor()
   @StateObject private var presence = DesktopPresence.shared
   @Local private var showSidebar = true
+  private var menuText: String {
+    let count = badge && !m.newDownloads.isEmpty ? String(m.newDownloads.count) : ""
+    return [monitor.title, count].filter { !$0.isEmpty }.joined(separator: " · ")
+  }
   var body: some Scene {
     Window("Floppy", id: "main") {
       Shell(showSidebar: $showSidebar).environmentObject(m).frame(minWidth: 760, minHeight: 540)
@@ -217,7 +254,7 @@ struct FloppyApp: App {
         }
         .containerBackground(FloppyStyle.canvas, for: .window)
     }.defaultSize(width: 1080, height: 746)
-      .defaultLaunchBehavior(presence.mode == .menu ? .suppressed : .automatic)
+      .defaultLaunchBehavior(presence.mode == .menu && !m.welcome ? .suppressed : .automatic)
       .restorationBehavior(presence.mode == .menu ? .disabled : .automatic)
       .onChange(of: presence.workspaceRequest) {
         openWindow(id: "main")
@@ -232,12 +269,11 @@ struct FloppyApp: App {
       Tray().environmentObject(m)
     } label: {
       MenuBarIcon()
-      if !m.newDownloads.isEmpty { Text("\(m.newDownloads.count)") }
+      if !menuText.isEmpty { Text(menuText).monospacedDigit() }
     }.menuBarExtraStyle(.window)
-    Settings {
-      Preferences().environmentObject(m).tint(FloppyStyle.link)
-        .containerBackground(FloppyStyle.canvas, for: .window)
-    }
+      .onChange(of: presence.mode == .dock ? MenuValue.none : menuValue, initial: true) {
+        monitor.configure(presence.mode == .dock ? .none : menuValue)
+      }
   }
 }
 
@@ -261,6 +297,13 @@ private struct WorkspaceCommands: Commands {
   private var locked: Bool { unavailable || m.busy != nil }
 
   var body: some Commands {
+    CommandGroup(replacing: .appSettings) {
+      Button("Settings…", systemImage: "gearshape") {
+        m.activateWorkspace()
+        m.showSettings()
+      }.keyboardShortcut(",", modifiers: .command)
+        .disabled(m.welcome || m.panel != nil || NSApp.modalWindow != nil)
+    }
     CommandGroup(after: .windowArrangement) {
       Button("Move to Menu Bar", systemImage: "menubar.rectangle") {
         DesktopPresence.shared.moveToMenuBar()
@@ -286,6 +329,7 @@ private struct WorkspaceCommands: Commands {
       }
     }
     CommandGroup(after: .newItem) {
+      Button("Show Action Ring", systemImage: "circle.hexagongrid") { ActionRing.shared.toggle() }
       Button("Quick Actions…", systemImage: "circle.hexagongrid") {
         m.openTools(m.picked.map(\.url))
       }.keyboardShortcut(KeyEquivalent(commandKey.first ?? "p"), modifiers: [.command, .shift]).disabled(locked)
@@ -329,6 +373,11 @@ private struct WorkspaceCommands: Commands {
         .disabled(locked || (m.undoable == nil && m.trashRecords.isEmpty))
     }
     CommandGroup(replacing: .help) {
+      Button("Explore Floppy…", systemImage: "list.bullet.rectangle") { m.panel = .features }
+        .keyboardShortcut("k", modifiers: [.command, .shift]).disabled(unavailable)
+      Button("Read Current Status", systemImage: "speaker.wave.2") {
+        AccessibilityNotification.Announcement(m.spokenStatus).post()
+      }.keyboardShortcut("i", modifiers: [.command, .shift])
       Button("Floppy Help", systemImage: "questionmark.circle") { m.panel = .help }.disabled(
         unavailable)
     }
@@ -352,7 +401,9 @@ struct StatusView: View {
             } else if m.folderPhase == .waiting && m.selectionRoot != nil {
               Image(systemName: "lock.fill").foregroundStyle(FloppyStyle.amber)
             } else if m.folderLoading && m.selectionRoot != nil {
-              ScanIndicator()
+              ScanIndicator(fraction: m.scanReading.fraction)
+            } else if m.comparingManually {
+              ScanIndicator(fraction: m.comparisonFraction)
             } else {
               ProgressView().controlSize(.small)
             }
@@ -361,19 +412,30 @@ struct StatusView: View {
                 ? m.selectionRoot?.name : m.busy
               Text(m.paused ? "Paused" : title ?? "").font(.headline).lineLimit(1).truncationMode(
                 .middle)
-              let status = m.selectionRoot == nil ? m.progress : m.folderPhase?.label ?? m.progress
+              let status = m.selectionRoot == nil ? m.progress
+                : m.folderPhase == .scanning ? m.scanReading.status : m.folderPhase?.label ?? m.progress
               Text(status).font(.callout).foregroundStyle(FloppyStyle.muted)
                 .lineLimit(2).truncationMode(.middle).help(status)
+                .accessibilityLabel(m.folderPhase == .scanning && m.selectionRoot != nil ? m.scanReading.spoken : status)
             }
             Spacer(minLength: 0)
           }
           HStack {
+            if m.backgroundScan && m.activeFileScan && m.selectionRoot != nil {
+              Button("Show scan", systemImage: "viewfinder") {
+                m.route = .page(.clean)
+                m.backgroundScan = false
+              }.labelStyle(CompactLabel(iconOnly: !compact)).help("Show scan")
+            }
             Button(
               m.paused ? "Resume" : "Pause", systemImage: m.paused ? "play.fill" : "pause.fill"
             ) {
               m.pause()
             }
-            Button("Cancel", systemImage: "xmark") { m.cancel() }
+            Button("Cancel", systemImage: "xmark") {
+              if m.activeFileScan && m.selectionRoot != nil { m.requestStopScan() }
+              else { m.cancel() }
+            }
           }.fixedSize()
         }
       } else if let n = m.notice {
@@ -391,6 +453,8 @@ struct StatusView: View {
 }
 private struct FloppySidebar: View {
   let compact: Bool
+  let short: Bool
+  private var rowHeight: CGFloat { short ? 27 : compact ? 30 : 34 }
   @EnvironmentObject var m: Model
   @ReducedMotion var reduce: Bool
   @Environment(\.colorSchemeContrast) var contrast
@@ -402,6 +466,19 @@ private struct FloppySidebar: View {
     return m.route
   }
 
+  private func iconColor(_ route: Route) -> Color {
+    if FloppyStyle.hasCustomSeries { return FloppyStyle.link }
+    return switch route {
+    case .page(.overview), .page(.cloudDrive): FloppyStyle.link
+    case .page(.clean): FloppyStyle.jade
+    case .page(.organize): Color(light: 0x1662AB, dark: 0x81C5FF)
+    case .page(.activity): Color(light: 0x8243A7, dark: 0xE1ACFF)
+    case .page(let page): page.scenery.palette.accent
+    case .drive: FloppyStyle.slate
+    case .settings: FloppyStyle.link
+    }
+  }
+
   private func sidebarItem(_ target: Route, title: String, icon: String, badge: Int = 0)
     -> some View
   {
@@ -411,10 +488,12 @@ private struct FloppySidebar: View {
     } label: {
       HStack(spacing: 10) {
         Image(systemName: icon)
-          .font(.system(size: 15, weight: .regular)).frame(width: 19)
-          .foregroundStyle(active ? FloppyStyle.link : FloppyStyle.muted)
+          .symbolVariant(active ? .fill : .none)
+          .font(.system(size: 15, weight: .medium)).frame(width: 19)
+          .foregroundStyle(active ? FloppyStyle.link : iconColor(target))
         Text(title).lineLimit(1).truncationMode(.middle)
-          .font(.system(size: 13, weight: active ? .semibold : .regular))
+          .font(.system(size: 13, weight: active ? .semibold : .medium))
+          .foregroundStyle(active ? FloppyStyle.link : FloppyStyle.ink)
         Spacer(minLength: 0)
         if badge > 0 {
           Text("\(badge)").font(.caption.bold().monospacedDigit())
@@ -422,23 +501,27 @@ private struct FloppySidebar: View {
             .background(FloppyStyle.amber.opacity(0.22), in: Capsule())
         }
       }.foregroundStyle(FloppyStyle.ink)
-        .padding(.horizontal, 11).frame(height: compact ? 30 : 34)
+        .padding(.horizontal, 11).frame(height: rowHeight)
         .background {
           if active {
             RoundedRectangle(cornerRadius: 10).fill(FloppyStyle.selected)
               .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(
                 contrast == .increased ? FloppyStyle.ink : FloppyStyle.link.opacity(0.10)))
-              .shadow(color: .black.opacity(0.04), radius: 2, y: 1)
+              .overlay(alignment: .leading) {
+                Capsule().fill(FloppyStyle.link).frame(width: 3, height: compact ? 13 : 16).padding(.leading, 3)
+              }
+              .shadow(color: FloppyStyle.accent.opacity(0.08), radius: 3, y: 1)
               .matchedGeometryEffect(id: "selection", in: selection)
           }
         }.animation(reduce ? nil : FloppyStyle.response, value: active)
     }.buttonStyle(RowButton(selected: active))
       .accessibilityAddTraits(active ? .isSelected : []).help(title).id(target)
+      .accessibilityHint({ if case .page(let page) = target { return page.purpose }; return "Browse this location." }())
   }
 
   private func sectionTitle(_ title: String) -> some View {
     Text(title).font(.callout.weight(.semibold)).foregroundStyle(FloppyStyle.muted)
-      .padding(.leading, 11).padding(.top, compact ? 7 : 16).padding(.bottom, compact ? 1 : 4)
+      .padding(.leading, 11).padding(.top, short ? 4 : compact ? 7 : 16).padding(.bottom, compact ? 1 : 4)
       .accessibilityAddTraits(.isHeader)
   }
 
@@ -446,11 +529,11 @@ private struct FloppySidebar: View {
     Button(action: action) {
       HStack(spacing: 10) {
         Image(systemName: icon).font(.system(size: 15)).frame(width: 19)
-          .foregroundStyle(FloppyStyle.muted)
+          .foregroundStyle(icon == "switch.2" ? FloppyStyle.slate : FloppyStyle.link)
         Text(title).font(.system(size: 13)).lineLimit(1)
         Spacer(minLength: 0)
       }
-      .padding(.horizontal, 11).frame(height: compact ? 30 : 34)
+      .padding(.horizontal, 11).frame(height: rowHeight)
     }.buttonStyle(RowButton()).disabled(m.busy != nil || m.emptyingTrash)
   }
 
@@ -468,11 +551,26 @@ private struct FloppySidebar: View {
         ScrollView {
           VStack(alignment: .leading, spacing: compact ? 0 : 1) {
             HStack(spacing: 7) {
-              Mascot(size: 29).foregroundStyle(FloppyStyle.link)
-              Text("Floppy").font(.system(size: 21, weight: .semibold)).tracking(-0.7)
+              Mascot(size: 24).foregroundStyle(.white).frame(width: 34, height: 34)
+                .background(FloppyStyle.colors.gradient, in: RoundedRectangle(cornerRadius: 10))
+                .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.white.opacity(0.21)))
+                .shadow(color: FloppyStyle.accent.opacity(0.21), radius: 4, y: 2)
+              Text("Floppy").font(.system(size: 21, weight: .bold, design: .rounded)).tracking(-0.6)
                 .foregroundStyle(FloppyStyle.ink)
-            }.padding(.leading, 7)
-              .padding(.top, compact ? 10 : 19).padding(.bottom, compact ? 10 : 18)
+              Spacer(minLength: 2)
+            }.padding(.leading, 5).padding(.trailing, 3)
+              .padding(.top, short ? 6 : compact ? 10 : 19).padding(.bottom, short ? 6 : compact ? 10 : 18)
+            Button { m.panel = .features } label: {
+              HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(FloppyStyle.link)
+                Text("Explore Floppy").fontWeight(.medium).lineLimit(1).minimumScaleFactor(0.86)
+                Spacer(minLength: 0)
+                Text("⇧⌘K").font(.caption).foregroundStyle(FloppyStyle.muted).accessibilityHidden(true)
+              }.padding(.horizontal, 10).frame(height: 32)
+            }.buttonStyle(RowButton()).glassPlate(11, interactive: true).padding(.bottom, compact ? 5 : 10)
+              .accessibilityLabel("Explore all Floppy features")
+              .accessibilityHint("Search or browse by task. Press Command Shift K from any workspace.")
+              .help("Find a feature (⇧⌘K)")
             pages(Page.primary)
             if pinMap { pages([.spaceMap]) }
             sectionTitle("Locations")
@@ -495,7 +593,7 @@ private struct FloppySidebar: View {
                 Text("Connect Drive…").font(.system(size: 13)).lineLimit(1)
                 Spacer(minLength: 0)
               }.foregroundStyle(FloppyStyle.link)
-                .padding(.horizontal, 11).frame(height: compact ? 30 : 34)
+                .padding(.horizontal, 11).frame(height: rowHeight)
             }.buttonStyle(RowButton()).disabled(m.busy != nil).help("Connect a drive (⌘K)")
             DisclosureGroup(isExpanded: $toolsOpen) {
               utility("Quick Actions", icon: "circle.hexagongrid") {
@@ -505,9 +603,9 @@ private struct FloppySidebar: View {
               pages(Page.tools)
             } label: {
               Text("Tools").font(.callout.weight(.semibold)).foregroundStyle(FloppyStyle.muted)
-            }.padding(.top, compact ? 6 : 14)
-          }.padding(.horizontal, 9).padding(.bottom, compact ? 6 : 14)
-        }.scrollBounceBehavior(.basedOnSize).clipped()
+            }.padding(.top, short ? 3 : compact ? 6 : 14)
+          }.padding(.horizontal, 9).padding(.bottom, short ? 3 : compact ? 6 : 14)
+        }.scrollWhenNeeded().clipped()
           .onChange(of: activeRoute, initial: true) {
             if case .page(let page) = activeRoute, Page.tools.contains(page) { toolsOpen = true }
             if let target = activeRoute { DispatchQueue.main.async { proxy.scrollTo(target) } }
@@ -523,7 +621,14 @@ private struct FloppySidebar: View {
         Button { m.route = .page(.deleted) } label: {
           shortcut("Trash", icon: "trash")
         }.help("Recently Deleted")
-        SettingsLink { shortcut("Settings", icon: "gearshape") }
+        Button { m.showSettings() } label: {
+          let active = m.route == .settings
+          shortcut("Settings", icon: active ? "gearshape.fill" : "gearshape")
+            .foregroundStyle(active ? FloppyStyle.link : FloppyStyle.muted)
+            .background(active ? FloppyStyle.selected : .clear, in: RoundedRectangle(cornerRadius: 11))
+        }.help("Settings (⌘,)")
+          .accessibilityLabel("Settings")
+          .accessibilityAddTraits(m.route == .settings ? .isSelected : [])
         Button { m.panel = .help } label: {
           shortcut("Help", icon: "questionmark.circle")
         }.help("Floppy Help").accessibilityLabel("Floppy Help")
@@ -538,7 +643,7 @@ private struct FloppySidebar: View {
     VStack(spacing: 4) {
       Image(systemName: icon).font(.system(size: 15))
       Text(label).font(.system(size: 11, weight: .medium))
-    }.frame(maxWidth: .infinity, minHeight: 43)
+    }.frame(maxWidth: .infinity, minHeight: short ? 39 : 43)
   }
 }
 
@@ -551,7 +656,7 @@ struct Shell: View {
   @Local private var pageSearch: String?
 
   private var showingScan: Bool {
-    guard m.folderLoading else { return false }
+    guard m.folderLoading, !m.backgroundScan else { return false }
     switch m.route {
     case .page(.clean), .page(.organize): return true
     case .page(.overview): return m.selectionRoot != nil
@@ -575,6 +680,7 @@ struct Shell: View {
           ? "Search vault" : nil
       }
       return m.listing.isEmpty ? nil : "Search drive"
+    case .settings: return nil
     default: return pageSearch
     }
   }
@@ -586,10 +692,11 @@ struct Shell: View {
         GeometryReader { size in
           // Leave space for the first few locations before the list needs to scroll.
           let regularHeight = 680 + 36 * min(3, m.drives.count)
-          FloppySidebar(compact: size.size.height < CGFloat(regularHeight))
+          FloppySidebar(compact: size.size.height < CGFloat(regularHeight), short: size.size.height < 585)
         }.frame(minWidth: 201, idealWidth: 211, maxWidth: 230, maxHeight: .infinity)
       }
       detail
+        .disabled(showingScan)
         .opacity(showingScan ? 0 : 1)
         .allowsHitTesting(!showingScan)
         .accessibilityHidden(showingScan)
@@ -608,8 +715,31 @@ struct Shell: View {
         }
     }
     .background(WorkspaceBackground())
+    .scrollBounceBehavior(.basedOnSize, axes: [.vertical, .horizontal])
+    .onChange(of: m.route) {
+      if case .page(let page) = m.route {
+        AccessibilityNotification.Announcement(page.rawValue + ". " + page.purpose).post()
+      }
+    }
     .onChange(of: m.busy) {
-      if let phase = m.busy ?? m.notice { AccessibilityNotification.Announcement(phase).post() }
+      if let phase = m.busy ?? m.notice, !phase.hasPrefix("Scan complete") {
+        AccessibilityNotification.Announcement(phase).post()
+      }
+    }
+    .onChange(of: Int((m.scanReading.fraction ?? 0) * 4)) {
+      let milestone = Int((m.scanReading.fraction ?? 0) * 4)
+      guard (1...3).contains(milestone), m.folderLoading else { return }
+      AccessibilityNotification.Announcement("Scan approximately \(milestone * 25) percent complete, \(m.scanReading.files) files").post()
+    }
+    .onChange(of: m.comparingLocal) { wasComparing, comparing in
+      if wasComparing && !comparing && m.comparedLocalOnly {
+        AccessibilityNotification.Announcement("Comparison complete. \(m.duplicates.count) files in duplicate groups.").post()
+      }
+    }
+    .onChange(of: m.folderLoading) { wasLoading, loading in
+      if wasLoading && !loading && m.folderTask == nil && m.selectionRoot != nil {
+        AccessibilityNotification.Announcement("Scan finished. \(m.scan.files.count) files. Open Free Up Space for suggestions.").post()
+      }
     }
     .task(id: m.notice) {
       guard let message = m.notice, message == "Scan complete" || message == "Scan cancelled" else { return }
@@ -645,19 +775,25 @@ struct Shell: View {
         }.sharedBackgroundVisibility(.hidden)
       }
       ToolbarItem {
-        Button("Refresh", systemImage: "arrow.clockwise") {
-          m.refreshPage()
-          if m.route == .page(.cloudDrive) {
-            CloudHub.shared.refreshDrive()
-          }
-        }.disabled(showingScan).help("Refresh this page and storage usage")
+        Button("Explore Floppy", systemImage: "list.bullet.rectangle") { m.panel = .features }
+          .help("Explore Floppy (⇧⌘K)").accessibilityHint("Browse and search all features.")
       }
-      ToolbarItem {
-        Button {
-          m.prepare(choose("Review Copy", files: true, multiple: true))
-        } label: {
-          Label("Copy Files", systemImage: "doc.on.doc")
-        }.disabled(m.busy != nil).help("Choose files to copy (⌘U)")
+      if m.route != .settings {
+        ToolbarItem {
+          Button("Refresh", systemImage: "arrow.clockwise") {
+            m.refreshPage()
+            if m.route == .page(.cloudDrive) {
+              CloudHub.shared.refreshDrive()
+            }
+          }.disabled(showingScan).help("Refresh this page and storage usage")
+        }
+        ToolbarItem {
+          Button {
+            m.prepare(choose("Review Copy", files: true, multiple: true))
+          } label: {
+            Label("Copy Files", systemImage: "doc.on.doc")
+          }.disabled(m.busy != nil).help("Choose files to copy (⌘U)")
+        }
       }
     }
     .tint(FloppyStyle.link)
@@ -693,12 +829,13 @@ struct Shell: View {
         m.lock()
       }
     }
-    .sheet(isPresented: $m.welcome) { ScanWelcome().sheetStyle() }
+    .sheet(isPresented: $m.welcome) { ScanWelcome().environmentObject(m).sheetStyle() }
     .sheet(
       isPresented: Binding(get: { m.panel != nil }, set: { if !$0 { m.panel = nil } }),
       onDismiss: {
         m.plan = []
         m.toolURLs = []
+        m.utilitySection = "Desktop"
         let next = m.afterTools
         m.afterTools = nil
         next?()
@@ -707,7 +844,9 @@ struct Shell: View {
       Group {
         switch m.panel {
         case nil: EmptyView()
-        case .utilities: DesktopUtilities(session: .shared)
+        case .utilities: DesktopUtilities(session: .shared, tab: DesktopUtilities.Tab(rawValue: m.utilitySection) ?? .desktop)
+        case .ringStatus: SpaceHistoryView(monitor: m.space, tab: 3)
+        case .ringSystem: SystemTools()
         case .releasePilot: ReleasePilot(hub: .shared)
         case .tools: FileTools(urls: m.toolURLs, page: m.toolPage)
         case .network, .restoreNetwork: NetworkFolder()
@@ -728,6 +867,7 @@ struct Shell: View {
             RestorePicker()
           }
         case .create: CreateVault()
+        case .features: FeatureGuide()
         case .help: Help()
         }
       }.sheetStyle()
@@ -781,6 +921,7 @@ struct Shell: View {
       switch m.route {
       case .page(.clean), .page(.organize): FileBrowser(organize: m.route == .page(.organize))
       case .page(.spaceMap): SpaceMap(group: m.initialMapGroup)
+      case .settings: Preferences()
       case .page(.cloudDrive): CloudDrivePage()
       case .page(.apps): AppsPage()
       case .page(.agents): AgentAccess()

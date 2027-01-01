@@ -24,14 +24,19 @@ const { root, stop } = workerData,
   db = require('./state')(root),
   vaults = new Map()
 let last = 0
+let measureFlag
+function stopped() {
+  return measureFlag ? Atomics.load(measureFlag, 0) : Atomics.load(stop, 0)
+}
 function progress(done, total, label) {
-  if (Atomics.load(stop, 0)) throw Error('Stopped. Check Activity before trying again.')
+  if (stopped()) throw Error('Stopped. Check Activity before trying again.')
   if (Date.now() - last > 140) {
     last = Date.now()
     parentPort.postMessage({ progress: { done, total, label } })
   }
 }
 const settings = () => db.get('settings', 'user') || {}
+const snapshots = require('./snapshots')(db, require('node:os').homedir())
 const save = (j) => db.put('activity', j)
 const job = (type, source, target, ref = {}) =>
   save({
@@ -256,7 +261,14 @@ const operations = {
     )
     return result
   },
-  settings: (x) => db.put('settings', { ...settings(), ...x, id: 'user' }),
+  settings(x) {
+    if (x.snapshots === false || 'exclude' in x) snapshots.clear()
+    return db.put('settings', { ...settings(), ...x, id: 'user' })
+  },
+  restoreScans: snapshots.restore,
+  saveScan: snapshots.save,
+  saveMatches: snapshots.matches,
+  clearScans: snapshots.clear,
   careReview({ roots, processes, level }) {
     return require('./care').inspect({ roots, processes, level, db, progress })
   },
@@ -268,7 +280,7 @@ const operations = {
     const care = require('./care')
     return { ...care.project(path, processes), storage: care.projectStorage(path, db, progress) }
   },
-  scan({ path, drive, key, signal }) {
+  scan({ path, drive, key, signal, request, personal }) {
     const checkpoint = () => {
       if (signal) {
         while (Atomics.load(signal, 0) === 1 && !Atomics.load(stop, 0)) Atomics.wait(signal, 0, 1, 120)
@@ -277,7 +289,17 @@ const operations = {
       if (Atomics.load(stop, 0)) throw Error('Stopped.')
     }
     checkpoint()
-    const result = snapshot(path, { includeSync: drive, progress: checkpoint })
+    const result = snapshot(path, {
+      includeSync: drive,
+      progress: checkpoint,
+      personal,
+      meter: signal
+        ? (reading) => {
+            checkpoint()
+            parentPort.postMessage({ scanMeter: { request, ...reading } })
+          }
+        : undefined,
+    })
     checkpoint()
     if (drive) return result
     const id = native.volume(path) + '|' + path
@@ -299,6 +321,7 @@ const operations = {
     db.put('selection', { id: path, ids })
   },
   forgetLibrary({ path }) {
+    snapshots.clear()
     savedText.forget(path)
     for (const x of db.list('history'))
       if (scope.inside(x.path || x.id.slice(x.id.indexOf('|') + 1), path)) db.drop('history', x.id)
@@ -425,7 +448,7 @@ const operations = {
           items.push({ path: file, name, folder: true, size: total })
         } else if (s.isFile()) items.push(info(file))
       } catch (e) {
-        if (Atomics.load(stop, 0)) throw e
+        if (stopped()) throw e
       }
     }
     return items.sort((a, b) => b.size - a.size)
@@ -467,7 +490,7 @@ const operations = {
     paths.flatMap((path) =>
       fs.lstatSync(path).isDirectory() ? snapshot(path).items : [info(ordinary(path))]
     ),
-  duplicates: ({ files }) => {
+  duplicates: ({ files, localOnly = false }) => {
     const unique = new Set()
     const eligible = files.filter((x) => {
       if (!x.size || x.linked || !x.identity || unique.has(x.identity)) return false
@@ -476,15 +499,26 @@ const operations = {
     })
     const sizes = Map.groupBy(eligible, (x) => x.size),
       hashes = new Map()
+    let compared = 0
+    const total = [...sizes.values()].reduce((n, g) => n + (g.length > 1 ? g.length * g[0].size : 0), 0)
     for (const group of sizes.values())
       if (group.length > 1)
         for (const x of group) {
-          const stat = fs.lstatSync(x.path, { bigint: true })
-          if (!stat.isFile() || stat.nlink !== 1n || stamp(x.path, stat) !== x.identity) continue
-          const hash = digest(x.path, progress)
-          if (stamp(x.path) !== x.identity) continue
-          if (!hashes.has(hash)) hashes.set(hash, [])
-          hashes.get(hash).push({ ...x, hash })
+          try {
+            if (localOnly) {
+              if (!native.local(x.path) || native.blocked(x.path) || !scope.permitted(x.path, db)) continue
+              ordinary(x.path)
+            }
+            const stat = fs.lstatSync(x.path, { bigint: true })
+            if (!stat.isFile() || stat.nlink !== 1n || stamp(x.path, stat) !== x.identity) continue
+            const hash = digest(x.path, (n) => progress(compared + n, total, 'Comparing files'))
+            compared += x.size
+            if (stamp(x.path) !== x.identity) continue
+            if (!hashes.has(hash)) hashes.set(hash, [])
+            hashes.get(hash).push({ ...x, hash })
+          } catch (e) {
+            if (!localOnly || stopped()) throw e
+          }
         }
     return [...hashes.values()]
       .filter((g) => g.length > 1)
@@ -765,6 +799,7 @@ const operations = {
 }
 parentPort.on('message', ({ id, action, args }) => {
   try {
+    measureFlag = args?.flag instanceof Int32Array ? args.flag : undefined
     check(Object.hasOwn(operations, action), 'Unknown action.')
     parentPort.postMessage({ id, result: operations[action](args) })
   } catch (e) {

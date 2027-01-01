@@ -9,14 +9,24 @@ struct WorkspaceBanner: View {
   var roomy = false
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 4) {
-      Text(title).font(FloppyStyle.display(small ? 25 : roomy ? 32 : 29))
-        .tracking(-0.55).lineLimit(roomy ? 2 : 1).truncationMode(.middle)
-        .minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
-        .accessibilityLabel(identity.label + ", " + title)
-      if !detail.isEmpty {
-        Text(detail).font(.body).foregroundStyle(FloppyStyle.muted)
-          .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+    HStack(spacing: 12) {
+      Image(systemName: identity.icon)
+        .font(.system(size: small ? 18 : 21, weight: .medium))
+        .foregroundStyle(identity.scene.palette.accent)
+        .frame(width: small ? 38 : 45, height: small ? 38 : 45)
+        .background(.linearGradient(colors: [identity.scene.palette.accent.opacity(0.14), .clear],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing),
+                    in: RoundedRectangle(cornerRadius: 13))
+        .glassPlate(13).accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 4) {
+        Text(title).font(FloppyStyle.display(small ? 25 : roomy ? 32 : 29))
+          .tracking(-0.55).lineLimit(roomy ? 2 : 1).truncationMode(.middle)
+          .minimumScaleFactor(0.8).accessibilityAddTraits(.isHeader)
+          .accessibilityLabel(identity.label == title ? title : identity.label + ", " + title)
+        if !detail.isEmpty {
+          Text(detail).font(.body).foregroundStyle(FloppyStyle.muted)
+            .lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
       }
     }
     .foregroundStyle(FloppyStyle.ink)
@@ -30,10 +40,23 @@ struct WorkspaceBackground: View {
   @Environment(\.accessibilityReduceTransparency) private var opaque
 
   var body: some View {
-    FloppyStyle.canvas.overlay {
-      if scheme == .light && contrast != .increased && !opaque {
-        LinearGradient(colors: [Color(rgb: 0xEAF4F0), Color(rgb: 0xF6F8F7), Color(rgb: 0xF3F6F5)],
-                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    let palette = FloppyStyle.colors
+    ZStack {
+      if contrast == .increased || opaque {
+        FloppyStyle.canvas
+      } else if ThemeSelection.shared.theme == .emerald {
+        // Keep the workspace itself pure black. Only the cards carry a tint.
+        palette.backdrop
+        if scheme == .light {
+          LinearGradient(colors: [palette.glow, palette.backdrop, palette.bloom],
+                         startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
+      } else {
+        palette.backdrop
+        RadialGradient(colors: [palette.glow.opacity(scheme == .dark ? 0.44 : 0.57), .clear],
+                       center: .topLeading, startRadius: 0, endRadius: 715)
+        RadialGradient(colors: [palette.bloom.opacity(scheme == .dark ? 0.33 : 0.40), .clear],
+                       center: .bottomTrailing, startRadius: 0, endRadius: 675)
       }
     }.allowsHitTesting(false).accessibilityHidden(true)
   }
@@ -63,7 +86,7 @@ struct WorkspacePage<Content: View>: View {
           .padding(.horizontal, compact ? 16 : 22)
           .padding(.vertical, compact ? 14 : 20)
           .frame(maxWidth: .infinity)
-      }.scrollBounceBehavior(.basedOnSize)
+      }.scrollWhenNeeded()
     }
   }
 }
@@ -88,11 +111,12 @@ struct WorkspaceAction: ButtonStyle {
   @Environment(\.colorSchemeContrast) private var contrast
   @Environment(\.controlSize) private var size
   @Environment(\.isEnabled) private var enabled
+  @Environment(\.isFocused) private var focused
   @Environment(\.accessibilityReduceTransparency) private var opaque
   @ReducedMotion private var reduce: Bool
 
   func makeBody(configuration: Configuration) -> some View {
-    let fill = configuration.role == .destructive ? Color.red : FloppyStyle.accent
+    let fill = configuration.role == .destructive ? Color(rgb: 0xAF3037) : FloppyStyle.accent
     let solid = opaque || contrast == .increased
     let glass = Glass.regular
     let plate = reduce || !enabled ? glass : glass.interactive()
@@ -105,11 +129,14 @@ struct WorkspaceAction: ButtonStyle {
         if solid {
           Capsule().fill(primary ? fill : FloppyStyle.surface)
         } else {
-          Capsule().fill(primary ? fill : FloppyStyle.surface.opacity(0.64))
-            .overlay(Capsule().fill(LinearGradient(
-              colors: [Color.white.opacity(primary ? 0.105 : 0.06), .clear],
-              startPoint: .top, endPoint: .bottom)))
+          Capsule().fill(primary ? fill : FloppyStyle.surface.opacity(0.83))
+            .overlay {
+              if primary && configuration.role != .destructive {
+                Capsule().fill(FloppyStyle.colors.gradient)
+              }
+            }
             .glassEffect(plate, in: Capsule())
+            .overlay(Capsule().fill(FloppyStyle.reflection(scheme, primary: primary)))
         }
       }
       .overlay {
@@ -119,7 +146,14 @@ struct WorkspaceAction: ButtonStyle {
           Capsule().strokeBorder(FloppyStyle.rim(scheme, primary: primary))
         }
       }
+      .overlay {
+        if focused && enabled {
+          Capsule().stroke(FloppyStyle.link, lineWidth: 2).padding(-3).allowsHitTesting(false)
+        }
+      }
       .contentShape(Capsule())
+      .shadow(color: primary && enabled && !solid ? fill.opacity(configuration.isPressed ? 0 : 0.19) : .clear,
+              radius: 4, y: 2)
       .opacity(!enabled ? 0.48 : configuration.isPressed ? 0.76 : 1)
       .scaleEffect(configuration.isPressed && !reduce ? 0.97 : 1)
       .animation(reduce ? nil : FloppyStyle.response, value: configuration.isPressed)
@@ -128,16 +162,17 @@ struct WorkspaceAction: ButtonStyle {
 
 /// Unknown totals use an open arc. Only a measured fraction fills the ring.
 struct ScanIndicator: View {
-  var color = FloppyStyle.jade
+  var color: Color? = nil
   var fraction: Double? = nil
   @ReducedMotion private var reduce: Bool
 
   var body: some View {
+    let color = color ?? FloppyStyle.colors.graph
     ZStack {
       Circle().stroke(color.opacity(0.18), lineWidth: 2.5)
       if let fraction {
         Circle().trim(from: 0, to: min(1, max(0, fraction)))
-          .stroke(color, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+          .stroke(color.gradient, style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
           .rotationEffect(.degrees(-90))
           .animation(reduce ? nil : FloppyStyle.response, value: fraction)
       } else if reduce {
@@ -146,7 +181,7 @@ struct ScanIndicator: View {
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
           let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(
             dividingBy: 1.2)
-          Circle().trim(from: 0.04, to: 0.96)
+          Circle().trim(from: 0.02, to: 0.69 + 0.18 * sin(turn * .pi / 0.6))
             .stroke(
               AngularGradient(colors: [color.opacity(0), color], center: .center),
               style: StrokeStyle(lineWidth: 2.5, lineCap: .round)
@@ -196,9 +231,11 @@ struct UsageBar: View {
     GeometryReader { size in
       Capsule().fill(FloppyStyle.ink.opacity(0.09))
         .overlay(alignment: .leading) {
-          Capsule().fill(color).frame(width: max(0, min(1, fraction)) * size.size.width)
+          Capsule().fill(LinearGradient(colors: [color, color.mix(with: .white, by: 0.17, in: .device)],
+                                        startPoint: .leading, endPoint: .trailing))
+            .frame(width: max(0, min(1, fraction)) * size.size.width)
             .animation(reduce ? nil : FloppyStyle.response, value: fraction)
         }
-    }.frame(height: 4)
+    }.frame(height: 5)
   }
 }

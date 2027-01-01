@@ -1,0 +1,207 @@
+body {
+  display: block;
+  background: transparent;
+  overflow: hidden;
+}
+main {
+  padding: 0;
+  height: 100%;
+  width: 100%;
+  grid-row: auto;
+  display: block;
+}
+body.tray {
+  background: var(--bg);
+}
+.tray main {
+  padding: 12px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.tray .tabs {
+  flex-wrap: nowrap;
+}
+.tray .tabs button {
+  font-size: 13px;
+  padding-inline: 7px;
+}
+.tray h2 {
+  font-size: 17px;
+}
+.tray .row {
+  flex-wrap: nowrap;
+}
+.tray .line {
+  padding: 9px 2px;
+  gap: 6px;
+}
+.tray .line .grow {
+  font-size: 13px;
+}
+.tray .line b {
+  font-size: 13px;
+  max-width: 58%;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.tray .content {
+  display: grid;
+  gap: 10px;
+}
+.tray .card {
+  padding: 12px;
+}
+.tray .trayLinks {
+  display: grid;
+  gap: 7px;
+  grid-template-columns: 1fr 1fr;
+}
+.trayLinks button {
+  justify-content: start;
+  min-height: 55px;
+  white-space: normal;
+  text-align: left;
+  padding: 8px;
+}
+.trayLinks button svg {
+  color: var(--green);
+  width: 20px;
+  height: 20px;
+}
+.tray .trayBottom {
+  margin-top: auto;
+  display: flex;
+  justify-content: space-between;
+}
+.miniTrend {
+  position: relative;
+  height: 46px;
+  background: var(--soft);
+  border-radius: 8px;
+  overflow: hidden;
+}
+.miniTrend i {
+  position: absolute;
+  bottom: 0;
+  width: 3.1%;
+  background: var(--graph);
+  border-radius: 2px;
+}
+.tray .readout {
+  min-height: 34px;
+}
+.tray .tabContent {
+  display: grid;
+  gap: 11px;
+}
+.ring main {
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+}
+.orbit {
+  width: min(97vw, 97vh);
+  aspect-ratio: 1;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+}
+.orbit::before {
+  content: '';
+  position: absolute;
+  inset: 4%;
+  border-radius: 50%;
+  background: radial-gradient(circle, var(--card) 0 30%, var(--active) 30.4%, var(--nav) 54%, var(--bg) 75%);
+  border: 1px solid var(--edge);
+  box-shadow: 0 4px 16px #0004;
+  z-index: -1;
+}
+.orbit button {
+  position: absolute;
+  translate: -50% -50%;
+  border-radius: 30%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 21%;
+  aspect-ratio: 1;
+  font-size: clamp(11px, 2.55vw, 14px);
+  font-weight: 600;
+  white-space: normal;
+  line-height: 1.1;
+  background: var(--card);
+  padding: 5px;
+  box-shadow: 0 2px 9px #0002;
+}
+.orbit button svg {
+  width: 28%;
+  height: 28%;
+  color: var(--green);
+}
+.orbit button span {
+  position: absolute;
+  top: 10%;
+  left: 13%;
+  font-size: 0.85em;
+  color: var(--muted);
+}
+.orbit button[aria-pressed='true'] {
+  background: var(--main);
+  color: white;
+  box-shadow:
+    inset 0 1px 1px #fff6,
+    0 5px 12px #0003;
+}
+.orbit button[aria-pressed='true'] :is(span, svg) {
+  color: white;
+}
+.orbit .core {
+  position: static;
+  translate: none;
+  width: 36%;
+  border-radius: 50%;
+  box-shadow: none;
+  border: 0;
+  gap: 8px;
+}
+.core strong {
+  font-size: 1.2em;
+}
+.core small {
+  font-size: 11px;
+}
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .ring {
+    background: var(--bg);
+  }
+}
+.tray .row.line > .grow {
+  flex: 1;
+}
+.tray .line {
+  padding: 6px 1px;
+}
+.tray .line b {
+  max-width: 62%;
+  overflow-wrap: normal;
+}
+.tray .tabs button {
+  font-size: 12px;
+  min-width: 0;
+  white-space: normal;
+}
+.tray .tabContent {
+  flex: none;
+  gap: 8px;
+}
+.tray .trayBottom {
+  padding-top: 3px;
+  flex-shrink: 0;
+}
+.tray h2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}

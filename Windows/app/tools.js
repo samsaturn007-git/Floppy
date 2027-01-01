@@ -67,7 +67,10 @@ function placementRows() {
 }
 function historyPage() {
   const deleted = page === 'Recently Deleted',
-    items = state.activity.filter((j) => !deleted || (j.type === 'Recycle' && !j.undone))
+    cutoff = historyPeriod === 'All time' ? 0 : Date.now() - parseInt(historyPeriod) * 864e5,
+    items = state.activity.filter((j) =>
+      deleted ? j.type === 'Recycle' && !j.undone : j.pending || !cutoff || j.time >= cutoff
+    )
   if (deleted) items.push(...state.vaultDeleted)
   const unfinished = deleted
     ? ''
@@ -121,7 +124,7 @@ function historyPage() {
             '</section>'
         )
         .join('')
-  if (!items.length && !unfinished)
+  if (!items.length && !unfinished && (deleted || !state.activity.length))
     return empty(
       deleted ? 'Recently Deleted' : 'Your activity',
       deleted
@@ -313,6 +316,7 @@ function historyPage() {
   return (
     '<div class="stack">' +
     hero(page, items.length + ' records', true) +
+    (!deleted ? activitySummary(items) : '') +
     unfinished +
     '<div class="row bar">' +
     select(['Newest', 'Size', 'Name'], historySort, (x) => {
@@ -464,6 +468,23 @@ async function receiveShare(path) {
     )
   )
 }
+function signInProgress(status) {
+  if (status === 'ended') {
+    if ($('#browserWaiting')) closeDialog()
+    return
+  }
+  if (!busy) return
+  panel(
+    'Finish signing in',
+    '<p id="browserWaiting">Review access in your browser, then return to Floppy. ' +
+      (status === 'reopen'
+        ? 'The browser could not open automatically.'
+        : 'If you closed the tab, reopen it below.') +
+      '</p>',
+    btn('Cancel', () => call('cancelSignIn')) +
+      primary('Reopen Browser', () => call('reopenBrowser'), 'external-link')
+  )
+}
 function addAccount(renew) {
   const oauth = ['Google Drive', 'Dropbox', 'OneDrive', 'Box', 'pCloud']
   function add(provider, x = {}) {
@@ -494,7 +515,11 @@ function addAccount(renew) {
             ? pathText(x.path)
             : oauth.includes(provider) || provider === 'Google Cloud Storage'
               ? '<p>Approve access in your browser.' +
-                (provider === 'Box' ? ' Floppy uses its hosted Box token service.' : '') +
+                (provider === 'Box'
+                  ? ' Floppy uses its hosted Box token service.'
+                  : provider === 'Google Drive'
+                    ? ' Google Drive requires full Drive access. Edits and deletions in the mounted drive can sync to Google.'
+                    : '') +
                 '</p>'
               : ''),
       btn('Back', addAccount) +
@@ -519,6 +544,7 @@ function addAccount(renew) {
               'Connected',
               () => {
                 cloud = null
+                cloudTab = 0
                 return navigate('Cloud Drive')
               }
             ),
@@ -816,6 +842,7 @@ async function driveMappings() {
       (rollback ? btn('Review rollback to ' + rollback + ':…', () => changeLetter(rollback)) : '')
   )
 }
+let cloudTab = 0
 function cloudPage() {
   if (!cloud && !cloudLoading) {
     cloudLoading = true
@@ -837,7 +864,7 @@ function cloudPage() {
     m = cloud?.letter,
     s = state.settings
   const offline = state.activity.filter((j) => j.type === 'Offline' && !j.pending && !j.removed)
-  const add = primary('Add Account…', addAccount, 'plus')
+  const add = primary('Add Account…', () => addAccount(), 'plus')
   const intro =
     '<section class="card indent"><div class="row">' +
     badge('hard-drive') +
@@ -867,7 +894,6 @@ function cloudPage() {
               cloud?.native?.enabled || !a.some((x) => !x.direct && !x.recoveryOnly)
             ) + btn('Get WinFsp ↗', () => call('winfsp'), 'download')) +
         btn('Direct Cloud…', direct, 'cloud') +
-        btn('Search saved names…', () => searchNames(), 'search') +
         '</div><p>' +
         (m
           ? cloud.unavailable
@@ -884,137 +910,161 @@ function cloudPage() {
               cloud.nativeRoots.length +
               ' Cloud Files folders connected. WinFsp stays paused until all folders disconnect.'
             : 'Choose Cloud Files on a verified account or mount one drive with WinFsp. WinFsp syncs both ways, including deletions.') +
-        '</p><div class="row spaced"><h2>Accounts</h2>' +
-        add +
-        '</div>' +
-        a
-          .map((x) =>
-            line(
-              '<b>' +
-                esc(x.label || x.name) +
-                '</b> · ' +
-                esc(x.provider) +
-                (x.recoveryOnly ? ' · Recovery only' : '') +
-                (x.detected && x.detected !== 'Unknown' ? ' · Provider reports ' + esc(x.detected) : '') +
-                (x.subject && !x.recoveryOnly && !x.direct
-                  ? btn(
-                      nativeFor(x.id)?.enabled
-                        ? nativeFor(x.id).connected
-                          ? 'Cloud Files · Connected'
-                          : 'Cloud Files · Reconnect…'
-                        : 'Cloud Files…',
-                      () => nativePanel(x),
-                      'files',
-                      'link'
-                    )
-                  : '') +
-                (x.label && x.label !== x.name ? ' · Explorer ' + esc(x.name) : '') +
-                (x.direct && ['Drime', 'pCloud'].includes(x.provider) && !x.recoveryOnly
-                  ? btn(
-                      'Enable drive support…',
+        '</p></section>' +
+        tabs(['Accounts', 'Local storage', 'Explorer & search', 'Workspaces'], cloudTab, (i) => {
+          cloudTab = i
+          render()
+        }) +
+        (cloudTab === 0
+          ? '<section class="card indent"><div class="row spaced"><h2>Accounts</h2>' +
+            add +
+            '</div>' +
+            a
+              .map((x) =>
+                line(
+                  '<b>' +
+                    esc(x.label || x.name) +
+                    '</b> · ' +
+                    esc(x.provider) +
+                    (x.recoveryOnly ? ' · Recovery only' : '') +
+                    (x.detected && x.detected !== 'Unknown' ? ' · Provider reports ' + esc(x.detected) : '') +
+                    (x.subject && !x.recoveryOnly && !x.direct
+                      ? btn(
+                          nativeFor(x.id)?.enabled
+                            ? nativeFor(x.id).connected
+                              ? 'Cloud Files · Connected'
+                              : 'Cloud Files · Reconnect…'
+                            : 'Cloud Files…',
+                          () => nativePanel(x),
+                          'files',
+                          'link'
+                        )
+                      : '') +
+                    (x.label && x.label !== x.name ? ' · Explorer ' + esc(x.name) : '') +
+                    (x.direct && ['Drime', 'pCloud'].includes(x.provider) && !x.recoveryOnly
+                      ? btn(
+                          'Enable drive support…',
+                          () =>
+                            confirmAction(
+                              'Verify this account?',
+                              pathText(x.name) +
+                                '<p>Check the identity using the current credentials, then enable mounting, offline placeholders and space planning. Mark personal storage separately. Existing files stay in place.</p>',
+                              'Verify and enable',
+                              () => cloudAction('upgradeProvider', { id: x.id, grant: x.grant })
+                            ),
+                          'cloud'
+                        )
+                      : '') +
+                    (!x.direct && !x.path
+                      ? btn(x.owner || 'Unassigned', () => accountPolicy(x), 'shield', 'link') +
+                        (x.subject ? btn('Sign in again', () => addAccount(x), 'key-round', 'link') : '')
+                      : '') +
+                    (cloud?.issues?.[x.id]
+                      ? btn('Retry · ' + cloud.issues[x.id], () => cloudAction('retry', { id: x.id }))
+                      : '') +
+                    '<br><small>' +
+                    (nativeFor(x.id)?.issue
+                      ? esc(nativeFor(x.id).issue) + ' · Retrying automatically. '
+                      : '') +
+                    (cloud?.denied?.[x.id] ? 'Access denied · check sign-in. ' : '') +
+                    (cloud?.stale?.[x.id] ? 'Showing cached names · refresh to confirm. ' : '') +
+                    (cloud?.ranges?.[x.id] ? 'Range reads unavailable · use a direct download. ' : '') +
+                    (cloud?.space?.[x.id]?.stale
+                      ? 'Space unavailable'
+                      : cloud?.space?.[x.id]?.free != null
+                        ? bytes(cloud.space[x.id].free) + ' free'
+                        : x.direct
+                          ? 'Direct Cloud'
+                          : '') +
+                    '</small>',
+                  (m && !x.direct && !x.recoveryOnly
+                    ? btn('Open', () => call('folder', { path: m + '\\' + x.name }), 'folder')
+                    : '') +
+                    btn('Browse', () => remoteFolder(x, ''), 'folder') +
+                    btn(
+                      x.recoveryOnly ? 'Enable writes…' : 'Recovery only…',
                       () =>
                         confirmAction(
-                          'Verify this account?',
+                          x.recoveryOnly ? 'Enable writes again?' : 'Limit this account to recovery?',
                           pathText(x.name) +
-                            '<p>Check the identity using the current credentials, then enable mounting, offline placeholders and space planning. Mark personal storage separately. Existing files stay in place.</p>',
-                          'Verify and enable',
-                          () => cloudAction('upgradeProvider', { id: x.id, grant: x.grant })
+                            (x.recoveryOnly
+                              ? '<p>Mounting, uploads and provider changes become available. Automatic retries can resume pending uploads.</p>'
+                              : '<p>Exclude this account from Explorer, uploads, retries and provider cleanup. Saved transfers stay queued. Direct Cloud still lets you browse, download and keep verified offline copies.</p>'),
+                          x.recoveryOnly ? 'Enable writes' : 'Use recovery only',
+                          () =>
+                            cloudAction('recoveryMode', {
+                              id: x.id,
+                              grant: x.grant,
+                              enabled: !x.recoveryOnly,
+                            })
                         ),
-                      'cloud'
-                    )
-                  : '') +
-                (!x.direct && !x.path
-                  ? btn(x.owner || 'Unassigned', () => accountPolicy(x), 'shield', 'link') +
-                    (x.subject ? btn('Sign in again', () => addAccount(x), 'key-round', 'link') : '')
-                  : '') +
-                (cloud?.issues?.[x.id]
-                  ? btn('Retry · ' + cloud.issues[x.id], () => cloudAction('retry', { id: x.id }))
-                  : '') +
-                '<br><small>' +
-                (nativeFor(x.id)?.issue ? esc(nativeFor(x.id).issue) + ' · Retrying automatically. ' : '') +
-                (cloud?.denied?.[x.id] ? 'Access denied · check sign-in. ' : '') +
-                (cloud?.stale?.[x.id] ? 'Showing cached names · refresh to confirm. ' : '') +
-                (cloud?.ranges?.[x.id] ? 'Range reads unavailable · use a direct download. ' : '') +
-                (cloud?.space?.[x.id]?.stale
-                  ? 'Space unavailable'
-                  : cloud?.space?.[x.id]?.free != null
-                    ? bytes(cloud.space[x.id].free) + ' free'
-                    : x.direct
-                      ? 'Direct Cloud'
-                      : '') +
-                '</small>',
-              (m && !x.direct && !x.recoveryOnly
-                ? btn('Open', () => call('folder', { path: m + '\\' + x.name }), 'folder')
-                : '') +
-                btn('Browse', () => remoteFolder(x, ''), 'folder') +
-                btn(
-                  x.recoveryOnly ? 'Enable writes…' : 'Recovery only…',
-                  () =>
-                    confirmAction(
-                      x.recoveryOnly ? 'Enable writes again?' : 'Limit this account to recovery?',
-                      pathText(x.name) +
-                        (x.recoveryOnly
-                          ? '<p>Mounting, uploads and provider changes become available. Automatic retries can resume pending uploads.</p>'
-                          : '<p>Exclude this account from Explorer, uploads, retries and provider cleanup. Saved transfers stay queued. Direct Cloud still lets you browse, download and keep verified offline copies.</p>'),
-                      x.recoveryOnly ? 'Enable writes' : 'Use recovery only',
-                      () =>
-                        cloudAction('recoveryMode', {
-                          id: x.id,
-                          grant: x.grant,
-                          enabled: !x.recoveryOnly,
-                        })
-                    ),
-                  'shield',
-                  '',
-                  nativeFor(x.id)?.enabled
-                ) +
-                btn(
-                  'Disconnect',
-                  () =>
-                    confirmAction(
-                      'Disconnect account?',
-                      pathText(x.name) +
-                        (x.subject
-                          ? '<p>Export edits and offline files from this Cloud Files folder first. Disconnecting retires this account ID. A new connection cannot reopen its placeholders.</p>'
-                          : ''),
+                      'shield',
+                      '',
+                      nativeFor(x.id)?.enabled
+                    ) +
+                    btn(
                       'Disconnect',
-                      () => cloudAction('remove', x)
-                    ),
-                  '',
-                  '',
-                  nativeFor(x.id)?.enabled
+                      () =>
+                        confirmAction(
+                          'Disconnect account?',
+                          pathText(x.name) +
+                            (x.subject
+                              ? '<p>Export edits and offline files from this Cloud Files folder first. Disconnecting retires this account ID. A new connection cannot reopen its placeholders.</p>'
+                              : ''),
+                          'Disconnect',
+                          () => cloudAction('remove', x)
+                        ),
+                      '',
+                      '',
+                      nativeFor(x.id)?.enabled
+                    )
                 )
-            )
-          )
-          .join('') +
-        '</section>' +
-        '<section class="card indent stack">' +
-        toggle('Mount at launch and resume uploads', s.mount, (v) => setting('mount', v)) +
-        toggle('Launch at login', s.login, (v) => setting('login', v)) +
-        '<div class="row">Drive letter ' +
-        (cloud?.native?.enabled
-          ? 'Switch back to WinFsp to change the drive letter.'
-          : select('DEFGHIJKLMNOPQRSTUVWXYZ'.split(''), s.letter || 'F', (v) => {
-              render()
-              return changeLetter(v)
-            }) + btn('History…', driveMappings)) +
-        '</div>' +
-        (m
-          ? '<div class="row">' +
-            btn(
-              'Play Movie…',
-              async () => {
-                const path = await pick('file', false, null, m + '\\')
-                if (path) await preview({ ...(await call('files', { paths: [path] }))[0], kind: 'Video' })
-              },
-              'play'
-            ) +
-            btn('Edit Movie…', () => editMovie(m), 'scissors') +
-            btn('Search Files', () => searchCloud(m), 'search') +
-            '</div>'
+              )
+              .join('') +
+            '</section>'
           : '') +
-        '</section>') +
-    (a.length || offline.length || cloud?.items?.length || cloud?.pending || cloud?.unavailable
+        (cloudTab === 2
+          ? '<section class="card indent stack"><h2>Explorer &amp; search</h2>' +
+            btn('Search saved names…', () => searchNames(), 'search') +
+            (m ? btn('Search Files', () => searchCloud(m), 'search') : '') +
+            toggle('Mount at launch and resume uploads', s.mount, (v) => setting('mount', v)) +
+            toggle('Launch at login', s.login, (v) => setting('login', v)) +
+            '<div class="row">Drive letter ' +
+            (cloud?.native?.enabled
+              ? 'Switch back to WinFsp to change the drive letter.'
+              : select('DEFGHIJKLMNOPQRSTUVWXYZ'.split(''), s.letter || 'F', (v) => {
+                  render()
+                  return changeLetter(v)
+                }) + btn('History…', driveMappings)) +
+            '</div></section>'
+          : '') +
+        (cloudTab === 3
+          ? '<section class="card indent stack"><h2>Workspaces</h2>' +
+            '<p>Use Studio for media and documents, or manage project folders and layouts in Automations.</p>' +
+            '<div class="row wrap">' +
+            btn('Studio', () => navigate('Studio'), 'wand-sparkles') +
+            btn('Automations', () => navigate('Automations'), 'workflow') +
+            '</div>' +
+            (m
+              ? '<div class="row">' +
+                btn(
+                  'Play Movie…',
+                  async () => {
+                    const path = await pick('file', false, null, m + '\\')
+                    if (path) await preview({ ...(await call('files', { paths: [path] }))[0], kind: 'Video' })
+                  },
+                  'play'
+                ) +
+                btn('Edit Movie…', () => editMovie(m), 'scissors') +
+                '</div>'
+              : '<small>Mount the drive to play or edit cloud movies.</small>') +
+            '</section>'
+          : '')) +
+    ((
+      a.length
+        ? cloudTab === 1
+        : offline.length || cloud?.items?.length || cloud?.pending || cloud?.unavailable
+    )
       ? '<section class="card indent">' +
         utilityHeading('database', 'Local cache') +
         '' +
@@ -1302,20 +1352,36 @@ function agents() {
     '</div>'
   )
 }
-function applications() {
-  if (!apps && !appsLoading) {
-    appsLoading = true
-    call('apps')
-      .then((x) => {
-        apps = x
-        if (page === 'Applications') render()
-      })
-      .catch(fail)
-      .finally(() => (appsLoading = false))
+let appRequest = 0
+async function loadApps() {
+  if (appsLoading) return
+  const request = ++appRequest,
+    epoch = snapshotEpoch
+  appsLoading = true
+  try {
+    const data = await call('apps')
+    if (request !== appRequest) return
+    apps = data
+    appTime = null
+    saveInventory('apps', apps, epoch)
+    if (page === 'Applications') render()
+  } catch (err) {
+    if (request === appRequest) fail(err)
+  } finally {
+    if (request === appRequest) appsLoading = false
   }
+}
+function applications() {
+  if (!apps && !appsLoading) loadApps()
   return (
     '<div class="stack">' +
-    hero('Applications', (apps?.length || 0) + ' installed applications', true) +
+    hero(
+      'Applications',
+      (apps?.length || 0) +
+        ' installed applications' +
+        (appTime ? ' · Saved ' + esc(new Date(appTime).toLocaleString()) : ''),
+      true
+    ) +
     '<div class="row bar">' +
     select(['Size', 'Name', 'Running'], appSort, (x) => {
       appSort = x
@@ -1419,130 +1485,274 @@ function applications() {
 }
 function settingsPage() {
   const s = state.settings
-  const t = (label, k, def = false) =>
-    toggle(label, s[k] ?? def, async (v) => {
-      await setting(k, v)
-      if (!v && k === 'scan') await setting('last', null)
-    })
+  const t = (label, key, def = false) => toggle(label, s[key] ?? def, (v) => setting(key, v))
+  const diagnostics = () =>
+    JSON.stringify(
+      {
+        version: sys.version,
+        os: sys.os,
+        accounts: state.accounts.length,
+        jobs: state.jobs.length,
+        receipts: state.activity.length,
+        skipped: measurement?.skipped,
+      },
+      null,
+      2
+    )
+  const sections = {
+    Appearance: () => appearanceControls(s),
+    Desktop: () =>
+      t('Reduce motion in Floppy', 'reduceMotion') +
+      line(
+        'Action Ring from any app',
+        btn('Show Action Ring', () => call('ring'), 'circle-dot')
+      ) +
+      line(
+        'Global command shortcut',
+        select(['Off', 'Ctrl+Shift+Space', 'Ctrl+Alt+F', 'Ctrl+Alt+P'], s.hotkey || 'Ctrl+Shift+Space', (v) =>
+          setting('hotkey', v)
+        )
+      ) +
+      line(
+        'When the shortcut is pressed',
+        select(
+          ['Action Ring', 'Commands', 'Starter', 'Explorer selection'],
+          s.shortcutAction || (s.hotkey ? 'Commands' : 'Action Ring'),
+          (v) => setting('shortcutAction', v)
+        )
+      ) +
+      '<small>Explorer selection checks only the foreground Explorer window when you press the shortcut. With no selection, Starter opens.</small>' +
+      t('Show a drop tray at the top edge of the screen', 'edge') +
+      t('Launch at login', 'login') +
+      utilityHeading('folders', 'File Explorer') +
+      (sys.modernExplorer || s.modernExplorer
+        ? t('Register signed Quick Actions for files and folders in Windows 11 Explorer', 'modernExplorer')
+        : '') +
+      t('Add Floppy Quick Actions for one file in Explorer’s classic right-click menu', 'explorerCommand') +
+      t('Add Quick Actions to Explorer’s Send to menu', 'quickSend') +
+      t('Add Organize with Floppy to Explorer’s Send to menu', 'sendTo') +
+      btn('Open Desktop Utilities', () => navigate('Starter'), 'panels-top-left'),
+    'System tray': () => trayControls(s, t),
+    Files: () =>
+      launchControls(s) +
+      line(
+        'Minimum duplicate size',
+        select(
+          ['Any size', '1 MB', '10 MB', '100 MB'],
+          s.duplicateSize || 'Any size',
+          async (v) => {
+            await setting('duplicateSize', v)
+            if (scanData) delete scanData.matches
+          },
+          'duplicateSize'
+        )
+      ) +
+      btn('Review Permissions', permissionsGuide, 'shield-check') +
+      '<h3>Saved scans</h3>' +
+      t('Reopen the last completed scans', 'snapshots', true) +
+      '<small>Local snapshots include paths, dates, file sizes and duplicate results. Turning this off clears saved scans. Current results and activity receipts stay intact.</small>' +
+      btn(
+        'Clear Saved Scans',
+        () =>
+          confirmAction(
+            'Clear saved scans?',
+            '<p>Remove saved file lists, comparisons, storage measurements and application inventories from this PC.</p>',
+            'Clear',
+            async () => {
+              snapshotEpoch++
+              await call('clearScans')
+              toast('Saved scans cleared')
+            },
+            true
+          ),
+        'trash-2'
+      ) +
+      t('Auto-rescan while organizing', 'auto') +
+      line(
+        'Cloud bandwidth limit · MiB/s',
+        select(
+          ['Unlimited', '1', '2', '4', '5', '10', '20', '50', '100'],
+          String(s.speed || 'Unlimited'),
+          (v) => setting('speed', +v || 0)
+        )
+      ) +
+      t('Pause new cloud transfers on metered networks', 'metered') +
+      '<h3>Exclusions</h3>' +
+      btn(
+        'Exclude folder…',
+        async () => {
+          const path = await pick()
+          if (path) {
+            await setting('exclude', [...new Set([...(s.exclude || []), path])])
+            scanData = null
+            render()
+          }
+        },
+        'folder-minus'
+      ) +
+      (s.exclude || [])
+        .map((path) =>
+          line(
+            pathText(path),
+            btn('Include again', async () => {
+              await setting(
+                'exclude',
+                s.exclude.filter((x) => x !== path)
+              )
+              render()
+            })
+          )
+        )
+        .join('') +
+      (!(s.exclude || []).length ? '<small>No custom exclusions</small>' : ''),
+    Storage: () =>
+      '<h3>Graphs</h3>' +
+      line(
+        'Disk usage',
+        select(['Ring', 'Bars'], s.diskChart || 'Ring', (v) => setting('diskChart', v), 'diskChart')
+      ) +
+      line(
+        'Rings and bubbles',
+        select(['3D', 'Flat'], s.depth || '3D', (v) => setting('depth', v), 'depth')
+      ) +
+      line(
+        'Space Map',
+        select(
+          ['Bubbles', 'Treemap', 'Ring', 'Bars', 'List'],
+          mapMode,
+          async (v) => {
+            await setting('mapMode', v)
+            mapMode = v
+          },
+          'mapStyle'
+        )
+      ) +
+      '<h3>Free space</h3>' +
+      t('Keep 30 days of local space history', 'recordSpace', true) +
+      btn('Free space history', () => freeHistory(), 'history') +
+      btn('Widget and low space alerts', () => showPlan(), 'bell'),
+    Privacy: () =>
+      btn('Permissions', permissionsGuide, 'shield-check') +
+      '<small>Activity stores paths, file hashes and job metadata locally. Vault keys stay in memory until you lock the vault or quit.</small>' +
+      line(
+        'Vault preview limit · MiB',
+        select(['1', '4', '8', '16', '32'], String(s.preview || 8), (v) => setting('preview', +v))
+      ) +
+      state.unlocked
+        .map((path) =>
+          btn('Lock Vault · ' + base(path), () => perform('lock', { path }, 'Vault locked'), 'lock')
+        )
+        .join('') +
+      btn('Show Activity Folder', () => call('activityFolder'), 'folder') +
+      btn('Windows privacy', () => call('privacySettings'), 'external-link'),
+    Diagnostics: () =>
+      line(
+        'Local diagnostics',
+        btn('Preview', () => panel('Diagnostics', '<pre>' + esc(diagnostics()) + '</pre>'), 'info')
+      ) +
+      btn(
+        'Copy Diagnostics',
+        async () => {
+          await call('clipboard', { text: diagnostics() })
+          toast('Diagnostics copied')
+        },
+        'copy'
+      ) +
+      btn(
+        'Reset Preferences…',
+        () =>
+          confirmAction(
+            'Reset preferences?',
+            '<p>Restore default colors, graphs, desktop shortcut and tray controls. Stop automatic launch scans and comparisons and reset transfer limits. Files, exclusions, saved scans, accounts and integrations stay in place.</p>',
+            'Reset',
+            async () => {
+              state.settings = await call('settings', {
+                theme: 'system',
+                lightTheme: 'Retro Beige',
+                darkTheme: 'Emerald',
+                tray: true,
+                edge: false,
+                reduceMotion: false,
+                hotkey: 'Ctrl+Shift+Space',
+                shortcutAction: 'Action Ring',
+                trayTab: 'Shortcuts',
+                trayValue: 'Free space',
+                trayRate: 5,
+                gaugeCPU: true,
+                gaugeGPU: true,
+                gaugeRAM: true,
+                trayLink0: true,
+                trayLink1: true,
+                trayLink2: true,
+                trayLink3: true,
+                trayLink4: false,
+                trayLink5: false,
+                depth: '3D',
+                mapMode: 'Bubbles',
+                diskChart: 'Ring',
+                measure: false,
+                scan: false,
+                compareLocal: false,
+                auto: false,
+                speed: 0,
+                metered: false,
+              })
+              editMode = undefined
+              mapMode = 'Bubbles'
+              render()
+              toast('Preferences reset')
+            }
+          ),
+        'rotate-ccw'
+      ) +
+      btn(
+        'Export activity receipts…',
+        async () => {
+          const folder = await pick()
+          if (folder)
+            confirmAction(
+              'Export activity history?',
+              pathText(folder) +
+                '<p>Includes local paths, remote names, checksums and recovery status. Store the JSON privately.</p>',
+              'Export',
+              () =>
+                perform('exportReceipts', { folder }, 'Export verified', (path) => call('reveal', { path }))
+            )
+        },
+        'download'
+      ) +
+      btn('Show Offline Reader', () => call('reader'), 'folder') +
+      '',
+  }
   return (
-    '<div class="stack">' +
+    '<div class="stack"><div class="row spaced">' +
     hero('Settings', '', true) +
-    '<section class="card indent stack">' +
-    utilityHeading('monitor', 'Desktop') +
-    line(
-      'Appearance',
-      select(
-        ['System', 'Light Mode', 'Dark Mode'],
-        { light: 'Light Mode', dark: 'Dark Mode' }[s.theme] || 'System',
-        (v) => setting('theme', v.split(' ')[0].toLowerCase())
+    primary('Done', doneSettings, 'check') +
+    '</div><div role="group" aria-label="Settings sections" class="settingsNav">' +
+    Object.keys(sections)
+      .map((name) =>
+        btn(
+          name,
+          () => {
+            settingsTab = name
+            render()
+            $('.settingsNav .tint').focus()
+          },
+          '',
+          settingsTab === name ? 'tint' : 'flat'
+        ).replace('<button ', '<button aria-pressed="' + (settingsTab === name) + '" ')
       )
-    ) +
-    line(
-      'Global command shortcut',
-      select(['Off', 'Ctrl+Shift+Space', 'Ctrl+Alt+F', 'Ctrl+Alt+P'], s.hotkey || 'Off', (v) =>
-        setting('hotkey', v)
-      )
-    ) +
-    line(
-      'When the shortcut is pressed',
-      select(['Commands', 'Starter', 'Explorer selection'], s.shortcutAction || 'Commands', (v) =>
-        setting('shortcutAction', v)
-      )
-    ) +
-    '<small>Explorer selection checks only the foreground Explorer window when you press the shortcut. With no selection, Starter opens.</small>' +
+      .join('') +
+    '</div><section class="card indent stack"><h2>' +
+    settingsTab +
+    '</h2>' +
+    sections[settingsTab]() +
+    '</section><div class="row spaced wrap"><small>Floppy for Windows · ' +
+    esc(sys.version) +
+    '</small>' +
     (sys.activation
       ? btn('Device activation…', () => activationPanel())
       : btn('Preview offers and seats', () => offerPanel())) +
-    (s.exclude || [])
-      .map((path) =>
-        line(
-          pathText(path),
-          btn('Include again', async () => {
-            await setting(
-              'exclude',
-              s.exclude.filter((x) => x !== path)
-            )
-            render()
-          })
-        )
-      )
-      .join('') +
-    t('Show Floppy in the system tray and keep running when closed', 'tray', true) +
-    t('Show a drop tray at the top edge of the screen', 'edge') +
-    t('Launch at login', 'login') +
-    '</section><section class="card indent stack">' +
-    utilityHeading('folders', 'File Explorer') +
-    (sys.modernExplorer || s.modernExplorer
-      ? t('Register signed Quick Actions for files and folders in Windows 11 Explorer', 'modernExplorer')
-      : '') +
-    t('Add Floppy Quick Actions for one file in Explorer’s classic right-click menu', 'explorerCommand') +
-    t('Add Quick Actions to Explorer’s Send to menu', 'quickSend') +
-    t('Add Organize with Floppy to Explorer’s Send to menu', 'sendTo') +
-    '</section><section class="card indent stack">' +
-    utilityHeading('files', 'Files') +
-    t('Measure disk usage at launch', 'measure', false) +
-    t('Scan a local folder at launch', 'scan', true) +
-    t('Auto-rescan while organizing', 'auto') +
-    line(
-      'Cloud bandwidth limit · MiB/s',
-      select(['Unlimited', '1', '2', '5', '10', '20', '50', '100'], String(s.speed || 'Unlimited'), (v) =>
-        setting('speed', +v || 0)
-      )
-    ) +
-    t('Pause new cloud transfers on metered networks', 'metered') +
-    '</section><section class="card indent stack">' +
-    utilityHeading('shield-check', 'Privacy & recovery') +
-    '<small>Activity stores paths, file hashes and job metadata locally. Vault keys stay in memory until you lock the vault or quit.</small>' +
-    line(
-      'Vault preview limit · MiB',
-      select(['1', '4', '8', '16', '32'], String(s.preview || 8), (v) => setting('preview', +v))
-    ) +
-    line(
-      'Local diagnostics',
-      btn(
-        'Preview',
-        () =>
-          panel(
-            'Diagnostics',
-            '<pre>' +
-              esc(
-                JSON.stringify(
-                  {
-                    version: sys.version,
-                    os: sys.os,
-                    accounts: state.accounts.length,
-                    jobs: state.jobs.length,
-                    receipts: state.activity.length,
-                    skipped: measurement?.skipped,
-                  },
-                  null,
-                  2
-                )
-              ) +
-              '</pre>'
-          ),
-        'info'
-      )
-    ) +
-    btn(
-      'Export activity receipts…',
-      async () => {
-        const folder = await pick()
-        if (folder)
-          confirmAction(
-            'Export activity history?',
-            pathText(folder) +
-              '<p>Includes local paths, remote names, checksums and recovery status. Store the JSON privately.</p>',
-            'Export',
-            () => perform('exportReceipts', { folder }, 'Export verified', (path) => call('reveal', { path }))
-          )
-      },
-      'download'
-    ) +
-    btn('Show Offline Reader', () => call('reader'), 'folder') +
-    '</section><div class="row spaced"><small>Floppy for Windows · ' +
-    esc(sys.version) +
-    '</small>' +
     btn('Quit Floppy', () => call('quit'), 'power') +
     '</div></div>'
   )
@@ -1552,6 +1762,9 @@ function help() {
     'Floppy for Windows',
     '<p>Scan files, verify a copy and restore it to a separate folder before removing anything. Keep independent backups. For cloud mounting install WinFsp and wait for uploads before ejecting.</p>' +
       Object.entries({
+        'Explore Floppy': 'Ctrl Shift K',
+        'Read status': 'Ctrl Shift I',
+        Settings: 'Ctrl ,',
         'Scan Folder': 'Ctrl O',
         'Copy Files': 'Ctrl U',
         'Connect a Drive': 'Ctrl K',
@@ -1562,10 +1775,15 @@ function help() {
       })
         .map(([label, key]) => line(label, key))
         .join(''),
-    btn('Settings', () => navigate('Settings'), 'settings')
+    btn('Explore Floppy', exploreFloppy, 'search') + btn('Settings', () => settingsOpen(), 'settings')
   )
 }
 document.addEventListener('keydown', async (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'i') {
+    e.preventDefault()
+    announce(statusSummary())
+    return
+  }
   if (e.key === 'Escape' && !modal.open && $('#scanning')) {
     e.preventDefault()
     await controlScan('cancel')
@@ -1579,7 +1797,8 @@ document.addEventListener('keydown', async (e) => {
       p: () => e.shiftKey && palette(),
       o: chooseScan,
       u: chooseCopy,
-      k: connect,
+      k: e.shiftKey ? exploreFloppy : connect,
+      ',': () => settingsOpen(),
       r: () => e.shiftKey && restoreFiles(),
       f: async () => {
         if (!$('input[type=search]') && scanData) await navigate('Files')
@@ -1596,6 +1815,7 @@ document.addEventListener('keydown', async (e) => {
         }
       },
       '[': () => {
+        if (page === 'Settings') return doneSettings()
         if (stack.length) {
           restoreMap(stack.pop().previous)
         }
@@ -1644,6 +1864,7 @@ document.addEventListener('drop', async (e) => {
 async function start() {
   await refresh()
   sys = await call('system')
+  mapMode = state.settings.mapMode || 'Bubbles'
   render()
   await loadDisks().catch(fail)
   const fresh = !state.settings.id
@@ -1651,12 +1872,10 @@ async function start() {
   if (fresh && !modal.open) getStarted()
   for (const name of ['online', 'offline'])
     window.addEventListener(name, () => call('network', { online: navigator.onLine }))
-  if (!fresh && state.settings.measure === true) measure().catch(fail)
-  if (!fresh && state.settings.scan !== false && state.settings.last)
-    scanFolder(state.settings.last || sys.downloads, false, true).catch(fail)
+  if (!fresh) await reopenScans()
   setInterval(async () => {
     if (modal.open || busy) return
-    if (page === 'Cloud Drive' && cloud?.letter) {
+    if (page === 'Cloud Drive' && cloud?.letter && !main.contains(document.activeElement)) {
       cloud = await call('cloud', { method: 'status' })
       render()
     }

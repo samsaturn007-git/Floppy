@@ -8,9 +8,9 @@
 }
 body {
   margin: 0;
-  background: light-dark(#f7f8f7, black);
-  color: light-dark(#192621, #eff3f0);
-  --green: light-dark(#006551, #85e699);
+  background: var(--bg, light-dark(#f7f8f7, black));
+  color: var(--ink, light-dark(#192621, #eff3f0));
+
   --edge: light-dark(#102d201c, #e1f6ee22);
   padding: 10px 16px;
   user-select: none;
@@ -61,7 +61,7 @@ section {
   padding: 5px 0 9px;
 }
 section div {
-  background: light-dark(white, #0e110f);
+  background: var(--card, light-dark(white, #0e110f));
   border: 1px solid var(--edge);
   border-radius: 9px;
   padding: 5px 10px;

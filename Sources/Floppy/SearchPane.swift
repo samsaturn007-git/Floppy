@@ -8,6 +8,7 @@ import SwiftUI
   @Published var contents = false
   @Published var status = ""
   @Published var busy = false
+  @Published var fraction: Double?
   @Published var selected = Set<String>()
   @Published var filters = SearchFilters()
   @Published var query = ""
@@ -30,6 +31,7 @@ import SwiftUI
   private var task: Task<Void, Never>?
   func forget() {
     generation = UUID()
+    fraction = nil
     task?.cancel()
     task = nil
     library = SearchLibrary()
@@ -53,9 +55,19 @@ import SwiftUI
     busy = true
     status = read ? "Reading local text…" : "Checking filenames…"
     let token = generation
+    let report: (Double?, String) -> Void = { [weak self] value, text in
+      DispatchQueue.main.async {
+        guard let self, self.generation == token, self.busy else { return }
+        self.fraction = value
+        self.status = text
+      }
+    }
+    let meter = ScanMeter { report($0.fraction, "Finding files · " + $0.status) }
     task = Task.detached(priority: .background) { [weak self] in
       do {
-        let result = try SearchLibrary.load(url, contents: read, excluded: excluded)
+        let result = try SearchLibrary.load(url, contents: read, excluded: excluded, meter: meter, checked: { done, total in
+          report(Double(done) / Double(total), "Indexing · \(done) of \(total) files")
+        })
         await self?.finish(result, token: token, status: "\(result.skipped) skipped"
           + (read ? " · \(result.read) with text · \(result.unreadable) unreadable or over limit" : " · Names and source only"))
       } catch {
@@ -112,26 +124,34 @@ struct SearchPane: View {
     session.filters = literal ? SearchFilters(words: session.query) : .parse(session.query)
     session.selected = []
   }
+  private func canReplaceSearch() -> Bool {
+    !session.busy || confirm("Abort file search?", "Unfinished search results will be discarded.",
+                             "Abort Search", destructive: true)
+  }
   private var access: some View {
     HStack {
       Button(session.folder == nil ? "Choose folder…" : "Change folder…", systemImage: "folder") {
-        if let root = choose("Search Here").first { session.load(root, read: false, excluded: m.storageExclusions) }
+        if let root = choose("Search Here").first, canReplaceSearch() {
+          session.load(root, read: false, excluded: m.storageExclusions)
+        }
       }
       if let root = session.folder {
         Text(root.name).help(root.path).lineLimit(1).truncationMode(.middle)
         Toggle("Local text & OCR", isOn: Binding(get: { session.contents }, set: { value in
-          session.load(root, read: value, excluded: m.storageExclusions)
+          if canReplaceSearch() { session.load(root, read: value, excluded: m.storageExclusions) }
         })).help("Read up to 200 local images, PDFs and text files. Close or forget the folder to clear all results.")
       }
       Spacer()
       if !hub.searchableAccounts.isEmpty {
-        Button("Cloud names") { session.loadNames(hub) }.disabled(session.remote)
+        Button("Cloud names") { if canReplaceSearch() { session.loadNames(hub) } }.disabled(session.remote)
       }
       if session.sample {
         Button("Reset sample") { session.practice() }
         Button("Exit sample") { session.forget() }
       } else if session.remote || session.folder != nil {
-        Button(session.busy ? "Cancel" : "Forget", systemImage: "xmark") { session.forget() }
+        Button(session.busy ? "Cancel" : "Forget", systemImage: "xmark") {
+          if canReplaceSearch() { session.forget() }
+        }
           .help("Revoke search access and clear results")
       } else {
         Button("Try sample") { session.practice() }
@@ -240,7 +260,7 @@ struct SearchPane: View {
       }
       filters
       if session.busy {
-        ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.68).frame(height: 158)
+        ScanArtwork(fraction: session.fraction).frame(width: 222, height: 222).scaleEffect(0.68).frame(height: 158)
           .frame(maxWidth: .infinity, maxHeight: .infinity)
       } else if session.folder == nil && !session.remote && !session.sample {
         ContentUnavailableView("Find files on this Mac", systemImage: "text.viewfinder",
@@ -254,7 +274,7 @@ struct SearchPane: View {
           LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: grid ? 3 : 1), spacing: 6) {
             ForEach(hits) { hit in row(hit) }
           }.padding(2)
-        }
+        }.scrollWhenNeeded()
       }
       HStack {
         Text(session.busy ? session.status : "\(hits.count) files" + (session.status.isEmpty ? "" : " · " + session.status)).font(.caption).foregroundStyle(FloppyStyle.muted)

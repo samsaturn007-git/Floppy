@@ -112,14 +112,28 @@ switch ($data.action) {
  }
  'health' {
    $status=$null
-   try {$status=Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureLastUpdated} catch{}
+   if(!$data.compact){try {$status=Get-MpComputerStatus | Select-Object AntivirusEnabled,RealTimeProtectionEnabled,AntivirusSignatureLastUpdated} catch{}}
    $cpu=$null;$battery=$null;$gpu=$null;$net=$null;$disk=$null
    try {$cpu=(Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average} catch{}
    try {$battery=(Get-CimInstance Win32_Battery | Select-Object -First 1).EstimatedChargeRemaining} catch{}
    try {$gpu=(Get-CimInstance Win32_VideoController | Select-Object -First 1).Name} catch{}
    try {$net=(Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface | Measure-Object -Property BytesTotalPersec -Sum).Sum} catch{}
    try {$disk=(Get-CimInstance Win32_PerfFormattedData_PerfDisk_PhysicalDisk | Where-Object Name -eq '_Total').DiskBytesPersec} catch{}
-   $temp=$null
+   $temp=$null;$gpuLoad=$null;$power=$null;$cycles=$null;$health=$null
+   try {
+     $engines=@(Get-CimInstance Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine -ErrorAction Stop | Where-Object Name -like '*engtype_3D')
+     if($engines.Count){$gpuLoad=[Math]::Min(100.0,[double]($engines | Measure-Object UtilizationPercentage -Sum).Sum)}
+   } catch{}
+   try {
+     $supply=Get-CimInstance -Namespace root/wmi -ClassName BatteryStatus -ErrorAction Stop | Select-Object -First 1
+     if($supply){$power=if($supply.Charging){'Charging'}elseif($supply.PowerOnline){'AC power'}else{'Battery'}}
+     $design=(Get-CimInstance -Namespace root/wmi -ClassName BatteryStaticData -ErrorAction Stop | Select-Object -First 1).DesignedCapacity
+     $full=(Get-CimInstance -Namespace root/wmi -ClassName BatteryFullChargedCapacity -ErrorAction Stop | Select-Object -First 1).FullChargedCapacity
+     if($design -gt 0 -and $full -gt 0){$health=[Math]::Round(100*$full/$design)}
+     $cycles=(Get-CimInstance -Namespace root/wmi -ClassName BatteryCycleCount -ErrorAction Stop | Select-Object -First 1).CycleCount
+   }catch{}
+   $top=@();$startup=@()
+   if(!$data.compact){
    try {
      $reading=(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction Stop | Select-Object -First 1).CurrentTemperature
      if($reading -gt 2200 -and $reading -lt 4300){$temp=[Math]::Round($reading/10-273.15,1)}
@@ -129,7 +143,8 @@ switch ($data.action) {
      $top+=@(Get-Process | Where-Object ProcessName -eq $data.pin | Sort-Object WorkingSet64 -Descending | Select-Object -First 1 -Property ProcessName,Id,WorkingSet64)
    }
    $startup=@(Get-CimInstance Win32_StartupCommand -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Name)
-   ConvertTo-Json -InputObject @{security=$status;temperature=$temp;cpu=$cpu;gpu=$gpu;battery=$battery;network=$net;disk=$disk;top=$top;startup=$startup} -Compress -Depth 4
+   }
+   ConvertTo-Json -InputObject @{gpuLoad=$gpuLoad;power=$power;cycles=$cycles;batteryHealth=$health;security=$status;temperature=$temp;cpu=$cpu;gpu=$gpu;battery=$battery;network=$net;disk=$disk;top=$top;startup=$startup} -Compress -Depth 4
  }
  'zipFiles' {
    Add-Type -AssemblyName System.IO.Compression.FileSystem

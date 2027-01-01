@@ -475,7 +475,50 @@ struct Deleted: View {
     }
   }
 }
+private struct ActivitySummary: View {
+  let count: Int
+  let copied: Int64
+  let outstanding: Int
+  @Binding var days: Int
+
+  private func stat(_ value: String, _ label: String, _ symbol: String, _ color: Color) -> some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Label(label, systemImage: symbol).font(.callout.weight(.medium)).foregroundStyle(color)
+      Text(value).font(FloppyStyle.amount(20)).lineLimit(1).monospacedDigit().minimumScaleFactor(0.65)
+    }.frame(maxWidth: .infinity, alignment: .leading).accessibilityElement(children: .combine)
+  }
+  private var stats: some View {
+    HStack(spacing: 16) {
+      stat(count.formatted(), "Records", "list.bullet", FloppyStyle.link)
+      Divider()
+      stat(copied == 0 ? "0 bytes" : bytes(copied), "Copied", "doc.on.doc", LoadHistory.Metric.gpu.color)
+      Divider()
+      stat(outstanding.formatted(), "Unfinished", "clock", outstanding > 0 ? FloppyStyle.amber : FloppyStyle.muted)
+    }.frame(height: 47)
+  }
+  private var period: some View {
+    Picker("Activity period", selection: $days) {
+      Text("7 days").tag(7)
+      Text("30 days").tag(30)
+      Text("All time").tag(0)
+    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+      .help("Filter completed records. Unfinished work stays visible.")
+      .accessibilityHint("Unfinished work stays visible in every period.")
+  }
+  var body: some View {
+    ViewThatFits(in: .horizontal) {
+      HStack(spacing: 16) { stats.frame(minWidth: 315); period }
+      VStack(spacing: 10) { stats; period }
+    }.padding(.horizontal, 15).padding(.vertical, 12).glassPlate(17)
+      .onChange(of: days) {
+        let range = days == 0 ? "All time" : "Last \(days) days"
+        AccessibilityNotification.Announcement("\(range). \(count) records. \(bytes(copied)) copied. \(outstanding) unfinished.").post()
+      }
+  }
+}
+
 struct History: View {
+  @Local private var days = 0
   @Local private var systemReceipts = false
   @Local private var showingWeeks = false
   @Local private var filter = ActivityFilter.all
@@ -498,43 +541,47 @@ struct History: View {
         .buttonStyle(WorkspaceAction()).disabled(m.busy != nil)
       }
     } else {
+      let start = days == 0 ? Date.distantPast : SpaceWindow.firstDay(days: days, now: Date())
       let matches = order.sorted(
         m.receipts.filter {
-          filter.matches($0)
+          ($0.outputUndone ?? $0.trashedAt ?? $0.time) >= start && filter.matches($0)
             && (m.query.isEmpty || $0.source.path.localizedCaseInsensitiveContains(m.query)
               || $0.target.path.localizedCaseInsensitiveContains(m.query)
               || $0.kind.localizedCaseInsensitiveContains(m.query))
         })
       let removed = m.trashRecords.filter {
+        ($0.restored ?? $0.time) >= start &&
         (filter == .all || filter == .trash) &&
           (m.query.isEmpty || $0.title.localizedCaseInsensitiveContains(m.query)
            || $0.original.path.localizedCaseInsensitiveContains(m.query)
            || $0.cloudPath?.localizedCaseInsensitiveContains(m.query) == true)
       }
       let deleted = m.cacheDeletions.filter {
+        $0.date >= start &&
         (filter == .all || filter == .trash) && (m.query.isEmpty || $0.title.localizedCaseInsensitiveContains(m.query))
       }
       let cloud = m.placements.filter {
+        (!$0.finished || $0.changed >= start) &&
         filter == .all && (m.query.isEmpty || $0.source.path.localizedCaseInsensitiveContains(m.query)
           || $0.path.localizedCaseInsensitiveContains(m.query))
       }
       let online = m.cloudRemovals.filter {
+        $0.date >= start &&
         (filter == .all || filter == .trash) && (m.query.isEmpty || $0.path.localizedCaseInsensitiveContains(m.query)
           || $0.accountName.localizedCaseInsensitiveContains(m.query))
       }
       let count = matches.count + removed.count + deleted.count + cloud.count + online.count
       VStack(alignment: .leading, spacing: 12) {
         let outstanding = m.pending.count + m.interrupted.count + m.outstandingPlacements
-        WorkspaceBanner(
-          identity: .page(.activity), title: "\(count) \(count == 1 ? "record" : "records")",
-          detail: outstanding == 0 ? "" : "\(outstanding) unfinished")
-        HStack {
-          Button("System receipts", systemImage: "doc.plaintext") { systemReceipts = true }
+        HStack(spacing: 10) {
+          WorkspaceBanner(identity: .page(.activity), title: "Activity")
+          Button("System receipts", systemImage: "doc.plaintext") { systemReceipts = true }.glassAction()
             .sheet(isPresented: $systemReceipts) { SystemTools(tab: .receipts).sheetStyle() }
-          Button("Last Four Weeks", systemImage: "chart.bar") { showingWeeks = true }
+          Button("Last Four Weeks", systemImage: "chart.bar") { showingWeeks = true }.glassAction()
             .sheet(isPresented: $showingWeeks) { SpaceHistoryView(monitor: m.space, tab: 1).sheetStyle() }
-          Spacer()
         }
+        ActivitySummary(count: count, copied: matches.lazy.filter { $0.kind == "Copy" }.reduce(Int64(0)) { $0 + $1.after.size },
+                        outstanding: outstanding, days: $days)
         if !m.receipts.isEmpty {
           ListOptions(filter: $filter, order: $order, grouping: $grouping)
         }
@@ -653,14 +700,15 @@ struct History: View {
               if !section.id.isEmpty { Text(section.id) }
             }
           }
-          if count == 0 && (!m.receipts.isEmpty || !m.trashRecords.isEmpty || !m.placements.isEmpty || !m.cloudRemovals.isEmpty) {
-            Button("Show All Activity") {
-              m.query = ""
-              filter = .all
-            }
+          if count == 0 && (!m.cacheDeletions.isEmpty || !m.receipts.isEmpty || !m.trashRecords.isEmpty || !m.placements.isEmpty || !m.cloudRemovals.isEmpty) {
+            VStack(alignment: .leading, spacing: 8) {
+              Text("No records match this period and filter.").foregroundStyle(FloppyStyle.muted)
+              Button("Show All Activity") { m.query = ""; filter = .all; days = 0 }.glassAction()
+            }.padding(.vertical, 12)
           }
         }.listSurface()
       }.padding(22)
+        .onChange(of: m.activityReset) { days = 0; filter = .all; grouping = .none; order = .standard }
     }
   }
 }

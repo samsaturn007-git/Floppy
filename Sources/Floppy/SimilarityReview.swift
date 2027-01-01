@@ -37,9 +37,9 @@ struct SimilarityReview: View {
         }.listSurface()
       } else if operation != nil {
         VStack(spacing: 10) {
-          ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.68).frame(height: 158)
+          ScanArtwork(fraction: fraction).frame(width: 222, height: 222).scaleEffect(0.68).frame(height: 158)
           ProgressView(value: fraction).frame(width: 190)
-          Text(message).monospacedDigit()
+          Text(message + " · \(Int(fraction * 100))%").monospacedDigit()
           Button("Stop") { stop(); message = "Comparison stopped." }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
       } else {
@@ -58,7 +58,12 @@ struct SimilarityReview: View {
         Text("Review only. These results never select files for removal.")
           .foregroundStyle(.secondary).font(.callout)
         Spacer()
-        Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+        Button("Done") {
+          if operation == nil || confirm("Abort comparison?", "Unfinished results will be discarded.", "Abort and Close", destructive: true) {
+            stop()
+            dismiss()
+          }
+        }.keyboardShortcut(.cancelAction)
         Button("Compare") { compare() }.buttonStyle(WorkspaceAction())
           .disabled(operation != nil || model.folderLoading || model.selectionRoot == nil)
       }
@@ -67,6 +72,7 @@ struct SimilarityReview: View {
       .onChange(of: model.scanRevision) { reset() }
       .onChange(of: model.duplicates) { reset() }
       .onChange(of: model.storageExclusions) { reset() }
+      .interactiveDismissDisabled(operation != nil)
       .onDisappear { stop() }
       .sheet(item: $focused) { file in Inspector(f: file).sheetStyle() }
   }

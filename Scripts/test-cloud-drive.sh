@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 mkdir -p .build
 work=$(mktemp -d "$PWD/.build/drive.XXXXXX")
 fixture=""
+googleClient=""
 function clean_drive_checks() {
     rm -rf "$work"
     if [[ -n "$fixture" ]]; then
@@ -22,6 +23,11 @@ elif [[ ${1:-} == --packaged ]]; then
     app="${FLOPPY_DIST:-$PWD/dist}/Floppy.app"
     codesign --verify --deep --strict "$app"
     helper="$app/Contents/MacOS/rclone"
+    if [[ ${2:-} == --google-sign-in ]]; then
+        googleClient="$app/Contents/Resources/GoogleDesktop.json"
+        [[ -f "$googleClient" ]] || { echo 'Google Drive requires a configured Floppy.app' >&2; exit 1; }
+        set -- --auth-only --google-sign-in
+    fi
     if [[ ${2:-} == --intel ]]; then
         # Exercise the shipped x86_64 slice even when Swift's host process is arm64.
         # The original app and its signature remain untouched.
@@ -37,6 +43,10 @@ elif [[ ${1:-} == --packaged ]]; then
         shift
     fi
 else
+    if [[ ${1:-} == --google-sign-in ]]; then
+        echo 'Use --packaged --google-sign-in to test a configured build.' >&2
+        exit 2
+    fi
     helper=$(Scripts/cloud-helper.sh)
 fi
 # A non-private address must fail before reaching mount_nfs.
@@ -56,7 +66,11 @@ bin=$(swift build --show-bin-path)
 app="$work/CloudChecks.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # Only the local redirect is inspected. No requests go to the provider.
-echo '{"installed":{"client_id":"floppy-checks.apps.googleusercontent.com","client_secret":"fixture"}}' > "$app/Contents/Resources/GoogleDesktop.json"
+if [[ -n "$googleClient" ]]; then
+    install -m 600 "$googleClient" "$app/Contents/Resources/GoogleDesktop.json"
+else
+    echo '{"installed":{"client_id":"floppy-checks.apps.googleusercontent.com","client_secret":"fixture"}}' > "$app/Contents/Resources/GoogleDesktop.json"
+fi
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>

@@ -90,7 +90,7 @@ struct ScanChanges: View {
           }.accessibilityElement(children: .combine).padding(10)
           Divider()
         }
-      }.frame(height: 244).card(12)
+      }.scrollWhenNeeded().frame(height: 244).card(12)
       Text("Compared allocated bytes in the same scope. Skipped items are unknown (previous \(comparison.old.skipped), current \(comparison.new.skipped)). Missing files may have moved or become inaccessible. APFS can share blocks.")
         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
       HStack { Spacer(); Button("Done") { dismiss() }.keyboardShortcut(.cancelAction) }

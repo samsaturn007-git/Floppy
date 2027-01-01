@@ -157,7 +157,14 @@ const bar = (pct, color) =>
   '"></i></div>'
 const tabs = (names, current, fn) =>
   '<div class="tabs">' +
-  names.map((n, i) => btn(n, () => fn(i), '', i === current ? 'chosen' : '')).join('') +
+  names
+    .map((n, i) =>
+      btn(n, () => fn(i), '', i === current ? 'chosen' : '').replace(
+        '<button ',
+        '<button aria-pressed="' + (i === current) + '" '
+      )
+    )
+    .join('') +
   '</div>'
 function toast(text, err = false, persistent = false) {
   const f = $('footer')
@@ -206,7 +213,7 @@ function panel(title, html, actions = '', width = 580) {
     btn('', closeDialog, 'x', 'flat', false, 'Close') +
     '</div><div class="stack" style="margin-top:15px">' +
     html +
-    '<div class="error" role="alert" id="problem"></div></div>' +
+    '<div id="dialogSpeech" class="srOnly" role="status"></div><div class="error" role="alert" id="problem"></div></div>' +
     (actions ? '<div class="buttons">' + actions + '</div>' : '')
   modal.setAttribute('aria-labelledby', 'dialogTitle')
   if (!modal.open) modal.showModal()
@@ -237,8 +244,20 @@ async function refresh() {
   state = await call('state')
 }
 async function setting(key, value) {
+  if (key === 'exclude' || (key === 'snapshots' && !value)) snapshotEpoch++
+  if (key === 'exclude' || key === 'duplicateSize' || (key === 'compareLocal' && !value)) {
+    if (comparison) await stopComparison()
+    if (scanData) delete scanData.matches
+  }
+  if (key === 'exclude') {
+    if (activeScan) await controlScan('cancel', true)
+    measurement = null
+    chart = []
+    stack = []
+    await call('chartUpdate', { groups: {} })
+  }
   state.settings = await call('settings', { [key]: value })
-  document.documentElement.dataset.theme = state.settings.theme || 'system'
+  appearance(state.settings)
 }
 async function perform(action, args = {}, message = 'Done', after) {
   if (busy) throw Error('Finish the current operation first.')
@@ -281,6 +300,26 @@ async function explorerSelection() {
   organizePanel(selection.files, undefined, undefined, selection.folder)
 }
 api.on((m) => {
+  if (m.scanMeter) reportScan(m.scanMeter)
+  if (m.comparison && comparison) {
+    const r = m.comparison
+    comparison.progress =
+      r.label === 'Comparing files'
+        ? 'Comparing ' + bytes(r.done) + ' of ' + bytes(r.total)
+        : 'Verifying matches…'
+    if ($('#comparisonText')) $('#comparisonText').textContent = comparison.progress
+  }
+  if (m.signIn) signInProgress(m.signIn)
+  if (m.shortcut) {
+    if (modal.open || busy) fail(Error('Finish the current review before opening a shortcut.'))
+    else Promise.resolve(runShortcut(m.shortcut)).catch(fail)
+  }
+  if (m.closeRequested) {
+    leaveWork(true)
+      .then(() => call('hideWindow'))
+      .catch(fail)
+    return
+  }
   if (m.room) showPlan(m.room).catch(fail)
   if (m.quickSelection) {
     if (modal.open || busy) fail(Error('Finish the open review first.'))
@@ -297,7 +336,8 @@ api.on((m) => {
     if (page === 'Starter') render()
   }
   if (m.explorer) explorerSelection().catch(fail)
-  if (m.paths && !modal.open)
+  if (m.paths && (modal.open || busy)) fail(Error('Finish the current review before adding files.'))
+  if (m.paths && !modal.open && !busy)
     call('selection', { paths: m.paths, quick: true }).then(showShellSelection).catch(fail)
   if (m.page) navigate(m.page)
   if (m.error) fail(Error(m.error))
@@ -332,10 +372,11 @@ function sidebar() {
       () =>
         panel(
           'Go to',
-          Object.keys(scenes)
-            .filter((x) => x !== 'Location')
-            .map((x) => btn(x, () => navigate(x), scenes[x]))
-            .join('') +
+          btn('Explore Floppy', exploreFloppy, 'search') +
+            Object.keys(scenes)
+              .filter((x) => x !== 'Location')
+              .map((x) => btn(x, () => navigate(x), scenes[x]))
+              .join('') +
             disks
               .map((v) => btn(v.name + ' · ' + bytes(v.free) + ' free', () => selectDisk(v), 'hard-drive'))
               .join('') +
@@ -348,6 +389,7 @@ function sidebar() {
     '<span class="currentPage">' +
     esc(page) +
     '</span><nav aria-label="Workspaces">' +
+    btn('Explore Floppy', exploreFloppy, 'search', 'exploreButton', false, 'Explore Floppy · Ctrl+Shift+K') +
     item('Overview') +
     item('Free Up Space') +
     item('Files') +
@@ -371,11 +413,15 @@ function sidebar() {
   $('aside nav').scrollTop = top
 }
 async function navigate(name, loc) {
+  if (name !== page || locationItem !== loc) await leaveWork(false, name, loc)
+  if (name === 'Settings' && page !== 'Settings') settingsReturn = { page, loc: locationItem }
   closeDialog()
   page = name
   locationItem = loc
   stack = []
   resetBrowser()
+  if (activeScan && (activeScan.drive ? activeScan.path === loc?.path : filePages.includes(page)))
+    activeScan.background = false
   if (['Files', 'Organize', 'Free Up Space'].includes(page) && scanData)
     selected = new Set(scanData.items.filter((x) => x.selected))
   main.scrollTop = 0
@@ -386,12 +432,18 @@ async function navigate(name, loc) {
     loc.type !== 'Vault' &&
     !(activeScan?.drive && activeScan.path === loc.path)
   ) {
+    if (recentDrive?.path === loc.path) {
+      driveData = recentDrive.data
+      recentDrive = null
+      render()
+      return
+    }
     return scanFolder(loc.path, true)
   }
   render()
 }
 function render() {
-  document.documentElement.dataset.theme = state.settings.theme || 'system'
+  appearance(state.settings)
   bubbleObserver?.disconnect()
   const changed = main.dataset.page !== page
   main.dataset.page = page
@@ -417,11 +469,13 @@ function render() {
   }[page]()
   icons()
   sweep()
+  backgroundStatus()
   if (page === 'Space Map') drawBubbles()
   if (page === 'Overview') {
     const hole = $('.hole')
     if (hole) {
       const original = hole.innerHTML
+      ringKeys($('.donut'), chart, original)
       for (const button of main.querySelectorAll('[data-slice]')) {
         const slice = chart[Number(button.dataset.slice)]
         const show = () => {
@@ -440,7 +494,9 @@ function render() {
   main.setAttribute('aria-label', page)
   if (changed) {
     $('aside nav .selected')?.scrollIntoView({ block: 'nearest' })
-    if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
+    if (page === 'Settings')
+      announce('Settings. ' + settingsTab + '. Choose Done or press Control left bracket to return.')
+    if (!state.settings.reduceMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches)
       main.firstElementChild?.animate(
         [
           { opacity: 0.82, transform: 'translateY(4px)' },
@@ -453,32 +509,33 @@ function render() {
 async function measure() {
   if (measuring) return
   measuring = true
+  const request = ++diskRequest,
+    epoch = snapshotEpoch
   try {
     sys = await call('system')
-    measurement = await call('disk', { path: sys.volume })
-    const used = sys.total - sys.free
-    chart = Object.entries(measurement.groups)
-      .map(([name, size]) => ({ name, size, folder: true }))
-      .sort((a, b) => b.size - a.size)
-    chart.push({ name: 'Unmeasured', size: Math.max(0, used - measurement.total) })
-    measurement.time = new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+    if (request !== diskRequest) return
+    const result = await call('disk', { path: sys.volume, request })
+    if (request !== diskRequest) return
+    measurement = result
+    saveInventory('disk', measurement, epoch)
+    chartFromDisk()
+  } catch (err) {
+    if (request === diskRequest) throw err
   } finally {
-    measuring = false
+    if (request === diskRequest) measuring = false
     if (['Overview', 'Space Map'].includes(page)) render()
   }
 }
-const colors = {
-  Developer: '#00896e',
-  'Home files': '#4c97bb',
-  'System & Library': '#a183e3',
-  Applications: '#d46784',
-  'App data': '#eb9359',
-  'Recycle Bin': '#7e75bb',
-  'App containers': '#6dac63',
-  Media: '#d8ab47',
-  'Caches & temp': '#bf5c58',
-  Unmeasured: '#979eac',
-  Other: '#587f8d',
+function chartFromDisk() {
+  const used = sys.total - sys.free
+  chart = Object.entries(measurement.groups)
+    .map(([name, size]) => ({ name, size, folder: true }))
+    .sort((a, b) => b.size - a.size)
+  chart.push({ name: 'Unmeasured', size: Math.max(0, used - measurement.total) })
+  measurement.time = measurement.savedAt
+    ? 'Saved ' + new Date(measurement.savedAt).toLocaleDateString()
+    : new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+  call('chartUpdate', { groups: measurement.groups }).catch(fail)
 }
 const glyphs = {
   Developer: 'code-xml',
@@ -492,7 +549,7 @@ const glyphs = {
   'Caches & temp': 'history',
   Unmeasured: 'hard-drive',
 }
-const color = (x, i) => colors[x.name] || Object.values(colors)[i % 10]
+const color = (x, i) => storageColor(x.group || x.name, i)
 function coverage() {
   panel(
     'Scan coverage',
@@ -554,6 +611,7 @@ function overview() {
     esc(sys.name) +
     '</h1>' +
     '<div class="row gap">' +
+    btn('Refresh scans', refreshScans, 'refresh-cw', '', scanning || measuring) +
     btn('Review plan', showPlan, 'list-checks') +
     btn('Commands', palette, 'search', '', false, 'Commands · Ctrl+Shift+P') +
     '</div></div><section class="card driveOverview"><div class="row wrap spaced">' +
@@ -611,7 +669,9 @@ function overview() {
     '</div></div>'
   const diskFill = 'var(--main) ' + Math.max(0, Math.min(100, pct)) + '%,var(--edge) 0'
   const usage =
-    '<div class="card usage"><button class="donut" data-do="' +
+    '<div class="card usage ' +
+    (state.settings.diskChart === 'Bars' && chart.length ? 'bars' : '') +
+    '"><button aria-label="Disk usage. Use arrows to select a category or press Enter to open Space Map" class="donut" data-do="' +
     bind(() => navigate('Space Map')) +
     '" style="background:' +
     'conic-gradient(' +
@@ -740,14 +800,28 @@ function suggestions() {
 function level() {
   return stack.at(-1) || { name: sys.name, size: sys.total - sys.free, items: chart }
 }
+let mapLoading = false
 async function explore(x) {
   if (x.name === 'Unmeasured' && !x.path) return coverage()
   if (x.path && !x.folder) return call('reveal', x)
   if (page !== 'Space Map') await navigate('Space Map')
-  const items =
-    x.children || (x.path ? await call('drill', x) : measurement.folders.filter((f) => f.group === x.name))
-  stack.push({ ...x, items, previous: mapView() })
-  render()
+  const request = ++folderRequest,
+    prior = stack
+  mapLoading = !!x.path
+  try {
+    const items =
+      x.children ||
+      (x.path
+        ? await call('drill', { ...x, request })
+        : measurement.folders.filter((f) => f.group === x.name))
+    if (page !== 'Space Map' || request !== folderRequest || prior !== stack) return
+    stack.push({ ...x, items, previous: mapView() })
+    render()
+  } catch (err) {
+    if (request === folderRequest) throw err
+  } finally {
+    if (request === folderRequest) mapLoading = false
+  }
 }
 function mapView() {
   return {
@@ -788,6 +862,7 @@ function spaceMap() {
       mapMode,
       (v) => {
         mapMode = v
+        setting('mapMode', v).catch(fail)
         restoreMap(mapView())
       },
       'mapMode'
@@ -809,7 +884,7 @@ function spaceMap() {
     bytes(sys.free) +
     ' free of ' +
     bytes(sys.total) +
-    '</small></div><div id="bubbles"></div><div class="caption small" id="caption">Select an item to explore</div></div><div class="card scroll"><div class="row indent spaced"><b>' +
+    '</small></div><div id="bubbles"></div><div class="caption small" id="mapCaption">Select an item to explore</div></div><div class="card scroll"><div class="row indent spaced"><b>' +
     (stack.length ? 'Locations' : 'Categories') +
     '</b>↓ Size</div><div id="categories"></div></div></div><small>Allocated space · Some files may share blocks.</small></div>'
   )
@@ -873,11 +948,18 @@ function drawBubbles() {
         return color(item, i) + ' ' + start + '% ' + n + '%'
       })
       box.innerHTML =
-        '<div role="img" aria-label="Shares of visible items" style="margin:auto;width:' +
+        '<button class="mapRing" aria-label="Visible items. Use arrows to select a category" style="width:' +
         Math.max(0, Math.min(w, h) - 10) +
-        'px;aspect-ratio:1;border-radius:50%;mask:radial-gradient(transparent 42%,black 43%);background:conic-gradient(' +
+        'px;background:conic-gradient(' +
         segments.join(',') +
-        ')"></div>'
+        ')"><span class="hole" style="background:var(--card);color:var(--ink);inset:20%">' +
+        bytes(total) +
+        '</span></button>'
+      ringKeys(
+        box.firstChild,
+        circles.map((x) => x.item),
+        box.querySelector('.hole').innerHTML
+      )
       box.firstChild.onclick = (e) => {
         const r = e.currentTarget.getBoundingClientRect()
         const x = e.clientX - r.left - r.width / 2,
@@ -975,6 +1057,11 @@ function drawBubbles() {
     icons()
     sweep()
   }
+  const describe = (e) => {
+    const title = e.target.closest('button[title]')?.title
+    if (title) $('#mapCaption').textContent = title
+  }
+  for (const el of [box, $('#categories')]) el.onmouseover = el.onfocusin = describe
   filter.oninput = draw
   bubbleObserver = new ResizeObserver(draw)
   bubbleObserver.observe(box)

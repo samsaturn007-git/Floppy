@@ -49,11 +49,22 @@ enum Page: String, CaseIterable, Identifiable {
 enum Route: Hashable {
   case page(Page)
   case drive(UUID)
+  case settings
+}
+
+enum SettingsSection: String, CaseIterable {
+  case appearance = "Appearance"
+  case desktop = "Desktop"
+  case menu = "Menu Bar"
+  case files = "Files"
+  case storage = "Storage"
+  case vault = "Privacy"
+  case diagnostics = "Diagnostics"
 }
 enum Panel: String, Identifiable {
   case connect, review, finderOrganize, restore, restoreSource, restoreCloud, restoreNetwork, help,
     create, rule,
-    network, cloud, tools, utilities, releasePilot
+    network, cloud, tools, utilities, releasePilot, features, ringStatus, ringSystem
   static let navigationOrder: [Page] = [
     .overview, .spaceMap, .clean, .organize, .shared, .cloudDrive, .activity, .deleted, .apps, .automations,
     .agents,
@@ -76,13 +87,15 @@ func choose(_ prompt: String, directories: Bool = true, files: Bool = false, mul
   defer { window?.makeKeyAndOrderFront(nil) }
   return panel.runModal() == .OK ? panel.urls : []
 }
-func confirm(_ title: String, _ info: String, _ action: String, destructive: Bool = false, cancelDefault: Bool = false) -> Bool {
+func confirm(_ title: String, _ info: String, _ action: String, destructive: Bool = false,
+             cancelDefault: Bool = false, cancelLabel: String = "Cancel") -> Bool {
   let alert = NSAlert()
   alert.messageText = title
   if info.count > 480 || info.split(separator: "\n").count > 7 {
     // Long approval lists must leave both confirmation buttons reachable.
     let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 420, height: 204))
     scroll.hasVerticalScroller = true
+    scroll.autohidesScrollers = true
     scroll.borderType = .bezelBorder
     let text = NSTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
     text.isEditable = false
@@ -100,7 +113,7 @@ func confirm(_ title: String, _ info: String, _ action: String, destructive: Boo
   }
   let accept = alert.addButton(withTitle: action)
   accept.hasDestructiveAction = destructive
-  let cancel = alert.addButton(withTitle: "Cancel")
+  let cancel = alert.addButton(withTitle: cancelLabel)
   if destructive || cancelDefault {
     accept.keyEquivalent = ""
     cancel.keyEquivalent = "\r"
@@ -207,7 +220,27 @@ final class Control: @unchecked Sendable {
     }
   }
 
-  @Published var route: Route? = .page(.overview) {
+  var scanDecision: ((String) -> Bool)?
+  @Published var settingsSection = SettingsSection.appearance
+  func showSettings(_ section: SettingsSection? = nil) {
+    if let section { settingsSection = section }
+    // Changing sections must not create a history entry or repeat a scan prompt.
+    if route != .settings { route = .settings }
+  }
+  var linkedDiskGeneration: Int?
+  var route: Route? {
+    get { currentRoute }
+    set {
+      if newValue != currentRoute {
+        leaveScan()
+        if backgroundScan && !viewingFiles && (newValue == .page(.clean) || newValue == .page(.organize)) {
+          backgroundScan = false
+        }
+      }
+      currentRoute = newValue
+    }
+  }
+  @Published private var currentRoute: Route? = .page(.overview) {
     didSet {
       if let oldValue, oldValue != route, !navigatingBack {
         visits.append(Visit(route: oldValue, query: query, filter: fileFilter,
@@ -228,6 +261,7 @@ final class Control: @unchecked Sendable {
     }
   }
   enum ToolPage: String, CaseIterable { case actions = "Quick Actions", find = "Find", shelf = "Shelf" }
+  var utilitySection = "Desktop"
   var toolPage = ToolPage.actions
   var toolURLs = [URL]()
   var dropReview: String?
@@ -239,12 +273,15 @@ final class Control: @unchecked Sendable {
     toolPage = page
     panel = .tools
   }
-  func showTools(_ urls: [URL] = [], page: ToolPage = .actions) {
+  func activateWorkspace() {
     if let window = NSApp.windows.first(where: { $0.identifier?.rawValue == "main" }) {
       if window.isMiniaturized { window.deminiaturize(nil) }
       window.makeKeyAndOrderFront(nil)
     } else { DesktopPresence.shared.reopenWorkspace() }
     NSApp.activate(ignoringOtherApps: true)
+  }
+  func showTools(_ urls: [URL] = [], page: ToolPage = .actions) {
+    activateWorkspace()
     openTools(urls, page: page)
   }
   func updateShelf(_ files: [Item], replacing: UUID? = nil) throws {
@@ -287,6 +324,8 @@ final class Control: @unchecked Sendable {
   @Published var checkingApps = false
   @Published var appsChecked = 0
   @Published var appFilter = AppFilter.all
+  @Published var backgroundScan = false
+  @Published var scanReading = ScanMeter.Reading()
   @Published var folderPhase: FolderPhase?
   var folderLoading: Bool { folderPhase != nil }
   var folderTarget: URL?
@@ -300,10 +339,21 @@ final class Control: @unchecked Sendable {
   @Published var fileFilter = "All"
   var referenceDate = Date()
   var appTask: Task<Void, Never>?, folderTask: Task<Void, Never>?, ideasTask: Task<Void, Never>?
+  let snapshots: ScanSnapshots
+  @Published var keepSnapshots: Bool
+  @Published var restoringSnapshots = false
+  @Published var savedFileDate: Date?
+  @Published var savedDiskDate: Date?
+  @Published var savedAppsDate: Date?
+  @Published var snapshotProblem: String?
+  var inventoryID: UUID?
+  var snapshotRevision = 0, appGeneration = 0
   var scanRevision = 0
   @Published var compared = false
   @Published var comparedLocalOnly = false
   @Published var comparingLocal = false
+  @Published var comparisonTotal: Int64 = 0
+  @Published var comparingManually = false
   @Published var comparisonBytes: Int64 = 0
   var comparisonRevision = 0
   var localComparison: Task<Void, Never>?
@@ -341,6 +391,8 @@ final class Control: @unchecked Sendable {
   @Published var progress = ""
   @Published var paused = false
   var initialMapGroup: DiskGroup?
+  @Published var mapMeasurement: MapMeasurement?
+  var mapTask: Task<Void, Never>?
   @Published var diskUsage = DiskUsage()
   var diskTask: Task<Void, Never>?
   var diskGeneration = 0
@@ -374,6 +426,7 @@ final class Control: @unchecked Sendable {
     } else { placements.insert(row, at: 0) }
   }
   @Published var trashRecords = [TrashRecord]()
+  @Published var activityReset = 0
   @Published var trashRevision = 0
   @Published var emptyingTrash = false
   @Published var appArchives = [AppArchive]()
@@ -444,6 +497,7 @@ final class Control: @unchecked Sendable {
   }
   var picked: [Item] { selected.isEmpty ? [] : scan.files.filter { selected.contains($0.id) } }
   var title: String {
+    if route == .settings { return "Settings" }
     if case .page(let p) = route { return p.rawValue }
     return current?.title ?? "Locations"
   }
@@ -456,16 +510,27 @@ final class Control: @unchecked Sendable {
     }
     return true
   }
+  // Offer a single review to existing installations as well as new ones.
+  static func needsAccessSetup(_ defaults: UserDefaults) -> Bool {
+    !defaults.bool(forKey: "reviewedFullDiskSetup") || defaults.bool(forKey: "needsScanWelcome")
+  }
+
+  static func saveStartupAccess(_ defaults: UserDefaults, measure: Bool, scan: Bool, scope: LaunchScan) {
+    defaults.set(measure, forKey: "autoMeasureStorage")
+    defaults.set(scan, forKey: "autoScanFolder")
+    defaults.set(scope.rawValue, forKey: "launchScope")
+    defaults.set(false, forKey: "needsScanWelcome")
+    defaults.set(true, forKey: "reviewedStartupAccess")
+    defaults.set(true, forKey: "reviewedFullDiskSetup")
+  }
+
   init(state: URL? = nil) {
+    snapshots = ScanSnapshots(state: state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
+    keepSnapshots = state == nil && (UserDefaults.standard.object(forKey: "keepScanSnapshots") as? Bool ?? true)
     space = SpaceMonitor(defaults: state == nil ? .standard : nil)
     if state == nil {
       let preferences = UserDefaults.standard
-      if preferences.object(forKey: "needsScanWelcome") == nil {
-        let history = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-          .child("Floppy/history.sqlite")
-        preferences.set(!history.exists, forKey: "needsScanWelcome")
-      }
-      welcome = preferences.bool(forKey: "needsScanWelcome")
+      welcome = Self.needsAccessSetup(preferences)
     }
     offlineRoot =
       (state ?? fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].child("Floppy"))
@@ -567,6 +632,7 @@ final class Control: @unchecked Sendable {
       let result = Result { try body(c, journal) }
       await MainActor.run {
         self.busy = nil
+        self.comparingManually = false
         self.work = nil
         self.paused = false
         do {
@@ -766,8 +832,10 @@ final class Control: @unchecked Sendable {
   func scanThisMac() {
     guard idle else { return }
     route = .page(.clean)
+    let startDisk = diskTask == nil
     measureStorage()
     startScan(home, mac: true)
+    if startDisk, folderLoading { linkedDiskGeneration = diskGeneration }
   }
 
   func startScan(_ folder: URL, stay: Bool = false, focus: CleanupGroup? = nil, personal: Bool? = nil,
@@ -784,7 +852,9 @@ final class Control: @unchecked Sendable {
       return
     }
     stopStartupFolder()
+    if !stay && route != .page(.organize) && route != .page(.clean) { route = .page(.clean) }
     beginFolderAccess(folder)
+    let generation = folderGeneration
     fileFilter = "All"
     personalScan = combined
     macScan = wide
@@ -794,7 +864,6 @@ final class Control: @unchecked Sendable {
     scan = Scan()
     duplicates = [:]
     selected = []
-    if !stay && route != .page(.organize) { route = .page(.clean) }
     run(wide ? "Scanning this Mac" : combined ? "Scanning personal folders" : "Scanning \(folder.name)",
         cancellationNotice: "Scan cancelled") { c, db in
       var completed = false
@@ -827,7 +896,8 @@ final class Control: @unchecked Sendable {
       // Publish only the completed inventory. Partial arrays repeatedly invalidated
       // the table, search index and suggestion tasks on the main actor.
       let result = try Scan.run(scope?.roots ?? [folder], inside: !combined, localOnly: combined || wide,
-                                excludedFolders: exclusions, skipDependencies: wide) { _ in
+                                excludedFolders: exclusions, skipDependencies: wide,
+                                meter: self.meter(for: generation, control: c)) { _ in
         try c.checkpoint()
       }
       try Task.checkCancellation()
@@ -857,6 +927,7 @@ final class Control: @unchecked Sendable {
         if let scope {
           if !scope.skipped.isEmpty { self.folderIssue = "Skipped folders · " + scope.skipped.joined(separator: ", ") }
         } else if !wide { self.rememberFolder(folder) }
+        self.saveInventory()
         self.summary = metrics
       }
       let skipped = snapshot.skipped > 0 ? " · \(snapshot.skipped) skipped" : ""
@@ -891,11 +962,27 @@ final class Control: @unchecked Sendable {
     comparedLocalOnly = false
     let minimum = scanOptions.minimumBytes
     let files = scan.files.filter { $0.size >= minimum }
+    guard busy == nil, journal != nil else { return }
+    comparingManually = true
     run("Checking exact duplicates") { c, _ in
-      let groups = try Scan.duplicates(files, progress: c.tick)
+      var last = Date.distantPast
+      let groups = try Scan.duplicates(files, planned: { total in
+        DispatchQueue.main.async { if self.control === c { self.comparisonTotal = total } }
+      }, progress: { count, _ in
+        try c.checkpoint()
+        guard Date().timeIntervalSince(last) >= 0.2 else { return }
+        last = Date()
+        DispatchQueue.main.async {
+          guard self.control === c && self.comparingManually else { return }
+          self.comparisonBytes = count
+          self.progress = self.comparisonStatus
+        }
+      })
+      try c.checkpoint()
       DispatchQueue.main.async {
         self.duplicates = groups
         self.compared = true
+        self.saveMatches()
       }
       let count = Set(groups.values).count
       return "\(count) duplicate \(count==1 ? "group":"groups") · \(groups.count) files"

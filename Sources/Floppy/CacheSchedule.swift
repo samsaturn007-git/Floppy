@@ -220,7 +220,7 @@ extension Model {
   }
 
   func runScheduledCaches(now: Date = Date()) {
-    guard busy == nil, panel == nil, !editingSchedule, !emptyingTrash, !folderLoading, !comparingLocal,
+    guard !welcome, busy == nil, panel == nil, !editingSchedule, !emptyingTrash, !folderLoading, !comparingLocal,
       cacheSchedule.due(at: now, free: free, capacity: capacity) else { return }
     var plan = cacheSchedule
     guard plan.matchesHome(home), plan.approved(storageExclusions) else {
@@ -407,7 +407,7 @@ struct CacheScheduleView: View {
             }
           }
         }.frame(maxWidth: .infinity, alignment: .leading).padding(15)
-      }.frame(height: m.cacheSchedule.records.isEmpty ? 164 : 112).card().id(section)
+      }.scrollWhenNeeded().frame(height: m.cacheSchedule.records.isEmpty ? 164 : 112).card().id(section)
       if !m.cacheSchedule.records.isEmpty {
         ScrollView {
           VStack(alignment: .leading, spacing: 6) {
@@ -416,7 +416,7 @@ struct CacheScheduleView: View {
                 .font(.callout).foregroundStyle(.secondary)
             }
           }.frame(maxWidth: .infinity, alignment: .leading)
-        }.frame(height: 48)
+        }.scrollWhenNeeded().frame(height: 48)
       }
       HStack {
         Button(previewing ? "Checking…" : "Dry Run Now") { estimate() }

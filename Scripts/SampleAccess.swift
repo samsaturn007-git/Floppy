@@ -31,7 +31,7 @@ import SwiftUI
     app.run()
   }
 
-  static func toolsWindow(_ root: URL) throws {
+  static func toolsWindow(_ root: URL, guide: Bool = false) throws {
     try check(root.name.hasPrefix("Floppy-Tools-") && root.parent.standardizedFileURL.path == fm.temporaryDirectory.standardizedFileURL.path, "Fixture root")
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
@@ -45,18 +45,18 @@ import SwiftUI
     window.contentView = view
     window.setFrameOrigin(NSPoint(x: -8000, y: -8000))
     window.orderFront(nil)
-    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.openTools([input]) }
+    if !guide { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { model.openTools([input]) } }
     DispatchQueue.main.asyncAfter(deadline: .now() + 45) { exit(1) }
     app.run()
   }
 
-  static func systemWindow(_ root: URL, utilities: Bool = false, pilot: Bool = false) throws {
+  static func systemWindow(_ root: URL, utilities: Bool = false, pilot: Bool = false, menu: Bool = false) throws {
     try check(root.name.hasPrefix("Floppy-Tools-") && root.parent.standardizedFileURL.path == fm.temporaryDirectory.standardizedFileURL.path, "Fixture root")
     let app = NSApplication.shared
     app.setActivationPolicy(.accessory)
     let model = Model(state: root.child("Journal"))
     if pilot { model.scan.files = [try Item(root.child("Practice.txt"))] }
-    let content = pilot ? AnyView(ReleasePilot(hub: .shared)) : utilities ? AnyView(DesktopUtilities(session: DesktopSession(fixture: true))) :
+    let content = menu ? AnyView(Tray()) : pilot ? AnyView(ReleasePilot(hub: .shared)) : utilities ? AnyView(DesktopUtilities(session: DesktopSession(fixture: true))) :
       AnyView(SystemTools(initialURL: root.child("Practice.txt").resolvingSymlinksInPath()))
     let host = NSHostingView(rootView: content.environmentObject(model).sheetStyle())
     let panel = NSWindow(contentRect: CGRect(origin: .zero, size: host.fittingSize),
@@ -69,7 +69,8 @@ import SwiftUI
     app.run()
   }
 
-  static func test(tools: Bool = false, system: Bool = false, utilities: Bool = false, pilot: Bool = false) throws {
+  static func test(tools: Bool = false, guide: Bool = false, system: Bool = false, utilities: Bool = false,
+                   pilot: Bool = false, menu: Bool = false) throws {
     try check(AXIsProcessTrusted(), "Accessibility access is unavailable for the test host.")
     let child = Process(), input = Pipe()
     child.standardInput = input
@@ -81,6 +82,8 @@ import SwiftUI
     }
     defer { if tools { try? fm.removeItem(at: root) } }
     child.arguments = tools ? ["--tools-window", root.path] : ["--sample-window"]
+    if guide { child.arguments = ["--guide-window", root.path] }
+    if menu { child.arguments = ["--menu-window", root.path] }
     if pilot { child.arguments = ["--pilot-window", root.path] }
     if utilities { child.arguments = ["--utilities-window", root.path] }
     if system { child.arguments = ["--system-window", root.path] }
@@ -103,10 +106,16 @@ import SwiftUI
       guard depth < 18 else { return [] }
       var list = [Control]()
       let role = read(element, kAXRoleAttribute) as? String
-      if role == kAXButtonRole || role == kAXCheckBoxRole || role == kAXRadioButtonRole {
-        let text = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap {
+      if role == kAXButtonRole || role == kAXCheckBoxRole || role == kAXRadioButtonRole
+        || (guide && role == kAXMenuButtonRole) {
+        var text = [kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute].compactMap {
           read(element, $0) as? String
         }.joined(separator: " ")
+        // macOS links grouped form switches to a separate static-text label.
+        if text.isEmpty, let title = read(element, kAXTitleUIElementAttribute),
+           CFGetTypeID(title) == AXUIElementGetTypeID() {
+          text = read(title as! AXUIElement, kAXValueAttribute) as? String ?? ""
+        }
         list.append(Control(element: element, label: text, enabled: read(element, kAXEnabledAttribute) as? Bool == true))
       }
       for sub in read(element, kAXChildrenAttribute) as? [AXUIElement] ?? [] {
@@ -130,6 +139,53 @@ import SwiftUI
       let control = try find(label)
       if tools { print("Fixture control", control.label) }
       try check(AXUIElementPerformAction(control.element, kAXPressAction as CFString) == .success, "Cannot press " + label)
+    }
+    if menu {
+      _ = try find("Menu Bar Settings")
+      try press("Activity")
+      _ = try find("All Activity")
+      _ = try find("Free space history")
+      try press("This Mac")
+      _ = try find("Read system summary")
+      try press("Pause")
+      try press("Resume")
+      try press("Shortcuts")
+      _ = try find("System details")
+      print("PASS accessible menu bar tabs, settings, system summary and pause controls")
+      return
+    }
+    if guide {
+      _ = try find("Explore all Floppy features")
+      try check(!controls(app).contains { $0.label.contains("Appearance and colors") },
+                "Theme selection belongs in Settings only")
+      let original = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+      try press("Settings")
+      _ = try find("Edit light theme")
+      _ = try find("Edit dark theme")
+      let current = read(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
+      try check(original.count == 1 && current.count == 1 && CFEqual(original[0], current[0]),
+                "Settings must stay in the workspace window")
+      try press("Storage")
+      _ = try find("3D bubbles")
+      try press("Menu Bar")
+      _ = try find("CPU load")
+      try press("Done")
+      _ = try find("Explore all Floppy features")
+      try check(!controls(app).contains { $0.label == "CPU load" }, "Done left Settings on screen")
+      print("PASS accessible inline Settings, theme choices, storage graphs and menu preferences")
+      try press("Explore all Floppy features")
+      _ = try find("Recently Deleted. Review Trash")
+      _ = try find("App caches. Measure")
+      _ = try find("Appearance and colors. Choose separate themes for Light Mode and Dark Mode")
+      try press("Cloud Drive. Connect")
+      _ = try find("Add Account")
+      _ = try find("Nextcloud")
+      try press("Explore all Floppy features")
+      try press("Live status. Read CPU")
+      try press("Pause")
+      try press("Resume")
+      print("PASS accessible feature guide, Cloud Drive navigation and live system readings")
+      return
     }
     if pilot {
       _ = try find("Try Sample")

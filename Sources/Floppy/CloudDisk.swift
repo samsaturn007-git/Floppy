@@ -3,6 +3,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import Security
+import LocalAuthentication
 
 enum DriveProvider: String, Codable, CaseIterable {
   case google = "Google Drive"
@@ -88,7 +89,27 @@ struct DriveAccount: Identifiable, Codable, Equatable {
 }
 
 struct DriveKeyUnavailable: LocalizedError {
-  var errorDescription: String? { "Allow Floppy to read its Cloud Drive key in Keychain, then try again." }
+  var errorDescription: String? { "Cloud Drive is locked. Choose Mount in Finder to allow Keychain access. Your saved accounts are unchanged." }
+}
+
+// The configuration helper and the mount both need the same credentials.
+// Reuse each key only within one synchronous operation, never between mounts.
+private final class DriveKeyRequest: @unchecked Sendable {
+  @TaskLocal static var current: DriveKeyRequest?
+  let interactive: Bool
+  private let lock = NSLock()
+  private var values = [String: String]()
+
+  init(interactive: Bool) { self.interactive = interactive }
+
+  func read(_ account: String, load: () throws -> String) rethrows -> String {
+    try lock.withLock {
+      if let value = values[account] { return value }
+      let value = try load()
+      values[account] = value
+      return value
+    }
+  }
 }
 
 private enum DriveSecrets {
@@ -99,11 +120,25 @@ private enum DriveSecrets {
     ]
   }
   static func read(_ account: String, create: Bool = false) throws -> String {
+    guard let request = DriveKeyRequest.current else {
+      return try load(account, create: create, interactive: true)
+    }
+    return try request.read(account) {
+      try load(account, create: create, interactive: request.interactive)
+    }
+  }
+
+  private static func load(_ account: String, create: Bool, interactive: Bool) throws -> String {
     var q = query(account)
+    if !interactive {
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      q[kSecUseAuthenticationContext as String] = context
+    }
     q[kSecReturnData as String] = true
     var result: CFTypeRef?
     let status = SecItemCopyMatching(q as CFDictionary, &result)
-    if status == errSecItemNotFound && create {
+    if status == errSecItemNotFound && create && interactive {
       let key = UUID().uuidString + UUID().uuidString
       try add(account, key)
       return key
@@ -382,6 +417,7 @@ struct CloudDisk {
   var clients = DriveClients.registered
   var boxSecret: @Sendable (String) throws -> String = { id in
     do { return try DriveSecrets.read("Box-" + id) } catch {
+      if DriveKeyRequest.current?.interactive == false { throw DriveKeyUnavailable() }
       throw Problem(
         "This older Box connection needs its original Keychain entry. Allow access or add a new Box connection."
       )
@@ -1088,7 +1124,15 @@ struct CloudDisk {
     return value
   }
 
+  static func withoutKeychainPrompts<T>(_ operation: () throws -> T) rethrows -> T {
+    try DriveKeyRequest.$current.withValue(DriveKeyRequest(interactive: false), operation: operation)
+  }
+
   func rememberSubjects(_ items: [DriveAccount]) {
+    Self.withoutKeychainPrompts { rememberMissingSubjects(items) }
+  }
+
+  private func rememberMissingSubjects(_ items: [DriveAccount]) {
     for item in items where item.provider != .folder && !subjectURL(item).exists {
       try? withAccountLock(item.id) {
         if try accounts().contains(item) { _ = try previousSubject(item) }
@@ -1463,10 +1507,14 @@ struct CloudDisk {
   static let cacheDurations = [1, 3, 7, 14, 30]
 
   func start(limit: Int, streamReads: Bool = false, volume: FinderVolume = .standard,
-             cacheDays: Int = 7, readOnly: Bool = false, preload: Bool? = nil) throws -> Process {
-    return try withMountLock {
-      try startLocked(limit: limit, streamReads: streamReads, volume: volume, cacheDays: cacheDays,
-                      readOnly: readOnly, preload: preload)
+             cacheDays: Int = 7, readOnly: Bool = false, preload: Bool? = nil,
+             interactive: Bool = true) throws -> Process {
+    try DriveKeyRequest.$current.withValue(DriveKeyRequest(interactive: interactive)) {
+      try withMountLock {
+        if !interactive && !config.exists { throw DriveKeyUnavailable() }
+        return try startLocked(limit: limit, streamReads: streamReads, volume: volume, cacheDays: cacheDays,
+                               readOnly: readOnly, preload: preload)
+      }
     }
   }
 

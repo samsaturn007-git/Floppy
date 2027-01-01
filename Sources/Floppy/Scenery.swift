@@ -78,9 +78,9 @@ struct ScenePalette {
 
   init(_ shade: Int, _ light: Int, _ dark: Int) {
     shadow = Color(rgb: shade)
-    action = Color(rgb: light)
-    accent = Color(light: light, dark: dark)
-    highlight = Color(rgb: dark)
+    action = FloppyStyle.hasCustomSeries ? FloppyStyle.accent : Color(rgb: light)
+    accent = FloppyStyle.hasCustomSeries ? FloppyStyle.link : Color(light: light, dark: dark)
+    highlight = FloppyStyle.hasCustomSeries ? FloppyStyle.colors.highlight : Color(rgb: dark)
   }
 }
 

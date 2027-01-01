@@ -63,7 +63,12 @@ with zipfile.ZipFile(archive) as z:
     assert not any(name.lower().endswith(private) for name in z.namelist())
 with zipfile.ZipFile(dist / "Floppy-Windows-Source.zip") as z:
     assert z.testzip() is None
-    for name in ("Windows/app/native-roots.js", "Windows/provider_setup.py",
+    assert not any(name.endswith('/GoogleDesktop.json') for name in z.namelist())
+    for name in ("Windows/app/appearance.js", "Windows/app/skin.css", "Windows/app/insights.js",
+                 "Windows/app/explore.js", "Windows/app/snapshots.js", "Windows/app/free-space.js",
+                 "Windows/app/popup.js", "Windows/app/popup-preload.js", "Windows/app/popup-ui.js",
+                 "Windows/app/popup.html", "Windows/app/popup.css", "Windows/tests/parity.js",
+                 "Windows/tests/scans.test.js", "Windows/app/native-roots.js", "Windows/provider_setup.py",
                  "Windows/native/provider-drime.go", "Windows/native/provider-pcloud.go", "Windows/native/provider-archive.go",
                  "Windows/tests/accounts.test.js", "Windows/tests/auth-providers.py", "Windows/tests/helper/providers_test.go",
                  "Windows/tests/helper/drime_test.go", "Windows/tests/helper/pcloud_test.go",

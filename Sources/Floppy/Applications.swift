@@ -2,7 +2,7 @@ import Core
 import SwiftUI
 import Security
 
-struct Installed: Identifiable {
+struct Installed: Identifiable, Codable {
   let id: URL
   var size: Int64?
   let bundle: String
@@ -110,6 +110,8 @@ extension Model {
     in folders: [URL] = AppInventory.folders,
     library: URL = fm.homeDirectoryForCurrentUser.child("Library")
   ) {
+    appGeneration &+= 1
+    savedAppsDate = nil
     appTask?.cancel()
     appsChecked = 0
     checkingApps = true
@@ -135,6 +137,7 @@ extension Model {
         await MainActor.run {
           guard !Task.isCancelled else { return }
           self.apps = result
+          self.saveSnapshot(.apps) { result }
           self.appsChecked = result.count
           self.checkingApps = false
           self.appTask = nil
@@ -231,6 +234,10 @@ struct AppsPage: View {
   var body: some View {
     let rows = matches
     VStack(alignment: .leading, spacing: 12) {
+      if let date = m.savedAppsDate {
+        Label("Saved app sizes · " + date.formatted() + " · Rescan to check for changes", systemImage: "clock.arrow.circlepath")
+          .font(.callout).foregroundStyle(FloppyStyle.muted)
+      }
       let sizes = rows.compactMap(\.size)
       let count = "\(rows.count) \(rows.count == 1 ? "app" : "apps")"
       let largest = sizes.max() ?? 0
@@ -238,7 +245,7 @@ struct AppsPage: View {
         identity: .page(.apps),
         title: m.checkingApps || sizes.isEmpty ? "Applications" : bytes(sizes.reduce(0, +)) + " in apps",
         detail: m.checkingApps
-          ? "Measuring apps…"
+          ? (m.apps.isEmpty ? "Finding apps…" : "Measured \(m.appsChecked) of \(m.apps.count) apps")
           : sizes.isEmpty ? "App sizes exclude related data."
           : (sizes.count == rows.count ? count : "\(sizes.count) of \(count) measured")
             + " · App data excluded")
@@ -299,7 +306,7 @@ struct AppsPage: View {
                     }
                   }.frame(width: 98, alignment: .trailing)
                   Button("Show in Finder", systemImage: "folder") { reveal(a.id) }
-                    .labelStyle(.iconOnly).help("Show in Finder")
+                    .labelStyle(.iconOnly).help("Show in Finder").accessibilityLabel("Show " + a.name + " in Finder")
                 }.padding(.vertical, 4)
               }
             }
@@ -336,6 +343,9 @@ struct AppsPage: View {
       .sheet(item: $removal) { app in RemovalReview(app: app).sheetStyle() }
       .sheet(item: $backup) { app in BackupView(application: app).sheetStyle() }
       .onAppear { updateRunning() }
+      .onChange(of: m.restoringSnapshots, initial: true) {
+        if m.apps.isEmpty && !m.checkingApps && !m.welcome && !m.restoringSnapshots && m.savedAppsDate == nil { m.loadApplications() }
+      }
       .onReceive(
         NSWorkspace.shared.notificationCenter.publisher(
           for: NSWorkspace.didLaunchApplicationNotification)

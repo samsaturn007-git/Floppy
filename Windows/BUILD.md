@@ -37,9 +37,22 @@ The signing step verifies the executables before packaging and the installer
 after embedding. Independently verify the publisher and timestamp on Windows.
 A development build with no signing inputs is unsigned.
 
-Google Drive uses the helper's default desktop client. An optional public
-desktop OAuth client can be supplied through FLOPPY_GOOGLE_DESKTOP_CLIENT.
-Its installed client details will ship with the application.
+New Google Drive connections use a registered Google desktop client and
+S256 PKCE. The helper retains the credentials used by existing connections.
+Set FLOPPY_GOOGLE_DESKTOP_CLIENT to the installed application JSON file.
+When unset on a Mac, the build uses the same Floppy Developer registration
+as the Mac build if present. Its installed client ID and desktop client
+secret ship with the app. Use an empty environment value to build without
+new Google sign-ins. Registration files are excluded from the source ZIP.
+
+Run `python3 tests/auth-providers.py --packaged` after building a configured
+package. This checks the bundled registration with the local test helper,
+including offline access, scope, PKCE and the loopback redirect. It stops
+before browser consent. Run `node tests/parity.js` to exercise keyboard
+navigation, saved scans, history, tray windows and the Action Ring with
+a disposable Electron profile. These tests are also part of `npm run check`.
+Use a Windows PC for Narrator, global shortcut registration, native tray
+placement, PowerShell hardware readings and mounted drive checks.
 
 ### Provider configuration
 

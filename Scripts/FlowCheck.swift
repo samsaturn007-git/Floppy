@@ -125,7 +125,7 @@ typealias Local<T> = SwiftUI.State<T>
     let domain = "local.floppy.appearance.\(UUID())"
     let prefs = UserDefaults(suiteName: domain)!
     defer { prefs.removePersistentDomain(forName: domain) }
-    try check(FloppyAppearance.load(from: prefs) == .system, "New installations must follow system appearance")
+    try check(FloppyAppearance.load(from: prefs) == .system, "New installations should follow macOS")
     try check(Page.primary == [.overview, .clean, .organize, .cloudDrive, .activity]
               && Page.spaceMap.sidebarPage(pinMap: false) == .clean
               && Page.shared.sidebarPage(pinMap: false) == .organize
@@ -450,6 +450,80 @@ typealias Local<T> = SwiftUI.State<T>
     print("PASS signed third-party app copy and isolated preferences restored from Trash. Installed bundle intact.")
   }
 
+  @MainActor static func checkSavedScans(_ root: URL) async throws {
+    let folder = root.child("Scan"), state = root.child("State")
+    try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+    let canonical = folder.resolvingSymlinksInPath()
+    for i in 0..<512 {
+      try Data("private content not to cache".utf8).write(to: canonical.child("File-\(i).txt"))
+    }
+    func fresh() -> Model {
+      let model = Model(state: state)
+      model.keepSnapshots = true
+      return model
+    }
+    let model = fresh()
+    model.startScan(canonical)
+    await model.work?.value
+    let files = model.scan.files
+    try check(files.count == 512, "Snapshot fixture incomplete")
+    model.duplicates = [files[0].url: 1, files[1].url: 1]
+    model.compared = true
+    model.saveMatches()
+    var disk = DiskUsage()
+    disk.entries[.home] = [DiskEntry(name: "Test", url: canonical, size: 1000, isDirectory: true)]
+    disk.finished = Date()
+    model.saveSnapshot(.disk) { disk }
+    model.saveSnapshot(.apps) { [Installed(id: canonical.child("Demo.app"), size: 123, bundle: "demo", support: [], used: nil)] }
+    model.snapshots.flush()
+    let cache = state.child("ScanSnapshots")
+    let file = cache.child("files-v1.json")
+    try check(try Data(contentsOf: file).range(of: Data("private content not to cache".utf8)) == nil,
+              "Snapshot saved file contents")
+    let mode = try fm.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+    try check(mode == 0o600, "Invalid snapshot permissions")
+    try Data("replaced".utf8).write(to: files[0].url, options: .atomic)
+    let next = fresh()
+    await next.restoreScans(launch: false).value
+    try check(next.scan.files.count == files.count && next.scan.files.first?.stamp == files[0].stamp
+              && next.savedFileDate != nil && !next.folderLoading && next.work == nil && next.diskTask == nil
+              && next.diskUsage.measured == 1000 && next.apps.first?.size == 123 && next.compared
+              && next.duplicates == model.duplicates && next.scan.files[0].matches("file-"),
+              "Relaunch did not restore inventory, search, duplicate groups, disk and app sizes")
+    try check(!next.scan.files[0].stamp.matches(files[0].url), "Old file accepted after replacement")
+    model.personalScan = true
+    model.saveInventory()
+    model.saveMatches()
+    model.snapshots.flush()
+    let store = model.snapshots
+    let earlier: ScanSnapshots.Record<ScanSnapshots.Inventory>? = store.read(store.inventoryKind(for: .last), home: model.home, excluded: model.storageExclusions)
+    let latest: ScanSnapshots.Record<ScanSnapshots.Inventory>? = store.read(store.inventoryKind(for: nil), home: model.home, excluded: model.storageExclusions)
+    let matches: ScanSnapshots.Record<ScanSnapshots.Matches>? = store.read(.personalMatches, home: model.home, excluded: model.storageExclusions)
+    try check(earlier?.value.id == next.inventoryID && latest?.value.scope == .personal
+      && matches?.value.id == latest?.value.id && earlier?.value.id != latest?.value.id,
+      "Switching scopes overwrote the last folder or its duplicate groups")
+    let restricted = fresh()
+    restricted.scanOptions.excluded = [canonical.path]
+    await restricted.restoreScans(launch: false).value
+    try check(restricted.selectionRoot == nil && restricted.diskUsage.finished == nil, "Ignoring changed exclusions")
+    let racing = fresh()
+    let loading = racing.restoreScans(launch: false)
+    racing.startScan(canonical)
+    await loading.value
+    await racing.work?.value
+    racing.snapshots.flush()
+    try check(racing.savedFileDate == nil && racing.scan.files.allSatisfy { $0.stamp.matches($0.url) },
+              "A late snapshot replaced the fresh scan")
+    try Data("incomplete".utf8).write(to: file)
+    let damaged = fresh()
+    await damaged.restoreScans(launch: false).value
+    try check(damaged.selectionRoot == nil && damaged.apps.count == 1, "Corrupt snapshot affected unrelated results")
+    damaged.clearSnapshots()
+    damaged.snapshots.flush()
+    try check(try fm.contentsOfDirectory(atPath: cache.path).isEmpty, "Saved metadata not cleared")
+    print("PASS saved file, duplicate, disk and app inventories, private mode, restart, exclusions, stale files, corruption and clear")
+  }
+
   @MainActor static func checkScanPresentation(_ home: URL) async throws {
     let folder = home.child("Documents")
     try fm.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -464,7 +538,14 @@ typealias Local<T> = SwiftUI.State<T>
     model.pause()
     try await Task.sleep(for: .milliseconds(180))
     try check(model.paused && model.folderLoading && model.scan.files.isEmpty, "Pause exposed a partial scan")
-    model.cancel()
+    var decisions = [String]()
+    model.scanDecision = { decisions.append($0); return decisions.count == 2 }
+    model.route = .page(.cloudDrive)
+    try check(model.paused && model.folderLoading && model.backgroundScan && decisions == ["File scan"], "Background scan was lost")
+    model.goBack()
+    try check(!model.backgroundScan, "Returning to the scan should restore progress")
+    model.route = .page(.activity)
+    try check(decisions == ["File scan", "File scan"], "Missing abort prompt on navigation")
     await model.work?.value
     try check(!model.paused && !model.folderLoading && model.selectionRoot == nil && model.scan.files.isEmpty,
               "Cancelled scan did not release the workspace")
@@ -476,11 +557,30 @@ typealias Local<T> = SwiftUI.State<T>
     await model.ideasTask?.value
     try check(model.scanRevision == revision + 2 && model.scan.files.count == 514,
               "Publish only the initial reset and the complete inventory")
+    try check(model.scanReading.files == 514 && model.scanReading.fraction == 1 &&
+              model.scanReading.bytes == 514 * 7, "Scan progress did not match completed inventory")
     let counts = Dictionary(grouping: model.scan.files, by: \.category).mapValues(\.count)
     try check(counts == ["Documents": 512, "Developer": 1, "Caches & logs": 1],
               "Extension caching changed path-specific classifications")
     try check(model.scan.files.allSatisfy { $0.stamp.matches($0.url) }, "Metadata changed during scan")
     print("PASS pause, cancel, complete scan, stable metadata and path-specific categories")
+    let entry = DiskEntry(name: "Documents", url: folder, size: 514 * 4096, isDirectory: true)
+    decisions = []
+    model.route = .page(.spaceMap)
+    model.measureMapFolder(entry, group: .home, folders: [])
+    try check(model.spokenStatus.contains("Measuring Documents"), "Missing spoken Space Map status")
+    model.route = .page(.activity)
+    await model.mapTask?.value
+    try check(decisions == ["Folder measurement"] && model.mapMeasurement?.finished == true &&
+              model.mapMeasurement?.folders.last?.entry.children.count == 514, "Lost background folder measurement")
+    model.route = .page(.spaceMap)
+    model.measureMapFolder(entry, group: .home, folders: [])
+    let scan = model.mapTask
+    model.goBack()
+    await scan?.value
+    try check(decisions.count == 2 && model.mapTask == nil && model.mapMeasurement == nil,
+              "Cancelled Space Map measurement published stale results")
+    print("PASS Space Map status, background measurement and abort on Back")
   }
 
   @MainActor static func checkPersonalScan(_ home: URL) async throws {
@@ -753,8 +853,39 @@ typealias Local<T> = SwiftUI.State<T>
     print("PASS cleanup categories, protected keys, duplicate keepers, cache review and restore, System Data and old projects")
   }
 
+  static func checkHistoryPeriods() throws {
+    var cal = Calendar(identifier: .gregorian)
+    cal.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+    let anchor = cal.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 15))!
+    var series = SpaceLog()
+    for i in -29...0 where i != -3 {
+      let afternoon = cal.date(byAdding: .day, value: i, to: anchor)!
+      series.record(1_000_000_000, now: afternoon.addingTimeInterval(-3600))
+      series.record(3_000_000_000, now: afternoon)
+    }
+    let week = SpaceWindow(series, days: 7, now: anchor, calendar: cal)
+    let month = SpaceWindow(series, days: 30, now: anchor, calendar: cal)
+    try check(week.daysRecorded == 6 && week.points.count == 12 && month.daysRecorded == 29 &&
+      month.points.count == 29 && month.readings.count == 58 && week.points.first?.segment != week.points.last?.segment
+      && week.domain.lowerBound > month.domain.lowerBound && month.domain.upperBound == week.domain.upperBound
+      && week.domain.upperBound.timeIntervalSince(week.domain.lowerBound) == (7 * 24 - 1) * 3600,
+      "Wrong period, gap handling or daylight-saving boundary")
+    try check(month.points.allSatisfy { $0.low == 1_000_000_000 && $0.high == 3_000_000_000 && $0.last.free == $0.high },
+      "Daily bands lost high, low or last reading")
+    var sparse = SpaceLog()
+    sparse.record(3, now: anchor)
+    sparse.record(4, now: anchor.addingTimeInterval(3660))
+    let short = SpaceWindow(sparse, days: 7, now: anchor, calendar: cal)
+    let long = SpaceWindow(sparse, days: 30, now: anchor, calendar: cal)
+    try check(short.points.count == 1 && long.points.count == 1 && long.domain.lowerBound < short.domain.lowerBound
+        && long.nearest(long.domain.lowerBound) == 0 && short.high == 3
+        && SpaceWindow(SpaceLog(), days: 30).nearest(nil) == nil, "Sparse graph stretched, future sample or unsafe selection")
+    print("PASS fixed 7- and 30-day windows, hourly observations, daily ranges, missing days, sparse data and DST")
+  }
+
   @MainActor static func checkMaintenance(_ root: URL) async throws {
     let now = Date(), day: TimeInterval = 86400
+    try checkHistoryPeriods()
     var log = SpaceLog()
     for i in 0...32 { log.record(Int64(1000 + i), now: now.addingTimeInterval(Double(i - 32) * day)) }
     log.record(2000, now: now)
@@ -1093,6 +1224,24 @@ typealias Local<T> = SwiftUI.State<T>
     let suite = "local.floppy.checks." + UUID().uuidString
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
+    defaults.set(false, forKey: "needsScanWelcome")
+    try check(Model.needsAccessSetup(defaults), "Legacy installs need one access review")
+    defaults.set(true, forKey: "reviewedStartupAccess")
+    try check(Model.needsAccessSetup(defaults), "Previous access setup should offer disk scanning once")
+    Model.saveStartupAccess(defaults, measure: true, scan: true, scope: .mac)
+    try check(!Model.needsAccessSetup(defaults) && defaults.bool(forKey: "autoScanFolder")
+              && defaults.bool(forKey: "autoMeasureStorage")
+              && defaults.string(forKey: "launchScope") == LaunchScan.mac.rawValue, "Mac scan did not persist")
+    Model.saveStartupAccess(defaults, measure: false, scan: false, scope: .mac)
+    try check(!Model.needsAccessSetup(defaults) && !defaults.bool(forKey: "autoScanFolder")
+              && !defaults.bool(forKey: "autoMeasureStorage"), "Quiet launch did not persist")
+    Model.saveStartupAccess(defaults, measure: true, scan: true, scope: .personal)
+    try check(!Model.needsAccessSetup(defaults) && defaults.bool(forKey: "autoScanFolder")
+              && defaults.bool(forKey: "autoMeasureStorage")
+              && defaults.string(forKey: "launchScope") == LaunchScan.personal.rawValue, "Startup choices lost")
+    print("PASS one-time access review, Mac scan, skip and explicit launch scopes")
+    // Exercise the opt-in startup scanner with the existing synthetic home fixtures.
+    UserDefaults.standard.register(defaults: ["autoScanFolder": true])
     try check(DesktopMode(defaults: defaults) == .both, "Unexpected initial desktop mode")
     defaults.set(false, forKey: "showMenu")
     defaults.set(false, forKey: "dock")
@@ -1147,11 +1296,25 @@ typealias Local<T> = SwiftUI.State<T>
     try fm.createDirectory(at: nested, withIntermediateDirectories: true)
     defer { try? fm.removeItem(at: root) }
     try fm.createDirectory(at: dest, withIntermediateDirectories: false)
+    try check(SystemReading.healthEstimate(full: 3900, design: 5000) == 78 &&
+              SystemReading.healthEstimate(full: 100, design: 5000) == nil &&
+              SystemReading.healthEstimate(full: 4000, design: nil) == nil, "Battery health estimate")
+    let sampleReading = SystemReading.read()
+    try check(sampleReading.gpu.map { (0...1).contains($0) } ?? true, "GPU reading outside range")
+    try check(sampleReading.memoryFraction.map { (0...1).contains($0) } ?? true, "RAM reading outside range")
+    print("PASS system readings and unsupported battery fallback")
     let previous = SystemReading(when: 1, ticks: [1, 1, 1, 1], wired: nil, received: 50, sent: 20, battery: nil, available: nil)
     let now = SystemReading(when: 3, ticks: [11, 16, 76, 1], wired: nil, received: 2050, sent: 10, battery: nil, available: nil)
     try check(now.cpu(since: previous) == 0.25 && now.rate(\.received, since: previous) == 1000
               && now.rate(\.sent, since: previous) == nil && now.cpu(since: now) == nil,
               "Incorrect CPU or network rates on counter resets")
+    var history = LoadHistory()
+    history.add(previous, since: nil)
+    history.add(now, since: previous)
+    try check(history.series(.cpu).count == 1 && history.series(.cpu).first?.fraction == 0.25 &&
+              history.series(.gpu).isEmpty, "System chart fabricated an unsupported reading")
+    history.add(SystemReading(when: 64, ticks: nil, wired: nil, received: nil, sent: nil, battery: nil, available: nil), since: nil)
+    try check(history.series(.cpu).isEmpty && history.samples.count == 1, "System chart retained expired samples")
     let actual = SystemReading.read()
     try check(actual.ticks?.count == 4 && (actual.wired ?? 0) > 0 && (actual.available ?? -1) >= 0,
               "Missing Mac storage or memory reading")
@@ -1172,6 +1335,7 @@ typealias Local<T> = SwiftUI.State<T>
     }
     try checkDiskUsage(root.child("DiskUsage"))
     try await checkDiscovery(root.child("Discovery"))
+    try await checkSavedScans(root.child("SnapshotTests"))
     try await checkScanPresentation(root.child("ScanPresentation"))
     try checkCleanup(root.child("Cleanup"))
     try await checkReviewRecovery(root.child("ReviewRecovery"))

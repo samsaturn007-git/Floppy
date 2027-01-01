@@ -273,7 +273,7 @@ struct FileBrowser: View {
             WorkspaceAction())
           if m.folderLoading {
             if m.folderPhase != .waiting { ScanIndicator() }
-            Button("Stop") { m.stopStartupFolder() }
+            Button("Stop") { m.requestStopScan() }
           }
           if !organize { migration }
         }.disabled(m.busy != nil)
@@ -547,7 +547,7 @@ private struct SelectionDetails: View {
         }
         Button("Reveal in Finder", systemImage: "folder") { reveal(file.url) }.buttonStyle(.link)
       }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
-    }.scrollBounceBehavior(.basedOnSize).card(14)
+    }.scrollWhenNeeded().card(14)
   }
 
   private func field(_ label: String, _ value: String) -> some View {

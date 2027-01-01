@@ -20,6 +20,19 @@ enum LayoutChecks {
         try M5Checks.undo(URL(fileURLWithPath: CommandLine.arguments[2]))
         return
       }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--guide-window" {
+        try SampleAccess.toolsWindow(URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true), guide: true)
+        return
+      }
+      if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--menu-window" {
+        try SampleAccess.systemWindow(URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true), menu: true)
+        return
+      }
+      if CommandLine.arguments.contains("--guide-accessibility") {
+        try SampleAccess.test(tools: true, guide: true)
+        try SampleAccess.test(tools: true, menu: true)
+        return
+      }
       if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--tools-window" {
         try SampleAccess.toolsWindow(URL(fileURLWithPath: CommandLine.arguments[2]))
         return
@@ -53,6 +66,30 @@ enum LayoutChecks {
 
   static func run() throws {
     _ = NSApplication.shared
+    let ring = RingLayout(weights: [1, 1, 1, 1], width: 200, height: 120, depth: 18)
+    let probes: [(CGPoint, Int?)] = [(.init(x: 160, y: 24), 0), (.init(x: 164, y: 97), 1),
+      (.init(x: 40, y: 96), 2), (.init(x: 40, y: 24), 3), (.init(x: 110, y: 132), 1),
+      (.init(x: 115, y: 24), 0), (.init(x: 100, y: 60), nil), (.init(x: 2, y: 4), nil)]
+    for (point, expected) in probes {
+      try check(ring.index(at: point) == expected, "Incorrect 3D chart hit at \(point)")
+    }
+    let launcher = RingSelection()
+    var chosen: RingAction?, closed = false
+    launcher.run = { chosen = $0 }
+    launcher.close = { closed = true }
+    func ringKey(_ code: UInt16, _ text: String = "", _ modifiers: NSEvent.ModifierFlags = []) -> Bool {
+      launcher.key(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+        windowNumber: 0, context: nil, characters: text, charactersIgnoringModifiers: text, isARepeat: false, keyCode: code)!)
+    }
+    try check(ringKey(123) && launcher.current == .explore && ringKey(124) && launcher.current == .actions &&
+              ringKey(48) && launcher.current == .desktop && ringKey(125) && ringKey(36) && chosen == .clipboard &&
+              ringKey(20, "3") && chosen == .capture && !ringKey(49, " ", [.control,.option]) && ringKey(53) && closed,
+              "Action Ring keyboard navigation, selection, VoiceOver pass-through or Escape failed")
+    try check(Set(RingAction.quick + RingAction.utilities).count == RingAction.allCases.count, "Missing Action Ring entry")
+    let secondScreen = CGRect(x: -1440, y: 90, width: 1440, height: 830)
+    try check(secondScreen.contains(ActionRing.frame(around: .init(x: -2, y: 95), inside: secondScreen)),
+              "Action Ring escaped its display")
+    print("PASS 3D top and side hit testing, Action Ring keyboard, VoiceOver commands and secondary display")
     // Reopening a menu-only launch has no existing window to order front.
     let presence = DesktopPresence.shared
     let initialMode = presence.mode
@@ -74,16 +111,92 @@ enum LayoutChecks {
       return 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent)
         + 0.0722 * linear(rgb.blueComponent)
     }
-    try check(luminance(FloppyStyle.canvas) < 0.0001, "dark canvas must be black")
-    for (foreground, background) in [
-      (FloppyStyle.ink, FloppyStyle.surface), (FloppyStyle.muted, FloppyStyle.surface),
-      (FloppyStyle.link, FloppyStyle.selected), (.white, FloppyStyle.accent),
-    ] {
-      try check(
-        (luminance(foreground) + 0.05) / (luminance(background) + 0.05) >= 4.5,
-        "Insufficient contrast in dark appearance")
+    try check(luminance(ColorTheme.darkDefault.colors.backdrop) < 0.0001, "default dark canvas must be black")
+    try check(luminance(ColorTheme.emerald.colors.backdrop) == 0, "Emerald must have a black dark backdrop")
+    let storageKey = DiskGroup.allCases
+    let slicesForTheme = storageKey.map {
+      SizeWedge(id: $0.rawValue, title: $0.rawValue, size: 100, source: .disk($0))
+    }
+    let fileSlice = SizeWedge(id: "Images", title: "Images", size: 100, source: .fileType)
+    let freeSlice = SizeWedge(id: "free", title: "Free", size: 100, source: .free)
+    for mode in [FloppyAppearance.light, .dark] {
+      mode.apply()
+      try check(ThemeSelection.shared.scheme == (mode == .dark ? .dark : .light),
+                "App appearance did not update the active theme")
+      var palettes = Set<[CGFloat]>()
+      for theme in ColorTheme.allCases {
+        let c = theme.colors
+        let key = storageKey.map { luminance($0.color(in: c)) } + [luminance(c.freeSpace)]
+        let chart = (slicesForTheme + [freeSlice]).map { luminance($0.color(in: c)) }
+        try check(chart == key && fileSlice.color(in: c) == FileGlyph.style("Images", palette: c).color,
+                  "Retained ring faces and legend disagree in \(mode) \(theme)")
+        try check(Set(key).count == key.count, "Duplicate storage colors for \(mode) \(theme)")
+        try check(palettes.insert(key).inserted, "Shared storage palette for \(mode) \(theme)")
+        let pairs: [(String, Color, Color)] = [
+          ("body", c.ink, c.surface), ("detail", c.muted, c.surface),
+          ("title", c.ink, c.backdrop), ("group", c.muted, c.sidebar),
+          ("selection", c.link, c.selected), ("link", c.link, c.surface),
+          ("navigation", c.link, c.sidebar), ("action start", .white, c.accent),
+          ("action end", .white, c.end), ("selected theme", c.ink, c.selected),
+          ("theme description", c.muted, c.backdrop),
+        ]
+        for (name, foreground, background) in pairs {
+          let a = luminance(foreground), b = luminance(background)
+          let contrast = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+          try check(contrast >= 4.5, "\(mode) \(theme) \(name) contrast \(contrast) is below 4.5")
+        }
+      }
     }
     FloppyAppearance.system.apply()
+    let themeSuite = "local.floppy.theme.\(UUID())"
+    let isolated = UserDefaults(suiteName: themeSuite)!
+    defer { isolated.removePersistentDomain(forName: themeSuite) }
+    let selection = ThemeSelection(defaults: isolated)
+    try check(selection.light == .retroBeige && selection.dark == .emerald
+              && FloppyAppearance.load(from: isolated) == .system, "Default System pair is incorrect")
+    selection.observeAppearance(of: NSApp)
+    for light in ColorTheme.allCases {
+      selection.select(light, for: .light)
+      for dark in ColorTheme.allCases {
+        selection.select(dark, for: .dark)
+        let restored = ThemeSelection(defaults: isolated)
+        try check(restored.light == light && restored.dark == dark, "Theme assignments did not persist")
+      }
+    }
+    selection.reset()
+    // Simulate an effective appearance change without writing a manual mode preference.
+    for name in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+      NSApp.appearance = NSAppearance(named: name)
+      try check(LoadHistory.Metric.cpu.color == FloppyStyle.colors.graph
+                && LoadHistory.Metric.ram.color == (FloppyStyle.artworkSeries ?? FloppyStyle.colors.storage).secondary,
+                "The menu gauges and history must follow the active palette")
+      try check(selection.theme == (name == .aqua ? .retroBeige : .emerald)
+                && FloppyAppearance.load(from: isolated) == .system, "Automatic theme change failed")
+    }
+    FloppyAppearance.system.apply()
+    try check(NSApp.appearance == nil, "System must release the app appearance override")
+    for (mode, light, dark) in [(FloppyAppearance.light, ColorTheme.iris, ColorTheme.emerald),
+                                (.dark, .retroBeige, .iris), (.system, .iris, .iris)] {
+      isolated.removePersistentDomain(forName: themeSuite)
+      isolated.set(mode.rawValue, forKey: "appearance")
+      isolated.set("Iris", forKey: "colorTheme")
+      let migrated = ThemeSelection(defaults: isolated)
+      try check(migrated.light == light && migrated.dark == dark, "Single-theme migration failed")
+      migrated.select(.pastel, for: .light)
+      try check(ThemeSelection(defaults: isolated).light == .pastel, "Old preference overrode the new pair")
+    }
+    isolated.set("Unknown", forKey: "lightColorTheme")
+    isolated.set("Unknown", forKey: "darkColorTheme")
+    let unknown = ThemeSelection(defaults: isolated)
+    try check(unknown.light == .retroBeige && unknown.dark == .emerald, "Unknown palette fallback failed")
+    var usage = DiskUsage()
+    try check(usage.capacitySlices(used: 100).isEmpty, "Empty disk breakdown should use a single color")
+    usage.entries[.apps] = [DiskEntry(name: "Apps", size: 35)]
+    usage.entries[.media] = [DiskEntry(name: "Media", size: 25)]
+    let slices = usage.capacitySlices(used: 100)
+    try check(slices.map(\.id) == [.apps, .media, .remainder] && slices.map(\.size) == [35, 25, 40]
+              && usage.capacitySlices(used: 55).isEmpty, "Incorrect capacity bar breakdown")
+    print("PASS 64 light/dark pairs, automatic changes, migration, contrast and storage colors")
     try check(
       Page.navigationOrder.count == Page.allCases.count
         && Set(Page.navigationOrder) == Set(Page.allCases),
@@ -142,6 +255,14 @@ enum LayoutChecks {
       try check(
         visible > 0 && visible < bitmap.pixelsWide * bitmap.pixelsHigh / 2,
         "Missing menu bar outline or transparency")
+    }
+    let features = FeatureGuide.sections.flatMap(\.entries)
+    try check(Set(features.map(\.id)).count == features.count &&
+      Page.allCases.allSatisfy { page in features.contains { $0.title == page.rawValue && !$0.detail.isEmpty } } &&
+      features.contains { $0.matches("battery cycles") }, "Feature guide coverage")
+    for query in ["theme", "color theme", "Appearance", "Dark Mode", "AMOLED", "light theme", "dark theme", "storage colors"] + ColorTheme.allCases.map(\.rawValue) {
+      try check(FeatureGuide.results(for: query).first?.entries.first?.title == "Appearance and colors",
+                "Searching for \(query) and pressing Return should open the appearance controls")
     }
     let root = fm.temporaryDirectory.child("Floppy-Layout-\(UUID())")
     try fm.createDirectory(at: root, withIntermediateDirectories: false)
@@ -230,7 +351,9 @@ enum LayoutChecks {
       // Letter edges in section headings can match a tint. Count contiguous runs only.
       var runs = [Int]()
       var streak = 0
-      for y in 0..<height {
+      // The 8-point margins outside the sidebar show the workspace gradient,
+      // which can match the theme's selected tint. Test only inside the plate.
+      for y in 8..<(height - 8) {
         // The disclosure chevron and section text can cross an individual
         // sample column. A selected row paints the entire gap.
         let filled = [51, 53, 55].allSatisfy { x in
@@ -249,7 +372,9 @@ enum LayoutChecks {
       if streak >= 8 { runs.append(streak) }
       // A busy main thread can defer the first frame of the sidebar spring.
       // Check the settled frame once more, with the same pixel constraints.
-      let visible = runs.count == 1 && (26...40).contains(runs[0])
+      // The selection has a one-point border at both ends of the sampled fill.
+      let rowHeight = height < 585 ? 27 : height < 680 + 36 * min(3, model.drives.count) ? 30 : 34
+      let visible = runs.count == 1 && ((rowHeight - 2)...rowHeight).contains(runs[0])
       if sidebar && !visible && !afterAnimation {
         print("Rechecking sidebar after animation", name)
         return try render(route, width, height, prefix: prefix, sidebar: sidebar, afterAnimation: true)
@@ -272,7 +397,7 @@ enum LayoutChecks {
       count += 1
     }
 
-    window.appearance = NSAppearance(named: .darkAqua)
+    NSApp.appearance = NSAppearance(named: .darkAqua)
     for (index, key) in [DiskGroup.developer, .system, .support, .caches, .home, .media, .containers, .apps, .trash].enumerated() {
       model.diskUsage.entries[key] = [DiskEntry(name: key.rawValue, size: Int64([47, 35, 31, 19, 16, 1, 24, 11, 4][index]) * 1_000_000_000)]
     }
@@ -287,6 +412,9 @@ enum LayoutChecks {
     try render(.page(.overview), 1050, 666, prefix: "Scanning")
     try checkPageFits("Scanning")
     model.selectionRoot = model.folderTarget
+    model.scanReading.fraction = 0.58
+    model.scanReading.files = 1240
+    model.scanReading.bytes = 3_415_000_000
     model.busy = "Scanning Downloads"
     try render(.page(.clean), 1080, 746, prefix: "Scan")
     model.paused = true
@@ -301,7 +429,7 @@ enum LayoutChecks {
     model.diskUsage.finished = Date()
     model.checkingApps = false
     for (mode, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-      window.appearance = NSAppearance(named: appearance)
+      NSApp.appearance = NSAppearance(named: appearance)
       for page in Page.allCases {
         try render(.page(page), 760, 540, prefix: mode)
         if [.overview, .shared, .cloudDrive].contains(page) {
@@ -313,6 +441,20 @@ enum LayoutChecks {
       for page in Page.allCases.reversed() {
         try render(.page(page), 895, 639, prefix: mode)
       }
+      let previous = model.route
+      model.query = "Settings history"
+      for section in SettingsSection.allCases {
+        model.showSettings(section)
+        try check(model.route == .settings && model.title == "Settings" && model.settingsSection == section,
+                  "Settings should use the active window")
+        try render(.settings, 760, 540, prefix: mode + "-" + section.rawValue, sidebar: false)
+        try render(.settings, 1080, 746, prefix: mode + "-" + section.rawValue, sidebar: false)
+        try checkPageFits(section.rawValue)
+      }
+      model.goBack()
+      try check(model.route == previous && model.query == "Settings history",
+                "Changing Settings sections lost the originating workspace")
+      model.query = ""
       let google = DriveAccount(name: "Google Drive", provider: .google)
       let other = DriveAccount(name: "Photos and documents for a second account", provider: .microsoft)
       let hub = CloudHub.shared
@@ -570,7 +712,7 @@ enum LayoutChecks {
     model.drives = [drive, location, cloud, missing]
     model.notice = nil
     for (mode, appearance) in [("dark", NSAppearance.Name.darkAqua), ("light", .aqua)] {
-      window.appearance = NSAppearance(named: appearance)
+      NSApp.appearance = NSAppearance(named: appearance)
       for route in [Route.page(.agents), .drive(cloud.id), .drive(missing.id)] {
         try render(route, 760, 540, prefix: "Extra-" + mode)
       }
@@ -647,6 +789,15 @@ enum LayoutChecks {
     }
     sampleHub.layoutWorkspaces(samples)
     let meter = SpaceMonitor(defaults: nil)
+    let sparseMeter = SpaceMonitor(defaults: nil)
+    sparseMeter.update(free: 10_000_000_000, capacity: 250_000_000_000)
+    for day in (-29 ... -2) where day != -4 && day != -15 {
+      for hour in [0, 1, 2, 3, 4, 5, 6, 7] {
+        let level = 41 + Int(6 * cos(Double(day))) + Int(4 * sin(Double(hour + day)))
+        meter.update(free: Int64(level) * 1_000_000_000, capacity: 250_000_000_000,
+          now: Date().addingTimeInterval(Double(day * 24 + hour) * 3600))
+      }
+    }
     let readings: [Int64] = [41, 43, 39, 38, 36, 40, 39, 45, 42, 41, 38, 36, 35, 33, 31, 37, 38, 40, 40, 42, 41, 39, 44, 46]
     for (i, gb) in readings.enumerated() {
       meter.update(free: gb * 1_000_000_000, capacity: 250_000_000_000,
@@ -841,6 +992,9 @@ enum LayoutChecks {
       ("StudioQR", AnyView(StudioPanel(files: [], command: .recipes))),
       ("LiveStatus", AnyView(SpaceHistoryView(monitor: meter, tab: 3))),
       ("FreeSpaceHistory", AnyView(SpaceHistoryView(monitor: meter))),
+      ("FreeSpaceMonth", AnyView(SpaceHistoryView(monitor: meter, days: 30))),
+      ("FreeSpaceSparse", AnyView(SpaceHistoryView(monitor: sparseMeter, days: 30))),
+      ("FreeSpaceHour", AnyView(SpaceHistoryView(monitor: meter, days: 0))),
       ("CleanupActivity", AnyView(SpaceHistoryView(monitor: meter, tab: 1))),
       ("WidgetOptions", AnyView(SpaceHistoryView(monitor: meter, tab: 2))),
       ("PracticeApps", AnyView(CleanupWalkthrough(demo: practice))),
@@ -850,6 +1004,8 @@ enum LayoutChecks {
       ("ScheduleApps", AnyView(CacheScheduleView())),
       ("ScanOptions", AnyView(ScanOptionsView())),
       ("ScanWelcome", AnyView(ScanWelcome())),
+      ("AccessGuide", AnyView(AccessGuide())),
+      ("StartupAccess", AnyView(ScanWelcome(startup: true))),
       ("Walkthrough", AnyView(CleanupWalkthrough())),
       ("Apps", AnyView(AppsPage().frame(width: 524, height: 520))),
       ("Chosen", AnyView(Sharing(files: model.plan.map(\.url)).frame(width: 524, height: 520))),
@@ -864,16 +1020,16 @@ enum LayoutChecks {
       ("Name", AnyView(NameEditor(f: file, excerpt: ""))),
       ("Start", AnyView(Connect())),
       ("MenuBar", AnyView(Tray())), ("WorkingMenu", AnyView(Tray())),
+      ("MenuSystem", AnyView(Tray(showSystemFixture: true))),
+      ("MenuActivity", AnyView(Tray(showActivityFixture: true))),
+      ("ActionRing", AnyView(ActionRingView(selection: RingSelection()))),
       ("DownloadReview", AnyView(Tray(reviewingDownloads: true))),
       ("DropTray", AnyView(DropDestinations().frame(width: 480, height: 102))),
       ("RestoreSource", AnyView(Connect(restoring: true))),
       ("Connect", AnyView(Connect())), ("Help", AnyView(Help())),
       ("ReleasePilot", AnyView(ReleasePilot(hub: sampleHub))),
       ("PlacementLimits", AnyView(ReleasePilot(hub: sampleHub, tab: .safety))),
-      ("Settings", AnyView(Preferences())),
-      ("SettingsFiles", AnyView(Preferences(tab: .files))),
-      ("SettingsPrivacy", AnyView(Preferences(tab: .vault))),
-      ("SettingsDiagnostics", AnyView(Preferences(tab: .diagnostics))),
+      ("Explore", AnyView(FeatureGuide())),
       ("Server", AnyView(NetworkFolder())),
       ("Vault", AnyView(CreateVault(root: folder, kitURL: root.child("Kit")))),
       ("Preview", AnyView(VaultPreview(entry: entry))),
@@ -940,7 +1096,7 @@ enum LayoutChecks {
       contentRect: NSRect(x: 0, y: 0, width: 760, height: 540),
       styleMask: [.titled], backing: .buffered, defer: false)
     for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
-      panelWindow.appearance = NSAppearance(named: appearance)
+      NSApp.appearance = NSAppearance(named: appearance)
       for (name, view) in suite {
         model.cacheSchedule = CacheSchedule()
         if name == "ScheduleHistory" {
@@ -975,7 +1131,7 @@ enum LayoutChecks {
           rootView: view.environmentObject(model).sheetStyle())
         panelWindow.contentView = panel
         panelWindow.setContentSize(panel.fittingSize)
-        RunLoop.main.run(until: Date().addingTimeInterval(name == "ImageExport" ? 1 : 0.1))
+        RunLoop.main.run(until: Date().addingTimeInterval(["ImageExport", "MenuSystem", "ActionRing"].contains(name) ? 1 : 0.1))
         let size = panel.fittingSize
         panelWindow.setContentSize(size)
         panel.layoutSubtreeIfNeeded()
@@ -991,8 +1147,7 @@ enum LayoutChecks {
           try image.representation(using: .png, properties: [:])?.write(to: path)
         }
         // Check for visible action labels in the footer. Preview has Done at the top.
-        // Settings uses a scrolling form with no pinned footer.
-        if !name.hasPrefix("Settings") && !["Apps", "Chosen", "ChartBars"].contains(name) {
+        if !["Apps", "Chosen", "ChartBars"].contains(name) {
           let scale = CGFloat(image.pixelsHigh) / size.height
           let start = name == "Preview" ? 10 : Int(size.height) - 48
           var low: CGFloat = 1

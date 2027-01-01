@@ -130,6 +130,7 @@ enum DesktopMode: String, CaseIterable {
   }
 
   func moveToMenuBar() {
+    Model.shared.leaveScan(closing: true)
     select(.menu)
     guard mode == .menu else { return }
     // Keep any review or sheet intact, including unsaved changes.
@@ -157,7 +158,7 @@ struct DesktopOptions: View {
     Toggle(
       "Show drop tray at the top of the screen", systemImage: "tray.and.arrow.down", isOn: $tray)
     Toggle("Hold Option during a file drag for Quick Actions", isOn: $optionDrag)
-    Picker("Quick Actions shortcut", selection: $commandKey) {
+    Picker("Quick Actions in Floppy", selection: $commandKey) {
       ForEach(["p", "j", "l"], id: \.self) { key in Text("⇧⌘" + key.uppercased()) }
     }
     FindShortcut()

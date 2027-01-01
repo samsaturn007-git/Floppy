@@ -5,7 +5,7 @@ const { check, uid, reviewedFile, free, publish } = require('./files')
 const care = require('./care')
 const { protect } = require('./scope')
 const win = process.platform === 'win32'
-function desktop({ electron, ps, settings, run, db, root, assets, window, show, notify, recycle }) {
+function desktop({ electron, ps, settings, run, db, root, assets, window, show, notify, recycle, ring }) {
   const { powerMonitor, powerSaveBlocker, globalShortcut, clipboard, shell } = electron
   const maintenance = require('./maintenance')
   const startup = maintenance.startup({
@@ -80,13 +80,13 @@ function desktop({ electron, ps, settings, run, db, root, assets, window, show, 
     for (const view of open) if (!view.isDestroyed()) view.destroy()
   }
   let compact
-  async function health({ pin } = {}) {
+  async function health({ pin, compact = false } = {}) {
     check(!locked)
     if (typeof pin === 'string' && pin.length <= 256) processPin = pin
     const snapshot = {
       total: os.totalmem(),
       available: os.freemem(),
-      ...(win ? JSON.parse(await ps('health', { pin: processPin })) : {}),
+      ...(win ? JSON.parse(await ps('health', { pin: processPin, compact })) : {}),
     }
     check(!locked)
     samples.push({
@@ -144,6 +144,9 @@ function desktop({ electron, ps, settings, run, db, root, assets, window, show, 
         } catch {}
         if (live())
           view.webContents.send('reading', {
+            theme: settings().theme,
+            lightTheme: settings().lightTheme,
+            darkTheme: settings().darkTheme,
             cpu: reading.cpu,
             available: reading.available,
             network: reading.network,
@@ -180,7 +183,8 @@ function desktop({ electron, ps, settings, run, db, root, assets, window, show, 
   let readingSelection = false
   async function launch() {
     if (locked || readingSelection) return
-    const action = settings().shortcutAction
+    const action = settings().shortcutAction || (settings().hotkey ? 'Commands' : 'Action Ring')
+    if (action === 'Action Ring') return ring().catch((e) => notify({ error: e.message }))
     if (action === 'Starter') return show('Starter')
     if (action !== 'Explorer selection' || !win) {
       show()
@@ -373,12 +377,11 @@ function desktop({ electron, ps, settings, run, db, root, assets, window, show, 
         })
         powerMonitor.on('on-battery', stopAwake)
         watch(settings().clips)
-        if (settings().hotkey)
-          try {
-            hotkey(settings().hotkey)
-          } catch (e) {
-            notify({ error: e.message })
-          }
+        try {
+          hotkey(settings().hotkey || 'Ctrl+Shift+Space')
+        } catch (e) {
+          notify({ error: e.message })
+        }
       }
     },
     async tick(busy) {

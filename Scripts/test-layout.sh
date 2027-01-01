@@ -76,6 +76,8 @@ elif [[ ${1:-} == --drive-recovery ]]; then
     for ((i=1; i<=rounds; i++)); do
         "$fixture/MacOS/LayoutChecks" --drive-recovery "$helper"
     done
+elif [[ ${1:-} == --guide-accessibility ]]; then
+    "$fixture/MacOS/LayoutChecks" --guide-accessibility
 elif [[ ${1:-} == --tools-accessibility ]]; then
     "$fixture/MacOS/LayoutChecks" --tools-accessibility
 elif [[ ${1:-} == --sample-accessibility ]]; then
@@ -92,6 +94,7 @@ else
     fi
     if [[ ${1:-} == --with-accessibility || ${1:-} == --all ]]; then
         "$fixture/MacOS/LayoutChecks" --sample-accessibility
+        "$fixture/MacOS/LayoutChecks" --guide-accessibility
     fi
     "$fixture/MacOS/LayoutChecks"
 fi

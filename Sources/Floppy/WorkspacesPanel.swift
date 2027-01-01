@@ -115,7 +115,7 @@ struct WorkspacesPanel: View {
             row(workspace, ready: available.contains(workspace.id))
           }
         }.padding(2)
-      }
+      }.scrollWhenNeeded()
       if hub.streamingGame {
         HStack {
           Label(

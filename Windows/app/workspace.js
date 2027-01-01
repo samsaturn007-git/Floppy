@@ -46,8 +46,19 @@ function getStarted() {
     '<p>Start with a disposable invoice, screenshot and video, or choose folders on this PC. A scan reads file metadata. Nothing moves without review.</p>' +
       btn('Try sample files', sampleFiles, 'file-image') +
       btn('Choose folder…', chooseScan, 'folder') +
-      btn('Review profile folders…', profileScan, 'user'),
-    btn('Maybe later', closeDialog)
+      btn('Review profile folders…', profileScan, 'user') +
+      btn('Permissions', permissionsGuide, 'shield-check') +
+      '<h3>Launch options</h3>' +
+      launchControls(state.settings),
+    btn('Maybe later', async () => {
+      await setting('welcomed', true)
+      closeDialog()
+    }) +
+      primary('Continue', async () => {
+        await setting('welcomed', true)
+        closeDialog()
+        await reopenScans()
+      })
   )
 }
 async function showPlan(id) {
@@ -635,6 +646,8 @@ function palette() {
   const items = $('#rows') ? [...selected] : []
   const actions = [
     ...(!items.length ? [['Quick Actions', starterWheel]] : []),
+    ['Explore Floppy', exploreFloppy],
+    ['Show Action Ring', () => call('ring')],
     ['Scan folder', chooseScan],
     ['Review plan', showPlan],
     [

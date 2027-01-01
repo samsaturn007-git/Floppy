@@ -30,12 +30,6 @@ private struct MapItem: Identifiable {
   }
 }
 
-private struct MapFolder {
-  let entry: DiskEntry
-  let omitted: Int
-  let changed: Bool
-}
-
 struct SpaceMap: View {
   @EnvironmentObject private var m: Model
   @ReducedMotion private var reduce: Bool
@@ -45,7 +39,7 @@ struct SpaceMap: View {
   @Local private var coverage = false
   @Local private var comparing = false
   @Local private var inspecting: MapItem?
-  @Local private var pending: DiskEntry?
+  private var pending: MapMeasurement? { m.mapMeasurement }
   private var usage: DiskUsage { m.diskUsage }
   private var used: Int64 { max(0, m.capacity - m.free) }
   private var busy: Bool { usage.current != nil }
@@ -80,30 +74,15 @@ struct SpaceMap: View {
     .sheet(isPresented: $comparing) { StorageInsights(files: m.scan.files).sheetStyle() }
     .sheet(item: $inspecting) { MapInspector(item: $0) }
     .onChange(of: m.diskGeneration) { go(to: 0) }
-    .task(id: pending?.id) {
-      guard let request = pending, let url = request.url else { return }
-      let home = m.home
-      let exclusions = m.storageExclusions
-      let task = Task.detached(priority: .userInitiated) {
-        try DiskMeter.folder(url, home: home, excluding: exclusions)
-      }
-      do {
-        let result = try await withTaskCancellationHandler {
-          try await task.value
-        } onCancel: {
-          task.cancel()
-        }
-        guard !Task.isCancelled, pending?.id == request.id else { return }
-        pending = nil
+    .onChange(of: pending?.finished, initial: true) {
+      guard let scan = pending else { return }
+      group = scan.group
+      folders = scan.folders
+      if scan.finished {
         m.query = ""
-        folders.append(
-          MapFolder(
-            entry: result.entry, omitted: result.omitted,
-            changed: result.entry.size != request.size))
-      } catch {
-        guard !Task.isCancelled, pending?.id == request.id else { return }
-        pending = nil
-        m.alert = error.localizedDescription
+        m.mapMeasurement = nil
+        AccessibilityNotification.Announcement("Measured " + scan.request.name + ". " +
+          bytes(scan.folders.last?.entry.size ?? 0)).post()
       }
     }
   }
@@ -166,7 +145,7 @@ struct SpaceMap: View {
   }
 
   private func go(to depth: Int) {
-    pending = nil
+    guard m.mayLeaveMapFolder() else { return }
     m.query = ""
     if depth == 0 { group = nil }
     folders = Array(folders.prefix(max(0, depth - 1)))
@@ -179,7 +158,7 @@ struct SpaceMap: View {
       m.query = ""
       group = category
     } else if item.entry.canExplore {
-      pending = item.entry
+      m.measureMapFolder(item.entry, group: group, folders: folders)
     } else {
       inspecting = item
     }
@@ -202,6 +181,7 @@ struct SpaceMap: View {
       title: title, query: m.query, busy: busy, small: small, open: open
     )
     .disabled(pending != nil)
+    .accessibilityHidden(pending != nil)
     .id(path)
     .transition(reduce ? .opacity : .opacity.combined(with: .scale(scale: 0.975)))
     .animation(reduce ? nil : FloppyStyle.response, value: path)
@@ -210,10 +190,12 @@ struct SpaceMap: View {
         ZStack {
           RoundedRectangle(cornerRadius: 18).fill(.black.opacity(0.32))
           VStack(spacing: 14) {
-            ProgressView().controlSize(.small)
-            Text("Measuring " + pending.name + "…").font(.headline).lineLimit(1).truncationMode(
+            ScanIndicator(fraction: pending.fraction)
+            Text("Measuring " + pending.request.name + "…").font(.headline).lineLimit(1).truncationMode(
               .middle)
-            Button("Cancel") { self.pending = nil }.keyboardShortcut(.cancelAction).glassAction()
+            Text(pending.status).monospacedDigit().multilineTextAlignment(.center)
+            if let fraction = pending.fraction { UsageBar(fraction: fraction, color: FloppyStyle.jade) }
+            Button("Cancel") { _ = m.mayLeaveMapFolder() }.keyboardShortcut(.cancelAction).glassAction()
           }.padding(24).frame(maxWidth: 310).card()
         }
       }
@@ -223,8 +205,8 @@ struct SpaceMap: View {
   private var status: some View {
     HStack(spacing: 7) {
       if let current = usage.current {
-        ScanIndicator()
-        Text("Measuring " + current + "…").truncationMode(.middle)
+        ScanIndicator(fraction: usage.fraction)
+        Text(usage.progressText + " · " + current).truncationMode(.middle)
       } else if usage.interrupted {
         Label("Partial scan", systemImage: "pause.circle")
       } else if let folder = folders.last, folder.omitted > 0 || folder.changed {
@@ -328,9 +310,10 @@ private struct MapDisplay: View {
   let small: Bool
   let reset: () -> Void
   let open: (MapItem) -> Void
-  @AppStorage("spaceMapRectangles") private var rectangles = true
+  @AppStorage("spaceMapRectangles") private var rectangles = false
   @Local private var byName = false
   @Local private var hover: MapItem?
+  @FocusState private var keyboardItem: String?
   @ReducedMotion private var reduce: Bool
 
   private func item(_ index: Int) -> MapItem {
@@ -369,7 +352,7 @@ private struct MapDisplay: View {
                 let bubble = data[i]
                 let rect = layout[i]
                 let focused =
-                  hover?.id == bubble.id
+                  keyboardItem == bubble.id || hover?.id == bubble.id
                   || (bubble.more && hover != nil && !data.contains { $0.id == hover?.id })
                 Button {
                   open(bubble)
@@ -381,20 +364,30 @@ private struct MapDisplay: View {
                   }
                 }
                 .buttonStyle(.plain).contentShape(rectangles ? AnyShape(Rectangle()) : AnyShape(Circle()))
+                .focused($keyboardItem, equals: bubble.id).focusEffectDisabled()
                 .accessibilityHidden(rect.isEmpty)
                 .opacity(hover == nil || focused ? 1 : 0.59)
-                .onHover { highlight($0, bubble) }
                 .help(bubble.entry.name + " · " + bubble.exact)
-                .accessibilityLabel(bubble.entry.name).accessibilityValue(bubble.exact)
+                .accessibilityLabel(bubble.entry.name)
+                .accessibilityValue(bytes(bubble.entry.size) + ", " + bubble.percent(total))
+                .accessibilityHint(bubble.detail)
                 .position(x: rect.midX, y: rect.midY)
               }
             }
             .frame(width: box.size.width, height: box.size.height)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+              let target: MapItem?
+              if case .active(let point) = phase, let index = layout.firstIndex(where: { rect in
+                rect.contains(point) && (rectangles || hypot(point.x - rect.midX, point.y - rect.midY) <= rect.width / 2)
+              }) { target = data[index] } else { target = nil }
+              if target?.id != hover?.id { hover = target }
+            }
             .animation(reduce ? nil : FloppyStyle.response, value: hover?.id)
           }.padding(small ? 12 : 20)
           readout
         }
-        .foregroundStyle(FloppyStyle.ink).clipShape(RoundedRectangle(cornerRadius: 14)).card()
+        .foregroundStyle(FloppyStyle.ink)
         ranking(height: frame.size.height).frame(width: width)
       }
     }
@@ -453,10 +446,6 @@ private struct MapDisplay: View {
         } label: {
           Label(byName ? "Name" : "Size", systemImage: "arrow.up.arrow.down")
         }.fixedSize().menuStyle(.borderlessButton).font(.callout)
-        Button(rectangles ? "Show bubbles" : "Show treemap",
-               systemImage: rectangles ? "circle.hexagongrid" : "rectangle.split.2x2") {
-          rectangles.toggle()
-        }.labelStyle(.iconOnly).help(rectangles ? "Show bubbles" : "Show treemap")
       }.padding(.horizontal, small ? 12 : 17).frame(height: 44)
       Divider()
       ScrollView {
@@ -468,7 +457,7 @@ private struct MapDisplay: View {
             row(item(index), height: rowHeight)
           }
         }.padding(small ? 4 : 7)
-      }.scrollBounceBehavior(.basedOnSize)
+      }.scrollWhenNeeded()
     }.card(18)
   }
 
@@ -525,16 +514,39 @@ private struct SpaceBubble: View {
   let focused: Bool
   @ReducedMotion private var reduce: Bool
   @Environment(\.colorSchemeContrast) private var contrast
+  @Environment(\.colorScheme) private var scheme
+  @Environment(\.accessibilityReduceTransparency) private var opaque
 
   var body: some View {
     let color = item.color.tint
     let large = diameter >= 112
     let medium = diameter >= 76
     let iconSize = min(35, diameter * 0.19)
+    let dark = scheme == .dark
+    let solid = opaque || contrast == .increased
+    let canvas = FloppyStyle.canvas
+    let center = color.mix(with: canvas, by: solid ? 0.90 : dark ? 0.78 : 0.70, in: .device)
+    let edge = color.mix(with: FloppyStyle.colors.end, by: 0.34, in: .device)
     ZStack {
-      Circle().fill(color.gradient)
-        .overlay(Circle().fill(.black.opacity(0.32)))
-        .shadow(color: color.opacity(0.14), radius: min(7, diameter * 0.05), y: 2)
+      Circle().fill(RadialGradient(stops: [
+        .init(color: center, location: 0), .init(color: center, location: 0.54),
+        .init(color: color, location: 0.87), .init(color: edge, location: 1)
+      ], center: .center, startRadius: 0, endRadius: diameter / 2))
+        .overlay {
+          Circle().strokeBorder(contrast == .increased ? AnyShapeStyle(FloppyStyle.ink) :
+            AnyShapeStyle(FloppyStyle.rim(scheme)), lineWidth: 1.4)
+          if diameter > 48 && !solid {
+            Circle().trim(from: 0.56, to: 0.75)
+              .stroke(.white.opacity(dark ? 0.63 : 0.92),
+                style: StrokeStyle(lineWidth: diameter * 0.024, lineCap: .round))
+              .padding(diameter * 0.069).blur(radius: diameter * 0.008)
+              .rotationEffect(.degrees(focused && !reduce ? 16 : 0))
+            Circle().trim(from: 0.085, to: 0.30)
+              .stroke(color.opacity(0.78), lineWidth: diameter * 0.032)
+              .padding(diameter * 0.095).blur(radius: diameter * 0.018)
+          }
+        }
+        .shadow(color: color.opacity(solid ? 0 : 0.19), radius: min(7, diameter * 0.05), y: 3)
       if diameter > 26 {
         VStack(spacing: large ? 5 : 2) {
           Image(systemName: item.icon).font(
@@ -551,12 +563,12 @@ private struct SpaceBubble: View {
               .tracking(-0.35)
           }
         }.lineLimit(1).minimumScaleFactor(0.78).frame(width: diameter * 0.84)
-          .foregroundStyle(.white).shadow(color: .black.opacity(0.5), radius: 3, y: 1)
-          .background(contrast == .increased ? Color.black.opacity(0.7) : .clear, in: Capsule())
+          .foregroundStyle(FloppyStyle.ink)
+          .background(contrast == .increased ? canvas : .clear, in: Capsule())
       }
     }
     .frame(width: diameter, height: diameter)
-    .overlay { if focused { Circle().stroke(.white, lineWidth: 2) } }
+    .overlay { if focused { Circle().stroke(FloppyStyle.link, lineWidth: 2.5).padding(-2) } }
     .scaleEffect(focused && !reduce ? 1.035 : 1)
     .contentShape(Circle())
   }

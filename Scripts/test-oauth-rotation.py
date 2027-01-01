@@ -40,6 +40,10 @@ class OAuth(BaseHTTPRequestHandler):
                 return self.reply(dict(access_token='fake-access-refreshed', token_type='Bearer',
                                        refresh_token='fake-refresh-rotated', expires_in=16))
             code = form.get('code', [''])[0]
+            verifier = form.get('code_verifier', [])
+            if len(verifier) != 1 or not 43 <= len(verifier[0]) <= 128:
+                self.unexpected.append((host, 'missing PKCE verifier'))
+                return self.reply(dict(error='invalid_request'), 400)
             if code not in ('initial', 'replacement', 'unrelated'):
                 return self.reply(dict(error='invalid_grant'), 400)
             self.grants.append((host, code))

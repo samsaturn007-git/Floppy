@@ -139,7 +139,7 @@ struct SystemTools: View {
               Button("Ignore") { findings = []; path = ""; status = "Dismissed. No files changed." }
             }
           }.padding(16).card()
-        }
+        }.scrollWhenNeeded()
       } else {
         ContentUnavailableView("Drop a file or folder", systemImage: "doc.text.magnifyingglass",
           description: Text("Check its likely owner, disk allocation and recovery options. Nothing moves."))
@@ -209,7 +209,7 @@ struct SystemTools: View {
         ScrollView {
           Text(audit.sanitized).font(.system(.callout, design: .monospaced))
             .frame(maxWidth: .infinity, alignment: .leading).padding(12)
-        }.card()
+        }.scrollWhenNeeded().card()
         HStack {
           Toggle("I reviewed this masked copy", isOn: $reviewed)
           Spacer()

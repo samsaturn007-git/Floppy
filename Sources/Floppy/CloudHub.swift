@@ -12,7 +12,7 @@ import SwiftUI
     self.preferences = preferences
     streamReads = preferences.bool(forKey: "cloudStreamReads")
     spotlight = preferences.bool(forKey: "cloudSpotlight")
-    restoreOnLaunch = preferences.object(forKey: "cloudReconnect") as? Bool ?? true
+    restoreOnLaunch = preferences.bool(forKey: "cloudReconnect")
     showInSidebar = preferences.object(forKey: "cloudSidebar") as? Bool ?? true
     showOnDesktop = preferences.object(forKey: "cloudDesktop") as? Bool ?? true
   }
@@ -370,7 +370,7 @@ import SwiftUI
     }
   }
 
-  func launch() {
+  func launch(allowRestore: Bool = true) {
     streamingGame = disk.gameDisk.mounted
     do { cloudWorkspaces = try cloudEntries() }
     catch { self.error = "Couldn’t read cloud workspaces. " + error.localizedDescription }
@@ -402,12 +402,18 @@ import SwiftUI
       } else if connected && disk.showsRawServer {
         error = "Finder is showing an older connection. After uploads finish, eject and remount to use your drive name."
       }
-      if !connected && recovery.due == nil && restoreOnLaunch && !preferences.bool(forKey: "cloudEjected") {
-        connect(show: false)
+      if allowRestore && !connected {
+        restoreIfNeeded()
       } else if connected && busy == nil && !disk.stoppedMount {
         refreshNames()
       }
     } catch { self.error = error.localizedDescription }
+  }
+
+  func restoreIfNeeded() {
+    guard restoreOnLaunch, !connected, recovery.due == nil,
+      !preferences.bool(forKey: "cloudEjected") else { return }
+    connect(show: false)
   }
 
   private func observeReport() {
@@ -654,7 +660,7 @@ import SwiftUI
   private func confirmMount() -> Bool {
     confirm(
       "Mount Cloud Drive on this Mac?",
-      "Apps running as you can access mounted files. Edits and deletions sync to the cloud. Floppy retries interruptions until you eject. Manage Finder and Desktop shortcuts under Finder & Spotlight.",
+      "Floppy needs its saved Keychain key to unlock the connection. Apps running as you can access mounted files. Edits and deletions sync to the cloud. Floppy retries interruptions until you eject. Manage Finder and Desktop shortcuts under Finder & Spotlight.",
       "Mount Drive")
   }
 
@@ -671,7 +677,7 @@ import SwiftUI
     let days = cacheDays
     do {
       worker = try await Task.detached {
-        try drive.start(limit: size, streamReads: streaming, volume: label, cacheDays: days)
+        try drive.start(limit: size, streamReads: streaming, volume: label, cacheDays: days, interactive: show)
       }.value
     } catch {
       if error is DriveKeyUnavailable {
@@ -748,6 +754,8 @@ import SwiftUI
     } else { try item.validate(accounts) }
     let drive = disk
     let provider = item.provider
+    // Reject an unconfigured build before interrupting any mounted accounts.
+    if provider == .google { _ = try GoogleOAuth.bundled() }
     let wasMounted = connected
     signingInTo = provider.rawValue
     busy = "Connecting to \(provider.rawValue)…"
@@ -920,7 +928,7 @@ import SwiftUI
       }
       do {
         let result = try await Task.detached(priority: .utility) {
-          try search.refreshAvailable(sources, operation: operation)
+          try CloudDisk.withoutKeychainPrompts { try search.refreshAvailable(sources, operation: operation) }
         }.value
         try Task.checkCancellation()
         let denied = deniedNames.union(result.denied)

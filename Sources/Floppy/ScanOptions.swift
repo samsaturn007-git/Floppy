@@ -34,6 +34,7 @@ extension ScanOptions {
 extension Model {
   func cancelLocalComparison() {
     comparisonRevision &+= 1
+    comparisonTotal = 0
     comparisonBytes = 0
     localComparison?.cancel()
     localComparison = nil
@@ -51,7 +52,11 @@ extension Model {
       let result = Result { () throws -> [URL: Int] in
         let local = try ScanOptions.candidates(files.filter { $0.size >= minimum }, root: root, excluded: excluded)
         var last = Date.distantPast
-        return try Scan.duplicates(local, skipUnavailable: true) { count, _ in
+        return try Scan.duplicates(local, skipUnavailable: true, planned: { total in
+          DispatchQueue.main.async {
+            if self.comparisonRevision == revision { self.comparisonTotal = total }
+          }
+        }) { count, _ in
           try Task.checkCancellation()
           guard Date().timeIntervalSince(last) >= 0.2 else { return }
           last = Date()
@@ -71,6 +76,7 @@ extension Model {
           self.duplicates = matches
           self.compared = true
           self.comparedLocalOnly = true
+          self.saveMatches()
         }
       }
     }
@@ -106,6 +112,8 @@ extension Model {
         cacheSchedule = saved
       }
       scanChange = nil
+      clearSnapshots()
+      stopMapFolder()
       if diskTask != nil { stopStorage() }
       diskUsage = DiskUsage()
       if automaticStorage { measureStorage() }
@@ -176,62 +184,5 @@ struct ScanOptionsView: View {
         }.keyboardShortcut(.defaultAction).disabled(m.busy != nil || m.folderLoading)
       }
     }.padding(22).frame(width: 526).onAppear { options = m.scanOptions }
-  }
-}
-
-struct ScanWelcome: View {
-  @EnvironmentObject private var m: Model
-  @Local private var whole = false
-  @Local private var launch = false
-  @Local private var scope = LaunchScan.last
-  @Local private var compare = false
-  @Local private var failed = false
-  var body: some View {
-    VStack(alignment: .leading, spacing: 11) {
-      HStack(spacing: 13) {
-        ActionArtwork(kind: .copy, raised: true)
-        WorkspaceBanner(identity: .page(.clean), title: "Welcome to Floppy",
-                        detail: "Choose what to check when Floppy opens.")
-      }.padding(.bottom, 4)
-      VStack(alignment: .leading, spacing: 10) {
-        Toggle("Measure disk usage", isOn: $whole)
-        Text("Restricted folders stay unmeasured. Full Disk Access is optional and grants broad access to your Mac.")
-          .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
-        Divider()
-        Toggle("Scan files at launch", isOn: $launch)
-        if launch {
-          Picker("Files to review", selection: $scope) {
-            ForEach(LaunchScan.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-          }.pickerStyle(.segmented).labelsHidden()
-          Text(scope.detail).font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
-        }
-        Divider()
-        Toggle("Check for exact duplicates after a scan", isOn: $compare)
-        Text("Floppy compares local files of the same size. You review every move to Trash.")
-          .font(.callout).foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
-      }.fontWeight(.medium).toggleStyle(.switch).padding(16).card()
-      if failed { Text("Couldn’t save the scan options. Check local storage.").foregroundStyle(.red) }
-      HStack {
-        Text("Change later in Settings → Files.").font(.callout).foregroundStyle(FloppyStyle.muted)
-        Spacer()
-        Button(whole || launch ? "Start" : "Choose folders manually") {
-          if compare != m.scanOptions.compareLocal {
-            var options = m.scanOptions
-            options.compareLocal = compare
-            guard m.applyOptions(options) else { failed = true; return }
-          }
-          let preferences = UserDefaults.standard
-          preferences.set(whole, forKey: "autoMeasureStorage")
-          preferences.set(launch, forKey: "autoScanFolder")
-          preferences.set(scope.rawValue, forKey: "launchScope")
-          preferences.set(false, forKey: "needsScanWelcome")
-          m.welcome = false
-          if whole { m.measureStorage() }
-          if launch { m.prepareStartupFolder(scope: scope) }
-          if !whole && !launch { m.route = .page(.overview) }
-        }.buttonStyle(WorkspaceAction())
-      }
-    }.padding(22).frame(width: 540).interactiveDismissDisabled()
-      .onAppear { compare = m.scanOptions.compareLocal }
   }
 }

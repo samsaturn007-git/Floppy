@@ -51,7 +51,7 @@ async function check() {
     await button('Quick Scan').click()
     await view.locator('#scanning.paused').waitFor()
     assert.equal(await view.evaluate(() => getComputedStyle(document.body).backgroundColor), 'rgb(0, 0, 0)')
-    assert.doesNotMatch(await progress.innerText(), /\d|private-|fixture.txt/)
+    assert.doesNotMatch(await progress.innerText(), /private-|fixture.txt/)
     await view.screenshot({ path: 'build/scan-paused.png', scale: 'css' })
     assert.equal(await view.evaluate(() => !!scanData), false)
     assert.equal(await view.evaluate(async () => (await call('profile')).filter((x) => x.local).length), 5)
@@ -61,7 +61,7 @@ async function check() {
     assert.equal(await view.evaluate(() => !!scanData), false)
     await button('Quick Scan').click()
     await progress.waitFor()
-    assert.doesNotMatch(await progress.innerText(), /\d|private-|fixture.txt/)
+    assert.doesNotMatch(await progress.innerText(), /private-|fixture.txt/)
     assert.equal(await view.locator('footer').isVisible(), false)
     await view.screenshot({ path: 'build/scan.png', scale: 'css' })
     await view.waitForFunction(() => !activeScan && !!scanData?.profile)
@@ -79,8 +79,34 @@ async function check() {
     await button('Cancel').click()
     await progress.waitFor({ state: 'detached' })
     assert.equal(await view.evaluate(() => scanData.items.length), count + 5)
+    // Exercise both navigation choices with a paused scan so the test never
+    // depends on filesystem speed. No native prompt is shown to the user.
+    for (const abort of [false, true]) {
+      await app.evaluate(({ dialog }, abort) => {
+        dialog.showMessageBoxSync = (_window, options) =>
+          options.buttons[1] === 'Abort and Leave' ? Number(abort) : 1
+      }, abort)
+      await pauseOnStart()
+      await view.evaluate(() => {
+        scanFolder(scanData.root)
+      })
+      await view.locator('#scanning.paused').waitFor()
+      await view.locator('aside').getByRole('button', { name: 'Activity', exact: true }).click()
+      await view.waitForFunction(() => page === 'Activity')
+      if (!abort) {
+        await button('Show scan').click()
+        await view.locator('#scanning.paused').waitFor()
+        await button('Resume').click()
+        await view.waitForFunction(() => !activeScan)
+      } else {
+        assert.equal(await view.evaluate(() => !!activeScan), false)
+      }
+      assert.equal(await view.evaluate(() => scanData.items.length), count + 5)
+    }
     assert.deepEqual(errors, [])
-    console.log('PASS Quick Scan, pause, Escape, retry, exclusions, reduced motion and retained results')
+    console.log(
+      'PASS Quick Scan, pause, background, abort, Escape, retry, exclusions, reduced motion and retained results'
+    )
   } finally {
     if (app) {
       await app.evaluate(({ dialog }) => {

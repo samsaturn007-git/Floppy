@@ -127,7 +127,7 @@ struct VaultPreview: View {
             ScrollView {
               Text(String(decoding: data.prefix(65536), as: UTF8.self)).textSelection(.enabled)
                 .lineSpacing(3).frame(maxWidth: .infinity, alignment: .leading).padding(16)
-            }.card(12)
+            }.scrollWhenNeeded().card(12)
           } else {
             Text("Cannot preview this format. Export to open it in another app.")
           }

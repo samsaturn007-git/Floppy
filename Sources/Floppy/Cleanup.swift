@@ -40,6 +40,10 @@ struct CleanupHome: View {
           } else {
             scanControls(compact: compact)
           }
+          if let date = m.savedFileDate {
+            Label("Saved scan · " + date.formatted() + " · Rescan for current files", systemImage: "clock.arrow.circlepath")
+              .font(.callout).foregroundStyle(FloppyStyle.muted)
+          }
           if let issue = m.folderIssue {
             Label(issue, systemImage: "exclamationmark.circle").foregroundStyle(FloppyStyle.amber)
           }
@@ -60,6 +64,7 @@ struct CleanupHome: View {
                 Text("Grouping files by size and type…").foregroundStyle(FloppyStyle.muted)
               }.frame(maxWidth: .infinity, minHeight: 160).card()
             } else {
+              suggestions
               results(compact: compact)
             }
             if let file = m.ideas.cloudCandidate, let disk = m.ideas.candidateDisk, !m.comparingLocal,
@@ -84,7 +89,7 @@ struct CleanupHome: View {
         }
         .frame(maxWidth: 1020, alignment: .leading).padding(compact ? 16 : 22)
         .frame(maxWidth: .infinity)
-      }.scrollBounceBehavior(.basedOnSize)
+      }.scrollWhenNeeded()
         .sheet(isPresented: $similar) { SimilarityReview().sheetStyle() }
         .sheet(isPresented: $changes) {
           if let comparison = m.scanChange { ScanChanges(comparison: comparison).sheetStyle() }
@@ -110,8 +115,8 @@ struct CleanupHome: View {
       HStack(spacing: 12) {
         ActionArtwork(kind: .copy, raised: true)
         VStack(alignment: .leading, spacing: 4) {
-          Text("Quick Scan").font(.headline)
-          Text("Find large files, old downloads and screenshots in " + LaunchScan.personal.detail)
+          Text("Scan This Mac").font(.headline)
+          Text("Measure local storage and find large files, old downloads and screenshots in your home folder.")
             .foregroundStyle(FloppyStyle.muted).fixedSize(horizontal: false, vertical: true)
         }
       }
@@ -149,6 +154,45 @@ struct CleanupHome: View {
     }.disabled(loading)
   }
 
+  private var suggestions: some View {
+    let best = m.ideas.ranked.first { $0.id != .loose && $0.id != .managed && $0.allocated > 0 }
+    let compare = !m.compared && !m.comparingLocal && m.ideas.possibleMatches
+    return VStack(alignment: .leading, spacing: 8) {
+      Label("Suggested next steps", systemImage: "lightbulb").font(.headline)
+        .foregroundStyle(FloppyStyle.link).accessibilityAddTraits(.isHeader)
+      if let best {
+        suggestion(best.id.title + " · " + bytes(best.allocated), best.id.detail, best.id.icon) {
+          browse(best.id.rawValue)
+        }
+      }
+      if compare {
+        suggestion("Check for duplicates", "Some files have the same size. Compare their contents before deciding what to keep.", "doc.on.doc") {
+          m.requestComparison()
+        }
+      } else if best == nil && !m.comparingLocal {
+        suggestion("Check app caches", "Look for inactive caches. Review the size and owner before choosing any files.", "rectangle.stack") {
+          maintenance = .apps
+        }
+      } else if best == nil {
+        Text("Comparing local files for exact matches…")
+      }
+    }.padding(14).glassPlate(16, tint: FloppyStyle.selected)
+  }
+
+  private func suggestion(_ title: String, _ detail: String, _ symbol: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        Image(systemName: symbol).foregroundStyle(FloppyStyle.link).frame(width: 20)
+        VStack(alignment: .leading, spacing: 3) {
+          Text(title).fontWeight(.semibold)
+          Text(detail).font(.callout).foregroundStyle(FloppyStyle.ink).fixedSize(horizontal: false, vertical: true)
+        }
+        Spacer()
+        Image(systemName: "chevron.forward").accessibilityHidden(true)
+      }.padding(6)
+    }.buttonStyle(RowButton()).accessibilityLabel(title + ". " + detail).disabled(loading)
+  }
+
   private func results(compact: Bool) -> some View {
     let groups = m.ideas.rankedGroups
     let largest = max(1, groups.compactMap { m.ideas.review[$0]?.allocated }.max() ?? 0)
@@ -156,7 +200,7 @@ struct CleanupHome: View {
     let categories = m.ideas.categories
     let wedges = categories.keys.sorted().compactMap { name -> SizeWedge? in
       guard let size = categories[name], size > 0 else { return nil }
-      return SizeWedge(id: name, title: name, size: size, color: FileGlyph.style(name).color)
+      return SizeWedge(id: name, title: name, size: size, source: .fileType)
     }.sorted { $0.size > $1.size }
 
     return VStack(alignment: .leading, spacing: 12) {
@@ -178,8 +222,8 @@ struct CleanupHome: View {
       }
       if m.comparingLocal {
         HStack {
-          ScanIndicator()
-          Text("Checking local files for duplicates…").font(.callout)
+          ScanIndicator(fraction: m.comparisonFraction)
+          Text(m.comparisonStatus).font(.callout)
           Spacer()
           Button("Stop") { m.cancelLocalComparison() }
         }
@@ -191,7 +235,7 @@ struct CleanupHome: View {
         Divider()
         reviewActions(compact: false, total: total)
       }
-    }.padding(compact ? 12 : 16).card()
+    }.padding(compact ? 12 : 16)
   }
 
   private func reviewActions(compact: Bool, total: Int) -> some View {
@@ -338,7 +382,7 @@ struct CaptureGallery: View {
           }
         }
       }.padding(.horizontal, 18).padding(.vertical, 4)
-    }
+    }.scrollWhenNeeded()
     .focusable().onKeyPress(.space) {
       guard let id = focused ?? m.selected.first, files.contains(where: { $0.id == id }) else { return .ignored }
       Preview.shared.show(id)
@@ -506,6 +550,7 @@ struct TrashReview: View {
   @Local private var checked = Set<URL>()
   @Local private var locked = [URL: String]()
   @Local private var inspecting = true
+  @Local private var inspected = 0
   @Local private var filter = 0
   @Local private var search = ""
   @Local private var focused: URL?
@@ -521,8 +566,8 @@ struct TrashReview: View {
                    icon: "trash", color: FloppyStyle.amber)
       if inspecting {
         VStack(spacing: 10) {
-          ScanArtwork().frame(width: 222, height: 222).scaleEffect(0.72).frame(height: 168)
-          Text("Checking which files can move to Trash…").foregroundStyle(FloppyStyle.muted)
+          ScanArtwork(fraction: Double(inspected) / Double(max(1, review.items.count))).frame(width: 222, height: 222).scaleEffect(0.72).frame(height: 168)
+          Text("Checking files for Trash · \(inspected) of \(review.items.count)").foregroundStyle(FloppyStyle.muted)
         }.frame(maxWidth: .infinity, minHeight: 265)
       } else {
         HStack(spacing: 12) {
@@ -597,7 +642,12 @@ struct TrashReview: View {
         let plan = review
         let worker = Task.detached(priority: .userInitiated) {
           var reasons = [URL: String]()
-          for file in plan.items {
+          var last = Date.distantPast
+          for (index, file) in plan.items.enumerated() {
+            if Date().timeIntervalSince(last) > 0.18 {
+              last = Date()
+              DispatchQueue.main.async { inspected = index }
+            }
             if Task.isCancelled { break }
             if plan.keeper(file.id)?.id == file.id {
               reasons[file.id] = "Keeping one copy of this match"
@@ -718,7 +768,7 @@ struct CleanupWalkthrough: View {
             }
           }
         }.padding(14)
-      }.frame(height: 177).card().overlay {
+      }.scrollWhenNeeded().frame(height: 177).card().overlay {
         if demo.visible.isEmpty {
           Label(demo.section == .trash ? "Sample Trash is empty" : "Nothing left here",
                 systemImage: "checkmark.circle").foregroundStyle(FloppyStyle.jade)

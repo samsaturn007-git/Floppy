@@ -17,8 +17,6 @@ struct DesktopUtilities: View {
   @Local private var stars = false
   @Local private var editing = false
   @Local private var bundle = ""
-  @AppStorage("appearance") private var appearance = FloppyAppearance.system.rawValue
-
   var body: some View {
     VStack(alignment: .leading, spacing: 11) {
       HStack {
@@ -105,10 +103,7 @@ struct DesktopUtilities: View {
                        "Lock Screen", cancelDefault: true) { session.lockScreen() }
           }
         }
-        row("Floppy appearance", "circle.lefthalf.filled", "Match the Mac or choose a theme.") {
-          Picker("Appearance", selection: $appearance) {
-            ForEach(FloppyAppearance.allCases, id: \.self) { Text($0.rawValue).tag($0.rawValue) }
-          }.labelsHidden().frame(width: 122).onChange(of: appearance) { FloppyAppearance.load().apply() }
+        row("Characters", "character.bubble", "Insert emoji and special characters.") {
           Button("Emoji & Symbols") { NSApp.orderFrontCharacterPalette(nil) }
         }
         row("Music", "music.note", "Mute affects all Mac audio.") {
@@ -121,7 +116,7 @@ struct DesktopUtilities: View {
           Button("Toggle mute") { request(.mute) }.help("Toggle Mac output mute")
         }
       }.padding(2)
-    }
+    }.scrollWhenNeeded()
   }
   private func request(_ request: DesktopRequest) {
     session.run { try request.perform() }
@@ -188,7 +183,7 @@ struct DesktopUtilities: View {
               Divider()
             }
           }
-        }.overlay { if matches.isEmpty { Text("No matching copies").foregroundStyle(.secondary) } }.card()
+        }.scrollWhenNeeded().overlay { if matches.isEmpty { Text("No matching copies").foregroundStyle(.secondary) } }.card()
         HStack {
           Label("Queue · \(session.history.queue.count)", systemImage: "list.number").font(.headline)
           if let next = session.history.queue.first, let entry = session.history.entries.first(where: { $0.id == next }) {
@@ -299,7 +294,7 @@ struct DesktopUtilities: View {
           }.padding(.horizontal, 12)
         }
       }.padding(2)
-    }
+    }.scrollWhenNeeded()
   }
   private func mail(_ action: DesktopRequest) {
     let scope = action == .mail ? "messages" : "attachments"

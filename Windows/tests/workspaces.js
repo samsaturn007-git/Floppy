@@ -176,7 +176,7 @@ async function run() {
     await page.getByText('Completed moves', { exact: true }).waitFor()
     await click('Stop and clear')
     await page.getByText('Start local counts', { exact: true }).waitFor()
-    await click('Done')
+    await page.locator('dialog').getByRole('button', { name: 'Done', exact: true }).click()
     await go('PC care')
     const popup = app.waitForEvent('window')
     await click('Status widget')

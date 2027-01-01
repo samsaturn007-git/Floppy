@@ -116,6 +116,7 @@ function drive({
   let mount,
     letter,
     login,
+    signIn,
     checking,
     changing = false
   let cancellations = 0,
@@ -234,10 +235,18 @@ function drive({
         const match = log.match(/http:\/\/(?:127\.0\.0\.1|localhost):\d+\/auth\?state=[A-Za-z0-9_%=-]+/)
         if (!opened && match && args[1] === 'create') {
           opened = true
-          shell.openExternal(match[0])
+          signIn = { proc, url: match[0] }
+          notify({ signIn: 'waiting' })
+          shell.openExternal(signIn.url).catch(() => {
+            if (signIn?.proc === proc) notify({ signIn: 'reopen' })
+          })
         }
       })
       proc.on('close', (code) => {
+        if (signIn?.proc === proc) {
+          signIn = null
+          notify({ signIn: 'ended' })
+        }
         if (processes.get(scope) === proc) processes.delete(scope)
         if (oversized)
           return reject(Error('Response too large. Use a smaller folder or check range support.'))
@@ -349,7 +358,11 @@ function drive({
     } else if (backend === 'drive') {
       const desktop = p.join(__dirname, 'assets', 'GoogleDesktop.json')
       opts.push('scope', 'drive')
-      if (fs.existsSync(desktop)) {
+      check(
+        fs.existsSync(desktop),
+        'Google sign-in is unavailable in this build. Existing connections are unchanged.'
+      )
+      {
         const { client_id, client_secret } = JSON.parse(fs.readFileSync(desktop)).installed
         opts.push('client_id', client_id, 'client_secret', client_secret)
       }
@@ -786,6 +799,16 @@ function drive({
   const direct = require('./transfers')({ db, run, remote, notify, root })
   return {
     independent: true,
+    reopenBrowser() {
+      check(
+        signIn && signIn.proc.exitCode === null && !signIn.proc.killed,
+        'This sign-in has ended. Start again.'
+      )
+      return shell.openExternal(signIn.url)
+    },
+    cancelSignIn() {
+      signIn?.proc.kill()
+    },
     status,
     page,
     nativeRoot,
